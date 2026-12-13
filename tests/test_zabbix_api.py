@@ -52,6 +52,13 @@ class ZabbixPermissionTests(unittest.TestCase):
             response = TestClient(api.app).get('/api/engine/devices')
         self.assertEqual(response.status_code, 401)
 
+    def test_chart_routes_limit_history_windows_and_batch_size(self):
+        with patch.object(api, 'session_user', return_value={'role':'viewer','username':'viewer'}):
+            client = TestClient(api.app)
+            self.assertEqual(client.get('/api/engine/hosts/42/history?minutes=7').status_code, 400)
+            self.assertEqual(client.get('/api/engine/hosts/42/history?minutes=15&days=7').status_code, 400)
+            self.assertEqual(client.get('/api/engine/trends?ids=' + ','.join(['42']*13)).status_code, 422)
+
     def test_viewer_cannot_connect_or_create_hosts(self):
         with patch.object(api, 'session_user', return_value={'role': 'viewer', 'username': 'viewer'}), patch.object(api, 'log_audit'):
             client = TestClient(api.app)

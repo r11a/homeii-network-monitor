@@ -3,6 +3,7 @@ import importlib.util
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 import tempfile
 import threading
 import time
@@ -76,6 +77,48 @@ class EngineTests(unittest.TestCase):
         self.engine.snapshot(); count = len(self.calls)
         self.engine.snapshot()
         self.assertEqual(len(self.calls), count)
+
+    def test_group_totals_are_independent_of_search_and_page(self):
+        self.hosts[0]['hostgroups'] = [{'name': 'Lab'}, {'name': 'Cameras'}]
+        self.hosts.append({**self.hosts[0], 'hostid': '43', 'name': 'Other',
+                           'hostgroups': [{'name': 'Cameras 2'}]})
+        self.hosts.append({**self.hosts[0], 'hostid': '44', 'name': 'Ungrouped', 'hostgroups': []})
+        result = self.engine.inventory(group='Cameras', limit=1, focus='43')
+        self.assertEqual([d['id'] for d in result['devices']], ['42'])
+        self.assertEqual(result['total'], 1)
+        self.assertEqual(result['counts']['total'], 3)
+        self.assertEqual(result['focused']['id'], '43')
+        totals = {g['name']: g['total'] for g in result['groups']}
+        self.assertEqual(totals, {'': 1, 'Cameras': 1, 'Cameras 2': 1, 'Lab': 1})
+        self.assertEqual(self.engine.inventory(group='')['devices'][0]['id'], '44')
+        self.assertEqual(self.engine.inventory(search='Other')['groups'], result['groups'])
+
+    def test_short_windows_keep_gaps_and_separate_caches(self):
+        self.items.append({**self.items[0], 'key_': 'icmppingsec', 'itemid': '12'})
+        self.engine.snapshot()
+        with patch.object(self.engine, 'client') as client:
+            client.return_value.call.side_effect = lambda _, p: [
+                {'clock': p['time_till']-1, 'value': '1' if p['history'] == 3 else '0.012'}]
+            for minutes in (15, 60, 0):
+                report = self.engine.history('42', minutes=minutes)
+                self.assertEqual(report['to'] - report['from'], minutes*60 or 86400)
+                self.assertEqual(report['metrics']['icmppingsec'][-1]['value'], 12)
+                self.assertIsNone(report['metrics']['icmppingsec'][0]['value'])
+                self.assertEqual(report['series'][-1]['status'], 'online')
+            self.engine.history('42', minutes=15)
+            self.assertEqual(client.return_value.call.call_count, 6)
+
+    def test_tile_history_batches_only_requested_known_devices(self):
+        self.items.append({**self.items[0], 'key_': 'icmppingsec', 'itemid': '12'})
+        self.engine.snapshot()
+        with patch.object(self.engine, 'client') as client:
+            client.return_value.call.return_value = [
+                {'clock': self.now, 'itemid': '12', 'value': '0.008'},
+                {'clock': self.now-30, 'itemid': '12', 'value': '0'}]
+            trends = self.engine.recent_latency({'42','9000'})
+            self.assertEqual(trends['series'], {'42': [[self.now-30, 0.0], [self.now, 8.0]]})
+            client.return_value.call.assert_called_once()
+            self.assertEqual(client.return_value.call.call_args.args[1]['itemids'], ['12'])
 
     def test_private_configuration_never_exposes_token(self):
         self.assertNotIn('SECRET', json.dumps(self.engine.public_config()))

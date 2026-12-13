@@ -44,9 +44,83 @@ it('shows identification details and labels device type as inferred', async () =
   render(<ZabbixWorkspace />);
   fireEvent.click(await screen.findByRole('button', { name: 'Setup' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Show discovered devices' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Identification 192.168.1.4' }));
   expect(await screen.findByText('MAC: 00:40:8c:12:34:56')).toBeTruthy();
   expect(screen.getByText('Network adapter vendor: Axis')).toBeTruthy();
   expect(screen.getByText('Type inferred from name: camera')).toBeTruthy();
+});
+
+it('starts monitoring with only an address and inherits the current category', async () => {
+  const original = api.getMockImplementation();
+  api.mockImplementation(async (path, options) => {
+    if (path === '/engine/hosts') return { id: '47', ip: '192.0.2.47', name: '192.0.2.47' };
+    const data = await original(path, options);
+    if (path.startsWith('/engine/devices')) data.groups = [{ name: 'Cameras', total: 1, online: 1 }];
+    return data;
+  });
+  render(<ZabbixWorkspace />);
+  fireEvent.click(await screen.findByRole('button', { name: /Cameras/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add device' }));
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByRole('combobox').value).toBe('Cameras');
+  fireEvent.change(dialog.getByLabelText('IP address'), { target: { value: ' 192.0.2.47 ' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Save and monitor' }));
+  fireEvent.click(await dialog.findByRole('button', { name: 'Open device' }));
+  const [, options] = api.mock.calls.find(([path]) => path === '/engine/hosts');
+  expect(JSON.parse(options.body)).toEqual({ ip:'192.0.2.47', name:'', group:'Cameras', location:'', critical:false });
+  await waitFor(() => expect(api).toHaveBeenCalledWith('/engine/hosts/47/history'));
+});
+
+it('preserves metadata, keeps only failed selections and never resubmits a success', async () => {
+  const original = api.getMockImplementation();
+  const sent = [];
+  api.mockImplementation(async (path, options) => {
+    if (path === '/engine/discovery') return { devices: [
+      { ip:'192.0.2.7', name:'front' }, { ip:'192.0.2.8', name:'back' }
+    ] };
+    if (path === '/engine/hosts') {
+      sent.push(JSON.parse(options.body));
+      if (sent.length === 2) throw new Error('engine_request_rejected');
+      return {id:String(sent.length)};
+    }
+    return original(path, options);
+  });
+  render(<ZabbixWorkspace />);
+  fireEvent.click(await screen.findByRole('button', {name:'Add device'}));
+  const dialog = within(screen.getByRole('dialog'));
+  fireEvent.click(dialog.getByRole('button', {name:'Discovered'}));
+  fireEvent.click(await dialog.findByLabelText('Select page'));
+  expect(sent).toHaveLength(0);
+  fireEvent.click(dialog.getByRole('button', {name:'Continue (2)'}));
+  fireEvent.change(dialog.getByRole('combobox'), { target: { value: '' } });
+  fireEvent.change(dialog.getByLabelText('Category name'), { target: { value: 'CCTV' } });
+  fireEvent.click(dialog.getByText('Location and priority'));
+  fireEvent.change(dialog.getByLabelText('Location'), { target: { value: 'Lobby' } });
+  fireEvent.click(dialog.getByLabelText('Critical priority in the control room'));
+  fireEvent.click(dialog.getByRole('button', {name:'Monitor 2 devices'}));
+  expect((await dialog.findByRole('alert')).textContent).toContain('rejected');
+  expect(dialog.queryByDisplayValue('front')).toBeNull();
+  expect(dialog.getByDisplayValue('back')).toBeTruthy();
+  fireEvent.click(dialog.getByRole('button', {name:'Save and monitor'}));
+  expect(await dialog.findByText('2 devices added')).toBeTruthy();
+  expect(sent.map(d=>d.ip)).toEqual(['192.0.2.7','192.0.2.8','192.0.2.8']);
+  expect(sent[0]).toMatchObject({ name:'front', group:'CCTV', location:'Lobby', critical:true });
+  expect(sent[2]).toEqual(sent[1]);
+});
+
+it('locates an existing address after a duplicate instead of attempting another creation', async () => {
+  const original = api.getMockImplementation();
+  api.mockImplementation(async (path, options) => {
+    if (path === '/engine/hosts') throw new Error('duplicate_address');
+    return original(path, options);
+  });
+  render(<ZabbixWorkspace />);
+  fireEvent.click(await screen.findByRole('button', {name:'Add device'}));
+  fireEvent.change(screen.getByLabelText('IP address'), {target:{value:'192.0.2.4'}});
+  fireEvent.click(screen.getByRole('button', {name:'Save and monitor'}));
+  fireEvent.click(await screen.findByRole('button', {name:'Find in inventory'}));
+  await waitFor(()=>expect(api.mock.calls.some(([path])=>path.includes('search=192.0.2.4'))).toBe(true));
+  expect(api.mock.calls.filter(([path]) => path === '/engine/hosts')).toHaveLength(1);
 });
 
 it('marks lost monitoring explicitly instead of displaying a live success', async () => {
@@ -71,9 +145,38 @@ it('explains local automatic initialization without exposing configuration code'
 it('edits metadata through the engine and offers pause', async () => {
   render(<ZabbixWorkspace />);
   fireEvent.click(await screen.findByRole('button', {name:/Camera/}));
+  fireEvent.click(screen.getByText('Edit device'));
   fireEvent.change(screen.getByLabelText('Name'), {target:{value:'Gate camera'}});
   fireEvent.click(screen.getByRole('button', {name:'Save'}));
   await waitFor(()=>expect(api.mock.calls.some(([path, options]) => path === '/engine/hosts/42/update' && JSON.parse(options.body).name === 'Gate camera')).toBe(true));
+});
+
+it('drills into an exact category and switches the graph window with the device still selected', async () => {
+  const original = api.getMockImplementation();
+  api.mockImplementation(async (path, options) => {
+    const value = await original(path, options);
+    if (path.startsWith('/engine/devices')) value.groups = [{name:'Cameras',online:1,total:1}];
+    return value;
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:/Cameras/}));
+  await waitFor(()=>expect(api.mock.calls.some(([p])=>p.includes('group=Cameras'))).toBe(true));
+  fireEvent.click(await screen.findByRole('button',{name:/Camera\b/}));
+  fireEvent.click(screen.getByRole('button',{name:'15 min'}));
+  await waitFor(()=>expect(api).toHaveBeenCalledWith('/engine/hosts/42/history?minutes=15'));
+});
+
+it('keeps the selected display theme and device layout after loading the workspace again', async () => {
+  const { unmount } = render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Setup'}));
+  fireEvent.click(screen.getByRole('button',{name:'Appearance'}));
+  fireEvent.click(screen.getByRole('button',{name:'Ivory'}));
+  fireEvent.click(screen.getByRole('button',{name:'List'}));
+  unmount();
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Devices'}));
+  expect((await screen.findByRole('button',{name:'List'})).getAttribute('aria-pressed')).toBe('true');
+  expect(document.documentElement.dataset.theme).toBe('light');
 });
 it('loads reports from the engine inventory and selected period', async () => {
   render(<ZabbixWorkspace />);

@@ -7,6 +7,7 @@ import './styles.css'
 import './accessibility.css'
 import './operations.css'
 import './aura.css'
+import './zabbix.css'
 
 if ('serviceWorker' in navigator) {
   addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}))

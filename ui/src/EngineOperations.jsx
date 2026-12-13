@@ -1,51 +1,267 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { ChartNoAxesCombined, Download, Search } from 'lucide-react';
+import { HistoryGraphs, Measures } from './EngineHistory';
+import { Dial, Hardware, Pager, Status } from './NetworkViews';
 import { api } from './api';
 import { Tools, UserManagement } from './App';
 import { AuditLog } from './Operations';
 import { translator } from './i18n';
 
-export default function EngineOperations({ tab, language, user, l }) {
+export default function EngineOperations({ tab, language, user, l, stateName, stale, groups, devices }) {
   const [rows, setRows] = useState([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState(null);
   const [days, setDays] = useState(1);
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState('');
+  const [group, setGroup] = useState('');
+  const [loading, setLoading] = useState('');
+  const [reportError, setReportError] = useState('');
+  const reportHeading = useRef(null);
+  useEffect(() => {
+    if (report) reportHeading.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [report]);
   const t = translator(language);
   useEffect(() => {
-    if (tab !== 'reports') return;
+    if (tab !== 'reports' || stale) return;
+    setRows([]);
+    setReport(null);
+    setPage(1);
     let cancelled = false;
-    setBusy(true); setError('');
+    setBusy(true);
+    setError('');
     (async () => {
       const all = [];
-      for (let page=1; page<=100; page++) {
+      for (let page = 1; page <= 100; page++) {
         const data = await api(`/engine/devices?page=${page}&limit=100`);
         if (cancelled) return;
         if (data.stale) throw new Error('Monitoring unavailable');
         all.push(...data.devices);
-        if (all.length >= data.total) break;
+        if (!data.devices.length || all.length >= data.total) break;
       }
       if (!cancelled) setRows(all);
-    })().catch(e => { if (!cancelled) setError(e.message); }).finally(() => { if (!cancelled) setBusy(false); });
-    return () => { cancelled=true; };
-  }, [tab]);
-  if (tab === 'tools') return <Tools data={{devices:[]}} t={t}/>;
-  if (tab === 'users') return <UserManagement t={t} currentUser={user}/>;
-  if (tab === 'audit') return <AuditLog t={t} language={language}/>;
+    })()
+      .catch((e) => {
+        if (!cancelled) setError(e.message);
+      })
+      .finally(() => {
+        if (!cancelled) setBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, stale]);
+  if (tab === 'tools')
+    return <Tools data={{ devices: devices.map((d) => ({ ...d, display_name: d.name })) }} t={t} />;
+  if (tab === 'users') return <UserManagement t={t} currentUser={user} />;
+  if (tab === 'audit') return <AuditLog t={t} language={language} />;
   const exportCsv = () => {
-    const escape = v => '"'+String(v ?? '').replaceAll('"','""').replace(/^[=+@-]/,"'$&")+'"';
-    const values = [['Name','IP','Status','Groups','Location','Critical','Latency ms','Loss %'], ...rows.map(d => [d.name,d.ip,d.status,d.groups.join(', '),d.location,d.critical,d.latency_ms,d.loss_percent])];
-    const url = URL.createObjectURL(new Blob(['\uFEFF'+values.map(r=>r.map(escape).join(',')).join('\r\n')], {type:'text/csv;charset=utf-8'}));
-    const a=document.createElement('a'); a.href=url;a.download='homeii-zabbix-inventory.csv';a.click();URL.revokeObjectURL(url);
+    const escape = (v) =>
+      '"' +
+      String(v ?? '')
+        .replaceAll('"', '""')
+        .replace(/^[=+@-]/, "'$&") +
+      '"';
+    const values = [
+      ['Name', 'IP', 'Status', 'Groups', 'Location', 'Critical', 'Latency ms', 'Loss %'],
+      ...rows.map((d) => [
+        d.name,
+        d.ip,
+        d.status,
+        d.groups.join(', '),
+        d.location,
+        d.critical,
+        d.latency_ms,
+        d.loss_percent,
+      ]),
+    ];
+    const url = URL.createObjectURL(
+      new Blob(['\uFEFF' + values.map((r) => r.map(escape).join(',')).join('\r\n')], {
+        type: 'text/csv;charset=utf-8',
+      })
+    );
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'homeii-zabbix-inventory.csv';
+    a.click();
+    URL.revokeObjectURL(url);
   };
-  return <section className="z-section"><h1>{l('דוחות וסטטיסטיקות','Reports and statistics')}</h1>
-    <p>{l('מלאי מהמנוע הפעיל. בחר התקן להפקת דוח מדידות לתקופה.','Inventory from the active engine. Select a device for a period report.')}</p>
-    {error && <p role="alert">{error}</p>}
-    <div className="z-toolbar"><select aria-label={l('תקופת דוח','Report period')} value={days} onChange={e=>{setDays(Number(e.target.value));setReport(null);}}>{[1,7,30].map(n=><option key={n} value={n}>{n} {l('ימים','days')}</option>)}</select><button disabled={busy || !!error || !rows.length} onClick={exportCsv}>{l('ייצוא מלאי CSV','Export inventory CSV')}</button></div>
-    <p>{busy ? l('טוען…','Loading…') : `${rows.length} ${l('התקנים','devices')}`}</p>
-    {report && <section className="z-notice"><strong>{report.name}</strong><span>{l('בדיקות מוצלחות','Successful checks')}: {report.availability ?? '—'}% · {l('כיסוי מדידות','Coverage')}: {report.coverage}% · {report.samples} {l('בדיקות','checks')}{report.truncated ? l(' · נתונים חלקיים: הושגה מגבלת מדידות',' · Partial data: sample limit reached') : ''}</span></section>}
-    <p className="z-muted">{l('אחוז ההצלחה מבוסס על מדידות שנשמרו בלבד. פערי מדידות אינם נחשבים לזמינות.','Success rate uses stored measurements only. Missing measurements do not count as availability.')}</p>
-    <div className="z-table-wrap"><table><thead><tr>{[l('התקן','Device'),l('מצב','State'),l('מיקום','Location'),l('דוח','Report')].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{rows.slice(page*50, (page+1)*50).map(d=><tr key={d.id}><td>{d.name}<small dir="ltr">{d.ip}</small></td><td>{d.status}</td><td>{d.location || '—'}</td><td><button disabled={busy} onClick={async()=>{setBusy(true);setError('');setReport(null);try{setReport({...await api(`/engine/hosts/${d.id}/history?days=${days}`),name:d.name});}catch(e){setError(e.message);}finally{setBusy(false);}}}>{l('הפק דוח','Generate report')}</button></td></tr>)}</tbody></table></div>
-    <div className="z-pagination"><button disabled={!page} onClick={()=>setPage(page-1)}>{l('הקודם','Previous')}</button><span>{page+1} / {Math.max(1,Math.ceil(rows.length/50))}</span><button disabled={(page+1)*50>=rows.length} onClick={()=>setPage(page+1)}>{l('הבא','Next')}</button></div>
-  </section>;
+
+  const filtered = rows.filter(
+    (d) =>
+      (!group || (d.groups.length ? d.groups : ['']).includes(group.slice(1))) &&
+      [d.name, d.ip, d.location, ...d.groups].join(' ').toLowerCase().includes(search.trim().toLowerCase())
+  );
+  const measured = filtered.filter((d) => d.status === 'online' && d.latency_ms != null);
+  const counts = filtered.reduce(
+    (result, d) => {
+      result[d.status] = (result[d.status] || 0) + 1;
+      return result;
+    },
+    { total: filtered.length, online: 0, offline: 0 }
+  );
+  const avg = measured.length
+    ? Math.round((measured.reduce((a, d) => a + d.latency_ms, 0) / measured.length) * 100) / 100
+    : null;
+  const valid = !error && !busy && !stale && filtered.length > 0;
+  const generate = async (d, period = days) => {
+    setReportError('');
+    setLoading(d.id);
+    setReport(null);
+    try {
+      setReport({ ...(await api(`/engine/hosts/${d.id}/history?days=${period}`)), name: d.name, id: d.id });
+    } catch (e) {
+      setReportError(e.message);
+    } finally {
+      setLoading('');
+    }
+  };
+  return (
+    <div className="z-stack">
+      <div className="z-between">
+        <h1>{l('סטטיסטיקות', 'Reports and statistics')}</h1>
+        <button disabled={busy || stale || !!error || !rows.length} onClick={exportCsv}>
+          <Download size={16} />
+          {l('ייצוא מלאי', 'Export inventory')} CSV
+        </button>
+      </div>
+      <div className="z-toolbar">
+        <label className="z-search">
+          <Search size={17} />
+          <input
+            type="search"
+            placeholder={l('חיפוש התקן', 'Search devices')}
+            aria-label={l('חיפוש התקן', 'Search devices')}
+            value={search}
+            disabled={!!loading}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+              setReport(null);
+            }}
+          />
+        </label>
+        <select
+          aria-label={l('קטגוריה', 'Category')}
+          value={group}
+          disabled={!!loading}
+          onChange={(e) => {
+            setGroup(e.target.value);
+            setPage(1);
+            setReport(null);
+          }}
+        >
+          <option value="">{l('כל הקטגוריות', 'All categories')}</option>
+          {groups.map((g) => (
+            <option key={g.name} value={':' + g.name}>
+              {g.name || l('ללא קטגוריה', 'Ungrouped')}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label={l('תקופת דוח', 'Report period')}
+          value={days}
+          disabled={!!loading}
+          onChange={(e) => {
+            const days = Number(e.target.value);
+            setDays(days);
+            if (report) generate(report, days);
+            setReportError('');
+          }}
+        >
+          {[1, 7, 30].map((n) => (
+            <option key={n} value={n}>
+              {n === 1 ? l('24 שעות', '24 hours') : n + l(' ימים', ' days')}
+            </option>
+          ))}
+        </select>
+      </div>
+      {busy && <div role="status">{l('טוען התקנים…', 'Loading devices…')}</div>}
+      {(error || reportError) && (
+        <div className="z-warning" role="alert">
+          {error || reportError}
+        </div>
+      )}
+      {valid && !report && (
+        <section className="z-section z-stats">
+          <div className="z-stats-summary">
+            <Dial counts={counts} l={l} />
+            <div className="z-copy">
+              <h2>{l('מצב הרשת', 'Network status')}</h2>
+              <small>
+                {counts.offline} {l('ללא מענה', 'offline')}
+              </small>
+              {avg !== null && (
+                <span>
+                  <bdi dir="ltr">{avg} ms</bdi> · {l('תגובה ממוצעת', 'mean response')}
+                </span>
+              )}
+              <small>{l('נכון לטעינת הדוח', 'At report load')}</small>
+            </div>
+          </div>
+          {measured.length > 0 && (
+            <div className="z-ranking">
+              <h3>{l('זמני התגובה הגבוהים ביותר', 'Slowest responses')}</h3>
+              {[...measured]
+                .sort((a, b) => b.latency_ms - a.latency_ms)
+                .slice(0, 5)
+                .map((d, i, top) => (
+                  <button key={d.id} disabled={!!loading} onClick={() => generate(d)}>
+                    <span>{d.name}</span>
+                    <span>
+                      <i style={{ width: (100 * d.latency_ms) / (top[0].latency_ms || 1) + '%' }} />
+                    </span>
+                    <bdi dir="ltr">{d.latency_ms} ms</bdi>
+                  </button>
+                ))}
+            </div>
+          )}
+        </section>
+      )}
+      {report && !stale && (
+        <section className="z-section z-stack">
+          <div className="z-between" ref={reportHeading}>
+            <h2>{report.name}</h2>
+            <button onClick={() => setReport(null)}>{l('לסיכום', 'Summary')}</button>
+          </div>
+          <Measures
+            items={[
+              [l('זמינות', 'Availability'), report.availability, '%'],
+              [l('כיסוי מדידות', 'Coverage'), report.coverage, '%'],
+              [l('בדיקות', 'Checks'), report.samples],
+            ]}
+          />
+          <HistoryGraphs
+            history={report}
+            period={days === 1 ? l('יממה', '24 hours') : days + l(' ימים', ' days')}
+            {...{ language, l, stateName }}
+          />
+        </section>
+      )}
+      {!busy && !stale && !error && (
+        <section className="z-section">
+          <h2>{l('דוח לפי התקן', 'Device reports')}</h2>
+          {!filtered.length && <div className="z-empty">{l('אין התקנים בתצוגה', 'No matching devices')}</div>}
+          {filtered.slice((page - 1) * 10, page * 10).map((d) => (
+            <div className="z-report-row" key={d.id}>
+              <Hardware device={d} />
+              <div className="z-copy z-grow">
+                <strong>{d.name}</strong>
+                <small>
+                  <bdi>{d.ip}</bdi> · {d.location}
+                </small>
+              </div>
+              <Status {...{ l, stateName }} status={d.status} />
+              <button disabled={!!loading} onClick={() => generate(d)}>
+                <ChartNoAxesCombined size={16} />
+                {loading === d.id ? l('טוען…', 'Loading…') : l('הפק דוח', 'Generate report')}
+              </button>
+            </div>
+          ))}
+          <Pager l={l} size={10} total={filtered.length} page={page} onChange={setPage} />
+        </section>
+      )}
+    </div>
+  );
 }

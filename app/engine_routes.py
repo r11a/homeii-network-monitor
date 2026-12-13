@@ -10,6 +10,7 @@ from fastapi import Query, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from .config import APP_VERSION
 from .zabbix import Engine, EngineError
 
 _engines = {}
@@ -49,7 +50,7 @@ def ha_dashboard(directory):
     snapshot = engine(directory).snapshot()
     if snapshot['stale']:
         return JSONResponse({'error': 'monitoring_unavailable'}, status_code=503)
-    return {'status': {**snapshot['counts'], 'version': '8.0.0-beta.3', 'monitoring_stale': False, 'engine': 'zabbix',
+    return {'status': {**snapshot['counts'], 'version': APP_VERSION, 'monitoring_stale': False, 'engine': 'zabbix',
                        'last_update': snapshot['updated_at'], 'open_alerts': len(snapshot['events'])},
             'devices': [{**d, 'device_id': 'zabbix-' + d['id'], 'display_name': d['name'],
                          'category': ', '.join(d['groups']), 'last_seen': d['last_check'], 'approved': True,
@@ -74,7 +75,7 @@ def register_engine_routes(app, core, require_role):
 
     @app.get('/api/engine/config')
     def config():
-        return {**current().public_config(), 'active': core.zabbix_enabled(), 'version_label': '8.0.0-beta.3'}
+        return {**current().public_config(), 'active': core.zabbix_enabled(), 'version_label': APP_VERSION}
 
     @app.post('/api/engine/connect')
     async def connect(request: Request):
@@ -87,11 +88,22 @@ def register_engine_routes(app, core, require_role):
         return {**result, 'active': True}
 
     @app.get('/api/engine/devices')
-    def devices(search: str = '', state: str = '', page: int = Query(1, ge=1), limit: int = Query(50, ge=1, le=100)):
-        return discovery_identity(current().inventory(search[:200], state, page, limit), core)
+    def devices(search: str = '', state: str = '', page: int = Query(1, ge=1), limit: int = Query(50, ge=1, le=100),
+                group: str | None = None, focus: str = ''):
+        result = current().inventory(search[:200], state, page, limit, group, focus)
+        if result.get('focused'):
+            result['focused'] = discovery_identity({'devices': [result['focused']]}, core)['devices'][0]
+        return discovery_identity(result, core)
+
+    @app.get('/api/engine/trends')
+    def trends(ids: str = Query(..., max_length=260, pattern=r'^[0-9]+(,[0-9]+){0,11}$')):
+        return current().recent_latency(set(ids.split(',')))
 
     @app.get('/api/engine/hosts/{hostid}/history')
-    def history(hostid: str, days: int = Query(1, ge=1, le=30)): return current().history(hostid, days)
+    def history(hostid: str, days: int = Query(1, ge=1, le=30), minutes: int = 0):
+        if minutes not in (0, 15, 60) or (minutes and days != 1):
+            raise EngineError('invalid_history_window')
+        return current().history(hostid, days, minutes)
 
     @app.post('/api/engine/hosts')
     async def create_host(request: Request):

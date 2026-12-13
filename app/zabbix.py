@@ -74,9 +74,12 @@ def interval_seconds(delay) -> int:
     return max(1, int(match[1]) * {'': 1, 's': 1, 'm': 60, 'h': 3600, 'd': 86400}[match[2]])
 
 
-def history_buckets(rows: list, now: int, interval: int = 60, days: int = 1) -> dict:
-    start = now - 86400 * days
-    buckets = [{'start': start + n * 900 * days, 'status': 'unknown', 'samples': 0, 'availability': None} for n in range(96)]
+def history_buckets(rows: list, now: int, interval: int = 60, days: int = 1, minutes: int = 0) -> dict:
+    duration = minutes * 60 or 86400 * days
+    start = now - duration
+    size = max(interval, (duration + 95) // 96) if minutes else 900 * days
+    buckets = [{'start': t, 'status': 'unknown', 'samples': 0, 'availability': None}
+               for t in range(start, now, size)]
     values = {}
     for row in rows:
         stamp = int(row['clock'])
@@ -86,7 +89,7 @@ def history_buckets(rows: list, now: int, interval: int = 60, days: int = 1) -> 
     covered = 0
     end = start
     for stamp, value in sorted(values.items()):
-        counts[min(95, (stamp - start) // (900 * days))].append(value)
+        counts[min(len(counts) - 1, (stamp - start) // size)].append(value)
         span_end = min(now, stamp + interval)
         covered += max(0, span_end - max(stamp, end))
         end = max(end, span_end)
@@ -94,7 +97,7 @@ def history_buckets(rows: list, now: int, interval: int = 60, days: int = 1) -> 
         if samples:
             bucket.update(samples=len(samples), availability=round(sum(samples) / len(samples) * 100, 2),
                           status='online' if all(samples) else 'offline' if not any(samples) else 'unstable')
-    return {'series': buckets, 'samples': len(values), 'coverage': round(covered / (86400 * days) * 100, 2),
+    return {'series': buckets, 'bucket_seconds': size, 'samples': len(values), 'coverage': round(covered / duration * 100, 2),
             'availability': round(sum(values.values()) / len(values) * 100, 2) if values else None,
             'method': 'successful_recorded_checks', 'from': start, 'to': now}
 
@@ -235,10 +238,28 @@ class Engine:
         snapshot['counts'] = {**counts, 'total': len(snapshot['devices']), 'problems': len(snapshot['events'])}
         return snapshot
 
-    def inventory(self, search='', state='', page=1, limit=50):
+    def inventory(self, search='', state='', page=1, limit=50, group=None, focus=''):
         snapshot = self.snapshot()
+        # Count the entire network before paging. A host can belong to several groups.
+        groups = {}
+        affected = {id_ for event in snapshot['events'] for id_ in event.get('hostids', [])}
+        for device in snapshot['devices']:
+            for name in dict.fromkeys(device['groups'] or ['']):
+                counts = groups.setdefault(name, {'name': name, 'total': 0, 'affected': 0})
+                counts['total'] += 1
+                counts['affected'] += int(device['id'] in affected)
+                status = device['status']
+                counts[status] = counts.get(status, 0) + 1
+            if focus == device['id']:
+                snapshot['focused'] = device
+        snapshot['groups'] = sorted(groups.values(), key=lambda item: item['name'].casefold())
+        names = {d['id']: d['name'] for d in snapshot['devices']}
+        for event in snapshot['events']:
+            event['hosts'] = {key: names[key] for key in event['hostids'] if key in names}
         needle = search.casefold().strip()
-        devices = [d for d in snapshot['devices'] if (not state or d['status'] == state) and
+        devices = [d for d in snapshot['devices'] if (not state or d['status'] == state or
+                   (state == 'affected' and d['id'] in affected)) and
+                   (group is None or group in (d['groups'] or [''])) and
                    (not needle or needle in ' '.join([d['name'], d['ip'], d['location'], *d['groups']]).casefold())]
         rank = {'offline': 0, 'unknown': 1, 'maintenance': 2, 'paused': 3, 'online': 4}
         devices.sort(key=lambda d: (not d['critical'], rank[d['status']], d['name'].casefold(), d['id']))
@@ -246,34 +267,57 @@ class Engine:
         return {**{k: v for k, v in snapshot.items() if k != 'devices'}, 'devices': devices[(page-1)*limit:page*limit],
                 'total': len(devices), 'page': page, 'limit': limit}
 
-    def history(self, hostid, days=1):
+    def recent_latency(self, ids):
+        """One bounded history read for the visible device tiles."""
+        snapshot = self.snapshot()
+        if snapshot['stale']:
+            raise EngineError(snapshot['error'])
+        now = int(time.time())
+        items = {}
+        series = {}
+        for device in snapshot['devices']:
+            item = device['metric_items'].get('icmppingsec')
+            if item and device['id'] in ids:
+                items[item] = device['id']
+                series[device['id']] = []
+        if items:
+            rows = self.client().call('history.get', {'itemids': list(items), 'history': 0,
+                'output': ['itemid', 'clock', 'value'], 'time_from': now - 900, 'time_till': now,
+                'sortfield': ['clock'], 'sortorder': 'DESC', 'limit': 11000})
+            for row in reversed(rows):
+                if row['itemid'] in items:
+                    series[items[row['itemid']]].append([int(row['clock']), round(float(row['value']) * 1000, 2)])
+        return {'from': now - 900, 'to': now, 'series': series}
+
+    def history(self, hostid, days=1, minutes=0):
         snapshot = self.snapshot()
         if snapshot['stale']: raise EngineError(snapshot['error'])
         host = next((d for d in snapshot['devices'] if d['id'] == hostid), None)
         if not host: raise EngineError('host_not_found')
         now = int(time.time())
         with self.lock:
-            cache_key = (hostid, days)
+            cache_key = (hostid, days, minutes)
             cached = self.histories.get(cache_key)
             if cached and now - cached['to'] < 30: return cached
+            start = now - (minutes * 60 or 86400 * days)
             rows = []
             if host['itemid']:
                 rows = self.client().call('history.get', {'itemids': [host['itemid']], 'history': 3,
-                    'output': ['clock', 'value'], 'time_from': now-86400*days, 'time_till': now,
+                    'output': ['clock', 'value'], 'time_from': start, 'time_till': now,
                     'sortfield': ['clock'], 'sortorder': 'DESC', 'limit': 20000})
-            result = {**history_buckets(rows, now, host['check_interval'], days), 'hostid': hostid,
+            result = {**history_buckets(rows, now, host['check_interval'], days, minutes), 'hostid': hostid,
                       'truncated': len(rows) == 20000}
             result['metrics'] = {}
             for key, itemid in host.get('metric_items', {}).items():
                 if not itemid: continue
                 measurements = self.client().call('history.get', {'itemids': [itemid], 'history': 0,
-                    'output': ['clock', 'value'], 'time_from': now-86400*days, 'time_till': now,
+                    'output': ['clock', 'value'], 'time_from': start, 'time_till': now,
                     'sortfield': ['clock'], 'sortorder': 'DESC', 'limit': 20000})
                 bins = {}
                 for measurement in measurements:
                     stamp = int(measurement['clock'])
-                    if now-86400*days <= stamp <= now:
-                        index = min(95, (stamp-(now-86400*days))//(900*days))
+                    if start <= stamp <= now:
+                        index = min(len(result['series']) - 1, (stamp-start)//result['bucket_seconds'])
                         bins.setdefault(index, []).append(float(measurement['value']) * (1000 if key == 'icmppingsec' else 1))
                 result['metrics'][key] = [{'start': bucket['start'], 'value': round(sum(bins[index])/len(bins[index]), 3) if index in bins else None} for index, bucket in enumerate(result['series'])]
                 result['truncated'] = result['truncated'] or len(measurements) == 20000

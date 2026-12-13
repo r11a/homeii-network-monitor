@@ -1,0 +1,475 @@
+import { useEffect, useId, useState } from 'react';
+import {
+  Activity,
+  Bell,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  CircleHelp,
+  LayoutGrid,
+  List,
+  Network,
+  Search,
+  ShieldCheck,
+  TriangleAlert,
+} from 'lucide-react';
+import { api } from './api';
+
+const art = import.meta.glob('./hardware/*.webp', { eager: true, import: 'default' });
+const types = [
+  [/wi[- ]?fi|access.point|wireless|\bap\b|אלחוט|נקוד. גישה/i, 'wifi'],
+  [/cam|cctv|מצלמ/i, 'camera'],
+  [/server|nas|שרת/i, 'server'],
+  [/switch|router|network|נתב|מתג|תקשורת|תשתיות/i, 'switch'],
+  [/smart|iot|sensor|חכם|חייש/i, 'smart'],
+  [/pc\b|computer|desktop|laptop|workstation|מחשב|עמד/i, 'desktop'],
+];
+
+// Illustrations indicate the category, never a verified device model.
+export function Hardware({ name = '', device }) {
+  const text = device ? [...device.groups, device.device_type, device.name].join(' ') : name;
+  let key = types.find(([pattern]) => pattern.test(text))?.[1];
+  if (key === 'wifi' && device) {
+    const variants = [/ceiling|תקרה/i, /tower|מגדל/i, null, /black|שחור/i, /mesh/i, /mini|מיני/i];
+    const variant = variants.findIndex((re) => re?.test(text));
+    if (variant >= 0) key += '-' + variant;
+  }
+  return (
+    <span className="z-art" aria-hidden="true">
+      {key ? <img alt="" src={art[`./hardware/${key}.webp`]} /> : <Network strokeWidth={1.25} />}
+    </span>
+  );
+}
+
+export function Switcher({ items, value, onChange, label }) {
+  return (
+    <div className="z-switch" role="group" aria-label={label}>
+      {items.map(([key, text, Icon]) => (
+        <button key={key} aria-pressed={value === key} onClick={() => onChange(key)}>
+          {Icon && <Icon size={16} />}
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Pager({ page, total, size, onChange, l }) {
+  const last = Math.ceil(total / size);
+  if (last <= 1) return null;
+  return (
+    <div className="z-pagination">
+      <button disabled={page <= 1} aria-label={l('הקודם', 'Previous')} onClick={() => onChange(page - 1)}>
+        <ChevronRight />
+      </button>
+      <bdi dir="ltr">
+        {page} / {last}
+      </bdi>
+      <button disabled={page >= last} aria-label={l('הבא', 'Next')} onClick={() => onChange(page + 1)}>
+        <ChevronLeft />
+      </button>
+    </div>
+  );
+}
+
+export function Status({ status, stale, stateName, l }) {
+  return (
+    <span className={`z-state z-${stale ? 'unknown' : status}`}>
+      {stale ? l('מידע לא עדכני', 'Stale data') : stateName(status)}
+    </span>
+  );
+}
+
+export function Dial({ counts, stale, l }) {
+  const n = counts?.total || 0;
+  const marks = n && n < 48 ? Math.ceil(48 / n) * n : Math.min(120, n || 60);
+  const colors = ['offline', 'unknown', 'maintenance', 'paused', 'online'];
+  return (
+    <div className="z-dial">
+      <svg viewBox="0 0 240 240" aria-hidden="true">
+        {Array.from({ length: marks }, (_, i) => {
+          let cut = 0;
+          const color = stale || !n ? 'unknown' : colors.find((k) => (cut += counts[k] || 0) > (i * n) / marks);
+          return (
+            <line
+              key={i}
+              x1="120"
+              y1="10"
+              x2="120"
+              y2={color === 'offline' ? 30 : 25}
+              className={'z-' + color}
+              stroke="var(--tone)"
+              strokeLinecap="round"
+              strokeWidth={Math.min(5, 265 / marks)}
+              transform={`rotate(${(-(i + 0.5) * 360) / marks} 120 120)`}
+            />
+          );
+        })}
+      </svg>
+      <strong>{stale || !counts ? '—' : counts.online}</strong>
+      <span>{stale || !counts ? l('אין נתונים עדכניים', 'No fresh data') : l('זמינים מתוך ', 'Online of ') + n}</span>
+    </div>
+  );
+}
+
+export function Categories({ snapshot, stale, l, open, view, setView, groupName }) {
+  const counts = snapshot?.counts;
+  const groups = snapshot?.groups || [];
+  const map = view === 'map' && groups.length > 0 && groups.length <= 6;
+  return (
+    <>
+      {groups.length > 0 && groups.length <= 6 && (
+        <Switcher
+          label={l('תצוגת קטגוריות', 'Category view')}
+          value={view}
+          onChange={setView}
+          items={[
+            ['tiles', l('אריחים', 'Tiles'), LayoutGrid],
+            ['map', l('מפה', 'Map'), Network],
+          ]}
+        />
+      )}
+      <div className={map ? 'z-map' : 'z-grid z-categories'}>
+        {map && <Dial counts={counts} stale={stale} l={l} />}
+        {groups.map((group, i) => {
+          const tone = stale
+            ? 'unknown'
+            : group.offline
+              ? 'offline'
+              : group.affected
+                ? 'warn'
+                : group.online === group.total
+                  ? 'online'
+                  : 'unknown';
+          const row = groups.length <= 2 ? 2 : groups.length <= 4 ? (i < 2 ? 1 : 3) : Math.floor(i / 2) + 1;
+          return (
+            <button
+              key={group.name}
+              className={`z-category z-${tone}`}
+              onClick={() => open(group.name)}
+              style={map ? { '--row': row, '--col': i % 2 ? 3 : 1 } : undefined}
+            >
+              <Hardware name={group.name} />
+              <span className="z-category-info">
+                <strong>{groupName(group.name)}</strong>
+                <span className="z-state">
+                  <bdi dir="ltr">
+                    {stale ? '—' : group.online || 0} / {group.total}
+                  </bdi>
+                </span>
+              </span>
+              {map && (
+                <svg className="z-link" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                  <path
+                    d={`M0 50 C50 50 40 ${50 + (2 - row) * 43} 100 ${50 + (2 - row) * 43}`}
+                    stroke="currentColor"
+                    strokeWidth="1.25"
+                    vectorEffect="non-scaling-stroke"
+                    fill="none"
+                  />
+                </svg>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+export function Incidents({ events, stale, busy, canAcknowledge, onAck, onDevice, time, l, compact, truncated }) {
+  const [filter, setFilter] = useState('all');
+  const [page, setPage] = useState(1);
+  const rows = events
+    .filter((e) => compact || filter === 'all' || (filter === 'ack') === e.acknowledged)
+    .sort((a, b) => b.severity - a.severity || b.since - a.since);
+  const size = compact ? 4 : 12;
+  const current = Math.min(page, Math.max(1, Math.ceil(rows.length / size)));
+  return (
+    <div className="z-stack">
+      <div className="z-between">
+        <h2>
+          {l('תקלות פתוחות', 'Active incidents')}{' '}
+          <small>
+            {stale ? '—' : rows.length}
+            {truncated ? '+' : ''}
+          </small>
+        </h2>
+        {!compact && (
+          <Switcher
+            label={l('מצב הטיפול', 'Incident status')}
+            value={filter}
+            onChange={(v) => {
+              setFilter(v);
+              setPage(1);
+            }}
+            items={[
+              ['all', l('הכול', 'All')],
+              ['new', l('ממתינות', 'Pending')],
+              ['ack', l('בטיפול', 'Acknowledged')],
+            ]}
+          />
+        )}
+      </div>
+      {!rows.length && (
+        <div className="z-empty">
+          {stale ? <CircleHelp /> : <ShieldCheck />}
+          {stale
+            ? l('מצב האירועים אינו ידוע', 'Incident state unavailable')
+            : l('אין אירועים בתצוגה', 'No matching incidents')}
+        </div>
+      )}
+      <div className={compact ? 'z-incidents' : 'z-stack'}>
+        {rows.slice((current - 1) * size, current * size).map((e) => {
+          const critical = e.severity >= 4;
+          const Icon = critical ? TriangleAlert : e.severity > 1 ? Activity : Bell;
+          return (
+            <article
+              key={e.id}
+              className={'z-event z-' + (stale || e.suppressed ? 'unknown' : critical ? 'offline' : 'warn')}
+            >
+              <span className="z-bubble">
+                <Icon size={21} />
+              </span>
+              <div className="z-grow">
+                <strong dir="auto">{e.name}</strong>
+                <small>
+                  {critical ? l('קריטי', 'Critical') : l('לתשומת לב', 'Attention')} · {time(e.since)}
+                  {e.suppressed && l(' · מושתק', ' · Suppressed')}
+                  {e.acknowledged && l(' · בטיפול', ' · Acknowledged')}
+                </small>
+                {e.hostids?.length > 0 && (
+                  <div className="z-linked">
+                    {e.hostids.map((id) => (
+                      <button key={id} disabled={busy} onClick={() => onDevice(id)}>
+                        {e.hosts?.[id] || '#' + id}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {!e.acknowledged && canAcknowledge && (
+                <button disabled={busy || stale} onClick={() => onAck(e.id)}>
+                  <Check size={15} />
+                  {l('קבלת טיפול', 'Acknowledge')}
+                </button>
+              )}
+            </article>
+          );
+        })}
+      </div>
+      <Pager l={l} page={current} total={rows.length} size={size} onChange={setPage} />
+    </div>
+  );
+}
+
+function Trend({ device, trends, l }) {
+  const points = trends?.series?.[device.id];
+  const id = useId();
+  if (!points?.length) return <small>{l('אין מגמה', 'No trend')}</small>;
+  const max = Math.max(1, ...points.map((p) => p[1]));
+  let prev;
+  const path = points
+    .map(([stamp, value]) => {
+      const move = prev == null || stamp - prev > Math.max(90, device.check_interval * 2);
+      prev = stamp;
+      return (move ? 'M' : 'L') + ((stamp - trends.from) / 900) * 156 + ' ' + (34 - (30 * value) / max) + 'l.1 0';
+    })
+    .join(' ');
+  return (
+    <svg
+      className="z-trend"
+      viewBox="0 0 158 38"
+      preserveAspectRatio="none"
+      role="img"
+      aria-label={l('זמן תגובה ב־15 הדקות האחרונות', 'Response time in the last 15 minutes')}
+    >
+      <title>
+        {l('שיא', 'Peak')} {Math.max(...points.map((p) => p[1]))} ms
+      </title>
+      <defs>
+        <linearGradient id={id}>
+          <stop stopColor="var(--tone)" stopOpacity=".6" />
+          <stop offset="1" stopColor="var(--tone)" />
+        </linearGradient>
+      </defs>
+      <path
+        d={path}
+        fill="none"
+        stroke={`url(#${id})`}
+        strokeWidth="1.8"
+        vectorEffect="non-scaling-stroke"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function Devices({
+  rows,
+  total,
+  stale,
+  loading,
+  open,
+  time,
+  l,
+  labels,
+  stateName,
+  groups,
+  group,
+  groupName,
+  search,
+  filter,
+  onFilter,
+  page,
+  size,
+  onPage,
+  layout,
+  setLayout,
+  events,
+}) {
+  const [trends, setTrends] = useState(null);
+  const ids = rows
+    .filter((d) => d.metric_items?.icmppingsec)
+    .map((d) => d.id)
+    .join(',');
+  useEffect(() => {
+    setTrends(null);
+    if (!ids || stale) return;
+    let cancelled = false,
+      pending = false;
+    async function refresh() {
+      if (pending) return;
+      pending = true;
+      try {
+        const next = await api('/engine/trends?ids=' + ids);
+        if (!cancelled) setTrends(next);
+      } catch {
+        if (!cancelled) setTrends(null);
+      } finally {
+        pending = false;
+      }
+    }
+    refresh();
+    const timer = setInterval(refresh, 30000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [ids, stale]);
+  const affected = new Set(events.flatMap((e) => e.hostids || []));
+  return (
+    <div className="z-stack">
+      <div className="z-between">
+        <h2>
+          {group == null ? l('כל ההתקנים', 'All devices') : groupName(group)} <small>{loading ? '…' : total}</small>
+        </h2>
+        <Switcher
+          label={l('תצוגת התקנים', 'Device layout')}
+          items={[
+            ['tiles', l('אריחים', 'Tiles'), LayoutGrid],
+            ['list', l('רשימה', 'List'), List],
+          ]}
+          value={layout}
+          onChange={setLayout}
+        />
+      </div>
+      <div className="z-toolbar">
+        <label className="z-search">
+          <Search size={17} />
+          <input
+            type="search"
+            value={search}
+            aria-label={l('חיפוש התקן', 'Search devices')}
+            placeholder={l('שם, כתובת או מיקום', 'Name, address or location')}
+            onChange={(e) => onFilter('search', e.target.value)}
+          />
+        </label>
+        <select
+          aria-label={l('קטגוריה', 'Category')}
+          value={group == null ? '' : ':' + group}
+          onChange={(e) => onFilter('group', e.target.value ? e.target.value.slice(1) : null)}
+        >
+          <option value="">{l('כל הקטגוריות', 'All categories')}</option>
+          {groups.map((g) => (
+            <option key={g.name} value={':' + g.name}>
+              {groupName(g.name)}
+            </option>
+          ))}
+        </select>
+        <select
+          value={filter}
+          aria-label={l('סינון מצב', 'Filter state')}
+          onChange={(e) => onFilter('state', e.target.value)}
+        >
+          <option value="">{l('כל המצבים', 'All states')}</option>
+          <option value="affected">{l('עם אירוע פתוח', 'Active incident')}</option>
+          {Object.keys(labels).map((key) => (
+            <option key={key} value={key}>
+              {stateName(key)}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className={layout === 'tiles' ? 'z-grid' : 'z-list'}>
+        {rows.map((d) => {
+          const issue = affected.has(d.id) && d.status === 'online';
+          const live = !stale && d.status === 'online';
+          const status = issue ? 'warn' : d.status;
+          const state = stale ? l('מידע לא עדכני', 'Stale data') : stateName(status);
+          return (
+            <button
+              key={d.id}
+              className={'z-unit z-' + (stale ? 'unknown' : status)}
+              onClick={() => open(d)}
+              aria-label={[d.name, d.ip, state, live && d.latency_ms != null ? d.latency_ms + ' ms' : '']
+                .filter(Boolean)
+                .join(' · ')}
+            >
+              <div className="z-unit-main">
+                <div className="z-copy">
+                  <strong dir="auto">
+                    {d.name}
+                    {d.critical && ' !'}
+                  </strong>
+                  <bdi dir="ltr">{d.ip}</bdi>
+                  <Status status={status} stale={stale} l={l} stateName={stateName} />
+                </div>
+                <Hardware device={d} />
+              </div>
+              {layout === 'list' && (
+                <div className="z-copy">
+                  <span>{d.groups.join(', ')}</span>
+                  <small>{d.location}</small>
+                </div>
+              )}
+              <div className="z-sample">
+                <bdi dir="ltr">
+                  {live && d.latency_ms != null ? (
+                    <>
+                      {d.latency_ms} <small>ms</small>
+                    </>
+                  ) : (
+                    '—'
+                  )}
+                </bdi>
+                {!stale && <Trend device={d} trends={trends} l={l} />}
+              </div>
+              {layout === 'list' && <small>{time(d.last_check)}</small>}
+            </button>
+          );
+        })}
+      </div>
+      {!rows.length && (
+        <div className="z-empty">
+          {loading ? l('טוען…', 'Loading…') : l('אין התקנים בתצוגה', 'No matching devices')}
+        </div>
+      )}
+      <div className="z-between">
+        <small>{l('זמן תגובה · 15 דקות אחרונות', 'Response time · Last 15 minutes')}</small>
+        <Pager page={page} size={size} total={total} onChange={onPage} l={l} />
+      </div>
+    </div>
+  );
+}

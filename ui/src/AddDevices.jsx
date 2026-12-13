@@ -1,0 +1,464 @@
+import { useEffect, useRef, useState } from 'react';
+import { Check, CircleCheck, Info, Keyboard, Plus, Radar, RefreshCw } from 'lucide-react';
+import { api } from './api';
+import { Hardware, Pager, Switcher } from './NetworkViews';
+
+function DiscoveryPicker({ l, time, explain, configure, review, selected, setSelected }) {
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [reload, setReload] = useState(0);
+  const [details, setDetails] = useState('');
+  const size = 12;
+
+  useEffect(() => {
+    let cancelled = false;
+    setError('');
+    setResult(null);
+    api('/engine/discovery')
+      .then((data) => {
+        if (cancelled) return;
+        const pending = new Set(data.devices.map((d) => d.ip));
+        setSelected((previous) => previous.filter((d) => pending.has(d.ip)));
+        setResult(data);
+        setPage(1);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [reload, setSelected]);
+
+  const query = search.trim().toLowerCase();
+  const matching = (result?.devices || []).filter((d) =>
+    [d.name, d.ip, d.vendor, d.mac, d.device_type].join(' ').toLowerCase().includes(query)
+  );
+  const visible = matching.slice((page - 1) * size, page * size);
+  const picked = new Set(selected.map((d) => d.ip));
+  const all = visible.length > 0 && visible.every((d) => picked.has(d.ip));
+  function toggle(rows, checked) {
+    const ips = new Set(rows.map((d) => d.ip));
+    const others = selected.filter((d) => !ips.has(d.ip));
+    setSelected(
+      checked
+        ? [...others, ...rows.map((d) => ({ ip: d.ip, name: d.hostname || (d.name === d.ip ? '' : d.name) || '' }))]
+        : others
+    );
+  }
+
+  return (
+    <div className="z-picker">
+      <div className="z-between">
+        <strong>
+          {result
+            ? l(`${result.devices.length} התקנים ממתינים`, `${result.devices.length} awaiting approval`)
+            : l('תוצאות הגילוי', 'Discovery results')}
+        </strong>
+        <button
+          aria-label={l('רענון תוצאות', 'Refresh results')}
+          disabled={!result && !error}
+          onClick={() => setReload((n) => n + 1)}
+        >
+          <RefreshCw size={16} />
+        </button>
+      </div>
+      {error && (
+        <p role="alert" className="z-form-error">
+          {explain(error)}
+        </p>
+      )}
+      {!result && !error && <p role="status">{l('טוען התקנים…', 'Loading devices…')}</p>}
+      {result?.truncated && <p>{l('המנוע החזיר רשימה חלקית.', 'The engine returned a partial list.')}</p>}
+      {result?.devices.length === 0 && (
+        <div className="z-added">
+          <Hardware name="wifi" />
+          <h3>{l('אין התקנים חדשים כרגע', 'No new devices yet')}</h3>
+          <button onClick={configure}>{l('הגדרות גילוי', 'Discovery settings')}</button>
+        </div>
+      )}
+      {result?.devices.length > 0 && (
+        <>
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+            placeholder={l('שם, כתובת או יצרן', 'Name, address or vendor')}
+            aria-label={l('חיפוש התקנים שהתגלו', 'Search discovered devices')}
+          />
+          <div className="z-between">
+            <label className="z-checkbox">
+              <input
+                type="checkbox"
+                checked={all}
+                disabled={!visible.length}
+                onChange={(e) => toggle(visible, e.target.checked)}
+              />
+              {l('כל ההתקנים בעמוד', 'Select page')}
+            </label>
+            <Pager {...{ page, size, l }} total={matching.length} onChange={setPage} />
+          </div>
+          <div className="z-candidates" key={page + ':' + search}>
+            {!visible.length && <p>{l('לא נמצאו התאמות', 'No matches')}</p>}
+            {visible.map((d) => (
+              <div className="z-discovered" key={d.ip}>
+                <label>
+                  <input type="checkbox" checked={picked.has(d.ip)} onChange={(e) => toggle([d], e.target.checked)} />
+                  <Hardware name={[d.device_type, d.name].join(' ')} />
+                  <span>
+                    <strong dir="auto">{d.name || d.ip}</strong>
+                    <small dir="ltr">{[d.name !== d.ip && d.ip, d.vendor].filter(Boolean).join(' · ')}</small>
+                  </span>
+                </label>
+                <button
+                  aria-label={l('פרטי זיהוי', 'Identification') + ' ' + d.ip}
+                  aria-expanded={details === d.ip}
+                  onClick={() => setDetails(details === d.ip ? '' : d.ip)}
+                >
+                  <Info size={17} />
+                </button>
+                <span className="z-discovery-identity" hidden={details !== d.ip}>
+                  <small dir="ltr">MAC: {d.mac || '—'}</small>
+                  <small>
+                    {l('יצרן כרטיס הרשת', 'Network adapter vendor')}: {d.vendor || l('לא ידוע', 'Unknown')}
+                  </small>
+                  <small>
+                    {l('סוג משוער לפי השם', 'Type inferred from name')}: {d.device_type || l('לא ידוע', 'Unknown')}
+                  </small>
+                  <small>
+                    {l('נראה לאחרונה', 'Last seen')}: {time(d.last_seen)}
+                  </small>
+                  {!d.mac && (
+                    <small>
+                      {l(
+                        'כתובת MAC חסרה. ייתכן שההתקן מעבר לנתב.',
+                        'MAC unavailable. The device may be behind a router.'
+                      )}
+                    </small>
+                  )}
+                </span>
+              </div>
+            ))}
+          </div>
+          <button className="z-primary" disabled={!selected.length} onClick={review}>
+            {selected.length
+              ? l(`המשך (${selected.length})`, `Continue (${selected.length})`)
+              : l('בחר התקנים לניטור', 'Select devices to monitor')}
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
+export default function AddDevices({
+  l,
+  group,
+  groups,
+  source,
+  post,
+  refresh,
+  openDevice,
+  showInventory,
+  busy,
+  setBusy,
+  explain,
+  time,
+  configure,
+}) {
+  const [mode, setMode] = useState(source);
+  const [manual, setManual] = useState({ ip: '', name: '' });
+  const [selected, setSelected] = useState([]);
+  const [category, setCategory] = useState(group || 'HOMEii');
+  const [custom, setCustom] = useState('');
+  const [location, setLocation] = useState('');
+  const [critical, setCritical] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [completed, setCompleted] = useState([]);
+  const [done, setDone] = useState(false);
+  const [failures, setFailures] = useState({});
+  const [stop, setStop] = useState(false);
+  const cancel = useRef(false);
+  useEffect(
+    () => () => {
+      cancel.current = true;
+    },
+    []
+  );
+
+  const categories = [...new Set([group, ...groups.map((g) => g.name), 'HOMEii'].filter(Boolean))];
+  const target = category || custom.trim();
+  const review = mode === 'review';
+  const rows = review ? selected : [manual];
+  function changeMode(next) {
+    if (next === 'manual') setCompleted([]);
+    setFailures({});
+    setMode(next);
+  }
+  async function submit(event) {
+    event.preventDefault();
+    if (busy || !target || !rows.length || rows.some((d) => !d.ip.trim())) return;
+    setBusy(true);
+    cancel.current = false;
+    setStop(false);
+    setProgress(0);
+    setFailures({});
+    const errors = {},
+      added = [];
+    try {
+      // Use the existing per-device checks and permissions. Never retry successful rows.
+      for (const row of rows) {
+        if (cancel.current) break;
+        const ip = row.ip.trim();
+        try {
+          const saved = await post('/engine/hosts', {
+            ip,
+            name: row.name.trim(),
+            group: target,
+            location: location.trim(),
+            critical,
+          });
+          added.push({ ip, ...saved, groups: [target] });
+        } catch (e) {
+          errors[row.ip] = e.message || 'unknown';
+          if (
+            e.status === 401 ||
+            e.status === 403 ||
+            !['duplicate_address', 'invalid_ip', 'engine_request_rejected'].includes(e.message)
+          )
+            break;
+        }
+        setProgress((n) => n + 1);
+      }
+      setFailures(errors);
+      if (added.length) {
+        const saved = new Set(added.map((d) => d.ip));
+        setSelected((previous) => previous.filter((d) => !saved.has(d.ip)));
+        setCompleted((previous) => [...previous, ...added]);
+        refresh();
+        if (added.length === rows.length) setDone(true);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (done) {
+    const first = completed[0];
+    const single = completed.length === 1;
+    const commonGroup = completed.every((d) => d.groups.includes(target)) ? target : null;
+    return (
+      <div className="z-added" role="status">
+        <CircleCheck size={40} />
+        <h2>
+          {single
+            ? l('ההתקן נוסף לניטור', 'Device added')
+            : l(`נוספו ${completed.length} התקנים לניטור`, `${completed.length} devices added`)}
+        </h2>
+        {single && <strong dir="auto">{first.name || first.ip}</strong>}
+        <p>{l('ממתינים למדידה הראשונה', 'Waiting for the first measurement')}</p>
+        <div className="z-between">
+          <button
+            className="z-primary"
+            onClick={() => (single && first.id ? openDevice(first) : showInventory(commonGroup))}
+          >
+            {single && first.id
+              ? l('פתיחת כרטיס ההתקן', 'Open device')
+              : commonGroup
+                ? l('הצגת הקטגוריה', 'View category')
+                : l('כל ההתקנים', 'All devices')}
+          </button>
+          <button
+            onClick={() => {
+              setCompleted([]);
+              setManual({ ip: '', name: '' });
+              setCritical(false);
+              setDone(false);
+              changeMode(review ? 'discovery' : 'manual');
+            }}
+          >
+            <Plus size={16} />
+            {l('הוספה נוספת', 'Add another')}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {!review && !busy && (
+        <Switcher
+          label={l('שיטת הוספה', 'Add method')}
+          value={mode}
+          onChange={changeMode}
+          items={[
+            ['manual', l('לפי כתובת IP', 'IP address'), Keyboard],
+            ['discovery', l('התגלו ברשת', 'Discovered'), Radar],
+          ]}
+        />
+      )}
+      {mode === 'discovery' ? (
+        <DiscoveryPicker
+          {...{ l, time, explain, configure, selected, setSelected }}
+          review={() => changeMode('review')}
+        />
+      ) : (
+        <form className="z-add" onSubmit={submit}>
+          {review ? (
+            <>
+              <div className="z-between">
+                <strong>{l(`נבחרו ${rows.length}`, `${rows.length} selected`)}</strong>
+                <button type="button" disabled={busy} onClick={() => changeMode('discovery')}>
+                  {l('שינוי בחירה', 'Change selection')}
+                </button>
+              </div>
+              <div className="z-candidates">
+                {rows.map((d) => (
+                  <div key={d.ip}>
+                    <label className="z-review">
+                      <bdi>{d.ip}</bdi>
+                      <input
+                        dir="auto"
+                        placeholder={l('שם ההתקן', 'Device name')}
+                        disabled={busy}
+                        maxLength={128}
+                        value={d.name}
+                        onChange={(e) =>
+                          setSelected(rows.map((row) => (row.ip === d.ip ? { ...row, name: e.target.value } : row)))
+                        }
+                      />
+                    </label>
+                    {failures[d.ip] && (
+                      <p role="alert" className="z-form-error">
+                        {explain(failures[d.ip])}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {completed.length > 0 && (
+                <small role="status">
+                  {l(`נוספו בהצלחה ${completed.length} התקנים`, `${completed.length} added successfully`)}
+                </small>
+              )}
+            </>
+          ) : (
+            <>
+              <label>
+                {l('כתובת IP', 'IP address')}
+                <input
+                  data-initial-focus
+                  required
+                  dir="ltr"
+                  placeholder="192.168.1.24"
+                  maxLength={128}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={busy}
+                  value={manual.ip}
+                  onChange={(e) => {
+                    setManual({ ...manual, ip: e.target.value });
+                    setFailures({});
+                  }}
+                />
+              </label>
+              {failures[manual.ip] && (
+                <p className="z-form-error" role="alert">
+                  {explain(failures[manual.ip])}
+                  {failures[manual.ip] === 'duplicate_address' && (
+                    <button type="button" onClick={() => showInventory(null, manual.ip.trim())}>
+                      {l('הצג ברשימה', 'Find in inventory')}
+                    </button>
+                  )}
+                </p>
+              )}
+              <label>
+                {l('שם ההתקן', 'Device name')}
+                <input
+                  dir={manual.name ? 'auto' : undefined}
+                  disabled={busy}
+                  maxLength={128}
+                  value={manual.name}
+                  placeholder={l('אופציונלי', 'Optional')}
+                  onChange={(e) => setManual({ ...manual, name: e.target.value })}
+                />
+              </label>
+            </>
+          )}
+          <label>
+            {l('קטגוריה', 'Category')}
+            <select value={category} disabled={busy} onChange={(e) => setCategory(e.target.value)}>
+              {categories.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+              <option value="">{l('＋ קטגוריה חדשה', '＋ New category')}</option>
+            </select>
+          </label>
+          {!category && (
+            <label>
+              {l('שם הקטגוריה', 'Category name')}
+              <input
+                required
+                maxLength={128}
+                disabled={busy}
+                value={custom}
+                onChange={(e) => setCustom(e.target.value)}
+              />
+            </label>
+          )}
+          <details>
+            <summary>{l('מיקום וחשיבות', 'Location and priority')}</summary>
+            <label>
+              {l('מיקום', 'Location')}
+              <input disabled={busy} maxLength={255} value={location} onChange={(e) => setLocation(e.target.value)} />
+            </label>
+            <label className="z-checkbox">
+              <input
+                disabled={busy}
+                type="checkbox"
+                checked={critical}
+                onChange={(e) => setCritical(e.target.checked)}
+              />
+              {l('עדיפות קריטית בחדר הבקרה', 'Critical priority in the control room')}
+            </label>
+          </details>
+          <button className="z-primary" disabled={busy || !target || !rows.length || (!review && !manual.ip.trim())}>
+            {busy ? (
+              l(`מוסיף ${progress} / ${rows.length}`, `Adding ${progress} / ${rows.length}`)
+            ) : (
+              <>
+                <Check size={17} />
+                {rows.length > 1
+                  ? l(`התחל ניטור של ${rows.length} התקנים`, `Monitor ${rows.length} devices`)
+                  : l('שמור והתחל ניטור', 'Save and monitor')}
+              </>
+            )}
+          </button>
+          {busy && rows.length > 1 && (
+            <button
+              type="button"
+              disabled={stop}
+              onClick={() => {
+                cancel.current = true;
+                setStop(true);
+              }}
+            >
+              {l('עצור אחרי ההתקן הנוכחי', 'Stop after current device')}
+            </button>
+          )}
+          {!review && (
+            <small>{l('אפשר להוסיף גם התקן שמנותק כרגע.', 'You can also add a device that is offline.')}</small>
+          )}
+        </form>
+      )}
+    </>
+  );
+}

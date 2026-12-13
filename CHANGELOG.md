@@ -1,5 +1,12 @@
 # Changelog
 
+## 8.0.0-beta.4 — Control room and device setup
+
+- Browse the network by category, check incidents, and switch between device tiles and lists in graphite or ivory.
+- Start monitoring with an IP address or select multiple discovered devices. The current category is preselected. After a partial save, only pending devices remain for retry.
+- Compare latency, packet loss, availability and sample coverage over 15 minutes, one hour or 24 hours. Reports support longer periods and inventory export.
+- Settings now group discovery, display preferences, notifications, engine configuration, Home Assistant, users, audit and backup.
+
 ## 8.0.0-beta.2 — Discovery identification
 
 - Discovery proposals show DNS name, local ARP MAC address, adapter vendor and last-seen time.
