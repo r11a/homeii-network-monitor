@@ -129,6 +129,24 @@ it('marks lost monitoring explicitly instead of displaying a live success', asyn
   expect(screen.queryByText('Monitoring live')).toBeNull();
 });
 
+it('shows pending discovery separately from an empty inventory and reviews all pages without adding automatically', async () => {
+  const original = api.getMockImplementation();
+  api.mockImplementation(async (path, options) => {
+    if(path === '/engine/discovery?summary=true')return {pending:58,networks:['192.0.2.0/24']};
+    if(path === '/engine/discovery')return {devices:Array.from({length:58},(_,i)=>({ip:'192.0.2.'+(i+1),name:'Unit '+(i+1)}))};
+    if(path.startsWith('/engine/devices'))return {devices:[],total:0,counts:{total:0},groups:[],events:[]};
+    return original(path, options);
+  });
+  render(<ZabbixWorkspace/>);
+  const pending=await screen.findByRole('button',{name:/58 devices awaiting approval/});
+  expect(await screen.findByText('Monitored devices')).toBeTruthy();
+  fireEvent.click(pending);
+  fireEvent.click(await screen.findByRole('button',{name:'Select all matches (58)'}));
+  fireEvent.click(screen.getByRole('button',{name:'Continue (58)'}));
+  expect(screen.getByRole('button',{name:'Monitor 58 devices'})).toBeTruthy();
+  expect(api.mock.calls.filter(([path])=>path==='/engine/hosts')).toHaveLength(0);
+});
+
 it('does not show administration to a control-room operator', async () => {
   role = 'control'; render(<ZabbixWorkspace />);
   await screen.findByText('Control room');
@@ -184,4 +202,46 @@ it('loads reports from the engine inventory and selected period', async () => {
   fireEvent.change(screen.getByLabelText('Report period'), {target:{value:'7'}});
   fireEvent.click(await screen.findByRole('button', {name:'Generate report'}));
   await waitFor(()=>expect(api.mock.calls.some(([path])=>path === '/engine/hosts/42/history?days=7')).toBe(true));
+});
+
+it('compares a completed calendar month with the one before it', async () => {
+  render(<ZabbixWorkspace />);
+  fireEvent.click(await screen.findByRole('button', {name:'Reports'}));
+  fireEvent.change(screen.getByLabelText('Report period'), {target:{value:'0'}});
+  fireEvent.change(screen.getByLabelText('Report month'), {target:{value:'2024-02'}});
+  fireEvent.click(await screen.findByRole('button', {name:'Generate report'}));
+  fireEvent.click(await screen.findByRole('button', {name:'Compare previous period'}));
+  expect(await screen.findByText('Availability vs. previous period')).toBeTruthy();
+  expect(api).toHaveBeenCalledWith('/engine/hosts/42/history?month=2024-02&previous=true');
+});
+
+it('keeps device removal disabled until the administrator types the exact address', async () => {
+  const original=api.getMockImplementation();
+  api.mockImplementation(async (path,options)=>{
+    const data=await original(path,options);
+    if(path.startsWith('/engine/devices'))data.devices[0].managed=true;
+    return data;
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:/Camera/}));
+  fireEvent.click(screen.getByText('Edit device'));
+  fireEvent.click(screen.getByText('Delete device'));
+  const confirm=screen.getByLabelText(/This removes measurement history/);
+  const button=screen.getByRole('button',{name:'Permanently delete'});
+  fireEvent.change(confirm,{target:{value:'192.0.2.41'}});
+  expect(button.disabled).toBe(true);
+  fireEvent.change(confirm,{target:{value:'192.0.2.4'}});
+  fireEvent.click(button);
+  expect(api).toHaveBeenCalledWith('/engine/hosts/42/delete',{method:'POST',body:JSON.stringify({confirm:'192.0.2.4'})});
+});
+
+it('saves personal view choices per operator and restores them',async()=>{
+  const {unmount}=render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'My view'}));
+  fireEvent.change(screen.getByLabelText('Primary device metric'),{target:{value:'loss'}});
+  fireEvent.click(screen.getByRole('button',{name:'Save for my account in this browser'}));
+  unmount();
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'My view'}));
+  expect(screen.getByLabelText('Primary device metric').value).toBe('loss');
 });

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime, timezone, timedelta
 import ipaddress
 import json
 import os
@@ -74,6 +75,31 @@ def interval_seconds(delay) -> int:
     return max(1, int(match[1]) * {'': 1, 's': 1, 'm': 60, 'h': 3600, 'd': 86400}[match[2]])
 
 
+def host_key(ip):
+    return 'homeii-' + uuid.uuid5(uuid.NAMESPACE_URL, 'homeii:ip:' + ip).hex
+
+
+def host_group(client, name):
+    rows = client.call('hostgroup.get', {'filter': {'name': [name]}, 'output': ['groupid']})
+    return rows[0]['groupid'] if rows else client.call('hostgroup.create', {'name': name})['groupids'][0]
+
+
+def report_rows(client, itemid, kind, start, end):
+    # ICMP items have at most one sample per second. Move past the oldest
+    # second on each page instead of silently dropping the start of a month.
+    while end >= start:
+        rows = client.call('history.get', {'itemids': [itemid], 'history': kind,
+            'output': ['clock', 'value'], 'time_from': start, 'time_till': end,
+            'sortfield': ['clock'], 'sortorder': 'DESC', 'limit': 20000})
+        yield from rows
+        if len(rows) < 20000:
+            break
+        oldest = int(rows[-1]['clock'])
+        if oldest > end:
+            raise EngineError('invalid_engine_response')
+        end = oldest - 1
+
+
 def history_buckets(rows: list, now: int, interval: int = 60, days: int = 1, minutes: int = 0) -> dict:
     duration = minutes * 60 or 86400 * days
     start = now - duration
@@ -133,6 +159,7 @@ class Engine:
     def public_config(self):
         config = self.config()
         return {'configured': bool(config.get('token')), 'url': config.get('url', ''),
+                'local_engine': config.get('url') == 'http://127.0.0.1:9081/api_jsonrpc.php' and bool(os.environ.get('HOMEII_BUNDLED_ZABBIX')),
                 'version': config.get('version', ''), 'local_bundle': bool(os.environ.get('HOMEII_BUNDLED_ZABBIX'))}
 
     def client(self):
@@ -164,7 +191,7 @@ class Engine:
             try:
                 client = self.client()
                 hosts = client.call('host.get', {'output': ['hostid', 'host', 'name', 'status', 'maintenance_status'],
-                    'selectInterfaces': ['interfaceid', 'ip', 'dns', 'useip', 'main'],
+                    'selectInterfaces': ['interfaceid', 'ip', 'dns', 'useip', 'main', 'type'],
                     'selectHostGroups': ['groupid', 'name'], 'selectTags': 'extend', 'limit': 10001})
                 if len(hosts) > 10000: raise EngineError('inventory_limit_exceeded')
                 items = []
@@ -192,12 +219,14 @@ class Engine:
                 for host in hosts:
                     probes = by_host.get(host['hostid'], {})
                     ping = probes.get('icmpping', {})
-                    interfaces = sorted(host.get('interfaces', []), key=lambda x: x.get('main') != '1')
+                    interfaces = sorted(host.get('interfaces', []), key=lambda x: (x.get('main') != '1', x.get('type') != '1'))
                     interface = interfaces[0] if interfaces else {}
                     tags = {t['tag']: t['value'] for t in host.get('tags', [])}
                     devices.append({'id': host['hostid'], 'name': host.get('name') or host['host'],
                         'ip': interface.get('ip', '') if interface.get('useip', '1') == '1' else interface.get('dns', ''),
                         'groups': [g['name'] for g in host.get('hostgroups', [])],
+                        'managed': bool(re.fullmatch(r'homeii-[a-f0-9]{32}', host.get('host', ''))),
+                        'parent': tags.get('homeii.parent', ''),
                         'critical': tags.get('homeii.priority') == 'critical', 'location': tags.get('homeii.location', ''),
                         'status': 'unknown', 'paused': host.get('status') != '0', 'maintenance': host.get('maintenance_status') == '1',
                         'last_check': int(ping.get('lastclock') or 0), 'check_interval': interval_seconds(ping.get('delay', '60')),
@@ -236,6 +265,8 @@ class Engine:
             device['status'] = state
             counts[state] += 1
         snapshot['counts'] = {**counts, 'total': len(snapshot['devices']), 'problems': len(snapshot['events'])}
+        from .incident_desk import correlate
+        correlate(snapshot)
         return snapshot
 
     def inventory(self, search='', state='', page=1, limit=50, group=None, focus=''):
@@ -289,38 +320,52 @@ class Engine:
                     series[items[row['itemid']]].append([int(row['clock']), round(float(row['value']) * 1000, 2)])
         return {'from': now - 900, 'to': now, 'series': series}
 
-    def history(self, hostid, days=1, minutes=0):
+    def history(self, hostid, days=1, minutes=0, month='', previous=False):
         snapshot = self.snapshot()
         if snapshot['stale']: raise EngineError(snapshot['error'])
         host = next((d for d in snapshot['devices'] if d['id'] == hostid), None)
         if not host: raise EngineError('host_not_found')
-        now = int(time.time())
+        clock = int(time.time())
+        now = clock
+        if month:
+            try:
+                first = datetime.strptime(month, '%Y-%m').replace(tzinfo=timezone.utc)
+                if previous:
+                    first = (first - timedelta(days=1)).replace(day=1)
+                following = (first + timedelta(days=32)).replace(day=1)
+                if int(following.timestamp()) > clock:
+                    raise ValueError()
+                days, now = (following-first).days, int(following.timestamp())
+            except (ValueError, OverflowError):
+                raise EngineError('invalid_history_window') from None
+        elif previous:
+            now -= days * 86400
         with self.lock:
-            cache_key = (hostid, days, minutes)
+            cache_key = (hostid, days, minutes, month, previous)
             cached = self.histories.get(cache_key)
-            if cached and now - cached['to'] < 30: return cached
-            start = now - (minutes * 60 or 86400 * days)
-            rows = []
-            if host['itemid']:
-                rows = self.client().call('history.get', {'itemids': [host['itemid']], 'history': 3,
-                    'output': ['clock', 'value'], 'time_from': start, 'time_till': now,
-                    'sortfield': ['clock'], 'sortorder': 'DESC', 'limit': 20000})
-            result = {**history_buckets(rows, now, host['check_interval'], days, minutes), 'hostid': hostid,
-                      'truncated': len(rows) == 20000}
-            result['metrics'] = {}
-            for key, itemid in host.get('metric_items', {}).items():
-                if not itemid: continue
-                measurements = self.client().call('history.get', {'itemids': [itemid], 'history': 0,
-                    'output': ['clock', 'value'], 'time_from': start, 'time_till': now,
-                    'sortfield': ['clock'], 'sortorder': 'DESC', 'limit': 20000})
-                bins = {}
-                for measurement in measurements:
-                    stamp = int(measurement['clock'])
-                    if start <= stamp <= now:
-                        index = min(len(result['series']) - 1, (stamp-start)//result['bucket_seconds'])
-                        bins.setdefault(index, []).append(float(measurement['value']) * (1000 if key == 'icmppingsec' else 1))
-                result['metrics'][key] = [{'start': bucket['start'], 'value': round(sum(bins[index])/len(bins[index]), 3) if index in bins else None} for index, bucket in enumerate(result['series'])]
-                result['truncated'] = result['truncated'] or len(measurements) == 20000
+            if cached and clock - cached['generated'] < 30: return cached
+            source = self.public_config()['url']
+            client = self.client()
+        # Long reports must not hold the inventory lock while fetching history.
+        start = now - (minutes * 60 or 86400 * days)
+        end = now - int(bool(previous or month))
+        rows = report_rows(client, host['itemid'], 3, start, end) if host['itemid'] else []
+        result = {**history_buckets(rows, now, host['check_interval'], days, minutes), 'hostid': hostid,
+                  'generated': clock, 'truncated': False, 'metrics': {}}
+        for key, itemid in host.get('metric_items', {}).items():
+            if not itemid: continue
+            bins = [[0, 0] for _ in result['series']]
+            for measurement in report_rows(client, itemid, 0, start, end):
+                stamp = int(measurement['clock'])
+                if start <= stamp <= end:
+                    index = min(len(bins) - 1, (stamp-start)//result['bucket_seconds'])
+                    bins[index][0] += float(measurement['value']) * (1000 if key == 'icmppingsec' else 1)
+                    bins[index][1] += 1
+            result['metrics'][key] = [{'start': bucket['start'], 'value': round(total/n, 3) if n else None}
+                                      for (total, n), bucket in zip(bins, result['series'])]
+        with self.lock:
+            if source != self.public_config()['url']:
+                raise EngineError('engine_unreachable')
             if len(self.histories) > 200: self.histories.clear()
             self.histories[cache_key] = result
             return result
@@ -335,11 +380,10 @@ class Engine:
             if snapshot['stale']: raise EngineError(snapshot['error'])
             if any(d['ip'] == ip for d in snapshot['devices']): raise EngineError('duplicate_address')
             client = self.client()
-            groups = client.call('hostgroup.get', {'filter': {'name': [group]}, 'output': ['groupid']})
-            groupid = groups[0]['groupid'] if groups else client.call('hostgroup.create', {'name': group})['groupids'][0]
+            groupid = host_group(client, group)
             templates = client.call('template.get', {'filter': {'host': ['ICMP Ping']}, 'output': ['templateid']})
             if not templates: raise EngineError('icmp_template_missing')
-            result = client.call('host.create', {'host': 'homeii-' + uuid.uuid5(uuid.NAMESPACE_URL, 'homeii:ip:' + ip).hex, 'name': name,
+            result = client.call('host.create', {'host': host_key(ip), 'name': name,
                 'interfaces': [{'type': 1, 'main': 1, 'useip': 1, 'ip': ip, 'dns': '', 'port': '10050'}],
                 'groups': [{'groupid': groupid}], 'templates': [{'templateid': templates[0]['templateid']}],
                 'tags': [{'tag': 'homeii.priority', 'value': 'critical' if payload.get('critical') is True else 'normal'},
@@ -351,9 +395,12 @@ class Engine:
         with self.lock:
             snapshot = self.snapshot(force=True)
             if snapshot['stale']: raise EngineError(snapshot['error'])
-            if not any(d['id'] == hostid for d in snapshot['devices']): raise EngineError('host_not_found')
+            devices = {d['id']: d for d in snapshot['devices']}
+            device = devices.get(hostid)
+            if not device: raise EngineError('host_not_found')
             client = self.client()
-            hosts = client.call('host.get', {'hostids': [hostid], 'output': ['hostid'], 'selectTags': 'extend'})
+            hosts = client.call('host.get', {'hostids': [hostid], 'output': ['hostid'], 'selectTags': 'extend',
+                'selectInterfaces': ['interfaceid','ip','useip','type']})
             if not hosts: raise EngineError('host_not_found')
             update = {'hostid': hostid}
             if 'name' in payload:
@@ -363,12 +410,52 @@ class Engine:
             if 'paused' in payload:
                 if not isinstance(payload['paused'], bool): raise EngineError('invalid_request')
                 update['status'] = '1' if payload['paused'] else '0'
-            if 'location' in payload or 'critical' in payload:
-                tags = {t['tag']: t['value'] for t in hosts[0].get('tags', []) if t['tag'].startswith('homeii.')}
+            if 'ip' in payload:
+                if not device['managed']: raise EngineError('external_host')
+                try: ip = str(ipaddress.ip_address(str(payload['ip']).strip()))
+                except ValueError: raise EngineError('invalid_ip') from None
+                if any(d['id'] != hostid and d['ip'] == ip for d in devices.values()):
+                    raise EngineError('duplicate_address')
+                interfaces = hosts[0].get('interfaces', [])
+                if not interfaces or not any(i.get('ip') == device['ip'] and i.get('useip') == '1' for i in interfaces):
+                    raise EngineError('invalid_ip')
+                update['host'] = host_key(ip)
+                update['interfaces'] = [{'interfaceid': i['interfaceid'], **({'ip': ip} if
+                    i.get('useip') == '1' and i['ip'] == device['ip'] else {})} for i in interfaces]
+            if any(key in payload for key in ('location','critical','parent')):
+                edited = {'homeii.location','homeii.priority','homeii.parent'}
+                original = hosts[0].get('tags', [])
+                tags = {t['tag']: t['value'] for t in original if t['tag'] in edited}
                 if 'location' in payload: tags['homeii.location'] = str(payload['location'])[:255]
                 if 'critical' in payload: tags['homeii.priority'] = 'critical' if payload['critical'] is True else 'normal'
-                update['tags'] = [t for t in hosts[0].get('tags', []) if not t['tag'].startswith('homeii.')] + [{'tag': k, 'value': v} for k, v in tags.items()]
+                if 'parent' in payload:
+                    parent = str(payload['parent'])
+                    seen = {hostid}
+                    while parent:
+                        if parent in seen or parent not in devices: raise EngineError('invalid_parent')
+                        seen.add(parent)
+                        parent = devices[parent].get('parent')
+                    tags['homeii.parent'] = str(payload['parent'])
+                update['tags'] = [t for t in original if t['tag'] not in edited] + [{'tag': k, 'value': v} for k, v in tags.items() if v]
+            if 'group' in payload:
+                group = str(payload['group']).strip()
+                if not device['managed'] or len(device['groups']) > 1: raise EngineError('external_host')
+                if not group or len(group) > 128: raise EngineError('invalid_request')
+                update['groups'] = [{'groupid': host_group(client, group)}]
             client.call('host.update', update)
+            self.attempted = 0
+            self.histories.clear()
+            return {'ok': True}
+
+    def remove_host(self, hostid, payload):
+        with self.lock:
+            snapshot = self.snapshot(force=True)
+            if snapshot['stale']: raise EngineError(snapshot['error'])
+            device = next((d for d in snapshot['devices'] if d['id'] == hostid), None)
+            if not device or not device['managed']: raise EngineError('external_host')
+            if not device['ip'] or payload.get('confirm') != device['ip']: raise EngineError('confirmation_required')
+            if any(d.get('parent') == hostid for d in snapshot['devices']): raise EngineError('linked_host')
+            self.client().call('host.delete', [hostid])
             self.attempted = 0
             self.histories.clear()
             return {'ok': True}

@@ -1,6 +1,7 @@
 """Run inside the built image with --network none; never touches a real LAN."""
 import http.cookiejar
 import json
+import os
 import time
 import urllib.error
 import urllib.request
@@ -40,8 +41,12 @@ assert not snapshot['stale'], snapshot
 devices = snapshot['devices']
 host = next((d for d in devices if d['ip'] == '127.0.0.1'), None)
 if host is None:
+    assert not os.environ.get('REQUIRE_PERSISTED'), 'Expected saved host in restored data'
     host = request('/api/engine/hosts', {'name': 'Offline loopback', 'ip': '127.0.0.1', 'critical': True})
 else:
+    assert host['location'] == 'CI' and host['critical'] and host['name'] == 'Local loopback'
+    assert request('/api/engine/rules')['minutes'] == 12
+    assert request('/api/engine/hosts/' + host['id'] + '/history')['samples'] > 0
     print('Persisted device found:', host['id'])
 try:
     request('/api/engine/hosts', {'name': 'Duplicate', 'ip': '127.0.0.1'})
@@ -59,6 +64,18 @@ history = request('/api/engine/hosts/' + host['id'] + '/history')
 assert history['samples'] > 0 and len(history['series']) == 96, history
 assert request('/api/engine/hosts/' + host['id'] + '/check', {})['queued']
 assert request('/api/engine/hosts/' + host['id'] + '/update', {'name': 'Local loopback', 'location': 'CI', 'critical': True})['ok']
+assert request('/api/engine/rules', {'minutes':12, 'enabled':False, 'severity':1, 'recovery':True})['minutes'] == 12
+assert request('/api/engine/topology')['nodes'][0]['id'] == host['id']
+assert 'metrics' in request('/api/engine/hosts/'+host['id']+'/metrics')
+if not os.environ.get('REQUIRE_PERSISTED'):
+    example = request('/api/engine/hosts', {'ip':'127.0.0.2', 'name':'Isolated CI fixture'})
+    url = '/api/engine/hosts/' + example['id']
+    request(url+'/update', {'ip':'127.0.0.3', 'parent':host['id'], 'group':'Lab'})
+    changed = next(n for n in request('/api/engine/topology')['nodes'] if n['id']==example['id'])
+    assert changed['parent']==host['id'] and changed['ip']=='127.0.0.3' and changed['groups']==['Lab'], changed
+    assert request(url+'/metrics', {'community':'isolated-test', 'oids':{'in':'1.3.6.1.2.1.2.2.1.10.1'}})['ok']
+    assert request(url+'/metrics')['metrics'][0]['field']=='in'
+    assert request(url+'/delete', {'confirm':'127.0.0.3'})['ok']
 assert request('/api/engine/hosts/' + host['id'] + '/history?days=7')['to'] - request('/api/engine/hosts/' + host['id'] + '/history?days=7')['from'] == 7*86400
 rule = request('/api/engine/discovery', {'network': '192.168.254.254/32'})
 assert request('/api/engine/discovery', {'network': '192.168.254.254/32'})['id'] == rule['id']

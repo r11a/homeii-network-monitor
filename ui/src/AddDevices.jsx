@@ -39,6 +39,7 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
   const visible = matching.slice((page - 1) * size, page * size);
   const picked = new Set(selected.map((d) => d.ip));
   const all = visible.length > 0 && visible.every((d) => picked.has(d.ip));
+  const allMatching = matching.length > 0 && matching.every((d) => picked.has(d.ip));
   function toggle(rows, checked) {
     const ips = new Set(rows.map((d) => d.ip));
     const others = selected.filter((d) => !ips.has(d.ip));
@@ -145,6 +146,14 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
               </div>
             ))}
           </div>
+          {matching.length > size && (
+            <button onClick={() => toggle(matching, !allMatching)}>
+              {allMatching
+                ? l('ביטול בחירת כל התוצאות', 'Deselect all matches')
+                : l('בחירת כל התוצאות', 'Select all matches')}{' '}
+              ({matching.length})
+            </button>
+          )}
           <button className="z-primary" disabled={!selected.length} onClick={review}>
             {selected.length
               ? l(`המשך (${selected.length})`, `Continue (${selected.length})`)
@@ -172,6 +181,9 @@ export default function AddDevices({
   configure,
 }) {
   const [mode, setMode] = useState(source);
+  const [csv, setCsv] = useState(null);
+  const [csvError, setCsvError] = useState('');
+  const [keep, setKeep] = useState(true);
   const [manual, setManual] = useState({ ip: '', name: '' });
   const [selected, setSelected] = useState([]);
   const [category, setCategory] = useState(group || 'HOMEii');
@@ -193,9 +205,15 @@ export default function AddDevices({
 
   const categories = [...new Set([group, ...groups.map((g) => g.name), 'HOMEii'].filter(Boolean))];
   const target = category || custom.trim();
-  const review = mode === 'review';
+  const imported = mode === 'imported';
+  const review = mode === 'review' || imported;
   const rows = review ? selected : [manual];
   function changeMode(next) {
+    if (next === 'csv' || (next === 'discovery' && csv)) {
+      setSelected([]);
+      setCsv(null);
+      setCsvError('');
+    }
     if (next === 'manual') setCompleted([]);
     setFailures({});
     setMode(next);
@@ -216,14 +234,15 @@ export default function AddDevices({
         if (cancel.current) break;
         const ip = row.ip.trim();
         try {
+          const groupName = imported && keep && row.group ? row.group : target;
           const saved = await post('/engine/hosts', {
             ip,
             name: row.name.trim(),
-            group: target,
-            location: location.trim(),
-            critical,
+            group: groupName,
+            location: imported && keep ? row.location : location.trim(),
+            critical: imported && keep ? row.critical : critical,
           });
-          added.push({ ip, ...saved, groups: [target] });
+          added.push({ ip, ...saved, groups: [groupName] });
         } catch (e) {
           errors[row.ip] = e.message || 'unknown';
           if (
@@ -251,7 +270,7 @@ export default function AddDevices({
   if (done) {
     const first = completed[0];
     const single = completed.length === 1;
-    const commonGroup = completed.every((d) => d.groups.includes(target)) ? target : null;
+    const commonGroup = completed.every((d) => d.groups.includes(first.groups[0])) ? first.groups[0] : null;
     return (
       <div className="z-added" role="status">
         <CircleCheck size={40} />
@@ -279,7 +298,7 @@ export default function AddDevices({
               setManual({ ip: '', name: '' });
               setCritical(false);
               setDone(false);
-              changeMode(review ? 'discovery' : 'manual');
+              changeMode(imported ? 'csv' : review ? 'discovery' : 'manual');
             }}
           >
             <Plus size={16} />
@@ -300,10 +319,72 @@ export default function AddDevices({
           items={[
             ['manual', l('לפי כתובת IP', 'IP address'), Keyboard],
             ['discovery', l('התגלו ברשת', 'Discovered'), Radar],
+            ['csv', 'CSV'],
           ]}
         />
       )}
-      {mode === 'discovery' ? (
+      {mode === 'csv' ? (
+        <div className="z-stack">
+          <label>
+            {l('קובץ CSV עם עמודת IP, עד 500 התקנים', 'CSV with an IP column, up to 500 devices')}
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={async (e) => {
+                const file = e.target.files[0];
+                setCsvError('');
+                setCsv(null);
+                if (!file) return;
+                if (file.size > 512000) {
+                  setCsvError('invalid_csv');
+                  return;
+                }
+                setBusy(true);
+                try {
+                  const result = await post('/engine/import-preview', { csv: await file.text() });
+                  setCsv(result);
+                  setSelected(result.rows);
+                } catch (err) {
+                  setCsvError(err.message);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              disabled={busy}
+            />
+          </label>
+          <small dir="ltr">IP,Name,Group,Location,Critical</small>
+          {csvError && (
+            <p role="alert" className="z-form-error">
+              {explain(csvError)}
+            </p>
+          )}
+          {csv && (
+            <>
+              <strong>
+                {csv.rows.length} {l('התקנים זמינים לייבוא', 'ready for import')}
+              </strong>
+              {!!csv.rejected.length && (
+                <details>
+                  <summary>
+                    {csv.rejected.length} {l('שורות דולגו', 'rows skipped')}
+                  </summary>
+                  <div className="z-candidates">
+                    {csv.rejected.map((r) => (
+                      <small key={r.line}>
+                        {r.line} · {explain(r.reason)}
+                      </small>
+                    ))}
+                  </div>
+                </details>
+              )}
+              <button className="z-primary" disabled={!csv.rows.length} onClick={() => changeMode('imported')}>
+                {l('בדיקה לפני הוספה', 'Review import')}
+              </button>
+            </>
+          )}
+        </div>
+      ) : mode === 'discovery' ? (
         <DiscoveryPicker
           {...{ l, time, explain, configure, selected, setSelected }}
           review={() => changeMode('review')}
@@ -314,7 +395,7 @@ export default function AddDevices({
             <>
               <div className="z-between">
                 <strong>{l(`נבחרו ${rows.length}`, `${rows.length} selected`)}</strong>
-                <button type="button" disabled={busy} onClick={() => changeMode('discovery')}>
+                <button type="button" disabled={busy} onClick={() => changeMode(imported ? 'csv' : 'discovery')}>
                   {l('שינוי בחירה', 'Change selection')}
                 </button>
               </div>
@@ -334,6 +415,24 @@ export default function AddDevices({
                         }
                       />
                     </label>
+                    {imported && (
+                      <div className="z-between">
+                        <small>
+                          {keep
+                            ? [d.group || target, d.location, d.critical && l('קריטי', 'Critical')]
+                                .filter(Boolean)
+                                .join(' · ')
+                            : target}
+                        </small>
+                        <button
+                          type="button"
+                          disabled={busy || rows.length === 1}
+                          onClick={() => setSelected(rows.filter((row) => row.ip !== d.ip))}
+                        >
+                          {l('דילוג', 'Skip')}
+                        </button>
+                      </div>
+                    )}
                     {failures[d.ip] && (
                       <p role="alert" className="z-form-error">
                         {explain(failures[d.ip])}
@@ -391,8 +490,14 @@ export default function AddDevices({
               </label>
             </>
           )}
+          {imported && (
+            <label className="z-checkbox">
+              <input type="checkbox" checked={keep} disabled={busy} onChange={(e) => setKeep(e.target.checked)} />
+              {l('שמירה על הקטגוריה, המיקום והחשיבות מהקובץ', 'Keep category, location and priority from file')}
+            </label>
+          )}
           <label>
-            {l('קטגוריה', 'Category')}
+            {imported && keep ? l('קטגוריה כשאין ערך בקובץ', 'Fallback category') : l('קטגוריה', 'Category')}
             <select value={category} disabled={busy} onChange={(e) => setCategory(e.target.value)}>
               {categories.map((name) => (
                 <option key={name} value={name}>
@@ -414,22 +519,29 @@ export default function AddDevices({
               />
             </label>
           )}
-          <details>
-            <summary>{l('מיקום וחשיבות', 'Location and priority')}</summary>
-            <label>
-              {l('מיקום', 'Location')}
-              <input disabled={busy} maxLength={255} value={location} onChange={(e) => setLocation(e.target.value)} />
-            </label>
-            <label className="z-checkbox">
-              <input
-                disabled={busy}
-                type="checkbox"
-                checked={critical}
-                onChange={(e) => setCritical(e.target.checked)}
-              />
-              {l('עדיפות קריטית בחדר הבקרה', 'Critical priority in the control room')}
-            </label>
-          </details>
+          {!(imported && keep) && (
+            <details>
+              <summary>{l('מיקום וחשיבות', 'Location and priority')}</summary>
+              <label>
+                {l('מיקום', 'Location')}
+                <input
+                  disabled={busy}
+                  maxLength={255}
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                />
+              </label>
+              <label className="z-checkbox">
+                <input
+                  disabled={busy}
+                  type="checkbox"
+                  checked={critical}
+                  onChange={(e) => setCritical(e.target.checked)}
+                />
+                {l('עדיפות קריטית בחדר הבקרה', 'Critical priority in the control room')}
+              </label>
+            </details>
+          )}
           <button className="z-primary" disabled={busy || !target || !rows.length || (!review && !manual.ip.trim())}>
             {busy ? (
               l(`מוסיף ${progress} / ${rows.length}`, `Adding ${progress} / ${rows.length}`)

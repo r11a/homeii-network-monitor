@@ -4,7 +4,7 @@
 
 ## התקנה
 
-1. ב־Home Assistant פתח הגדרות ← תוספים ← חנות התוספים ← מאגרים.
+1. ב־Home Assistant פתח הגדרות ← אפליקציות ← התקנת אפליקציה ← ⋮ ← מאגרים. אפשר גם [לפתוח את קישור ההוספה](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fr11a%2Fhomeii-network-monitor%23feature%2Fzabbix-local-8).
 2. הוסף את הכתובת הבאה במלואה:
 
    `https://github.com/r11a/homeii-network-monitor#feature/zabbix-local-8`
@@ -22,11 +22,21 @@
 - נתק התקן ניסוי ובדוק שהמצב מתעדכן. מצב הזמינות מתעדכן לפי מדידות; פתיחת התראה עשויה להמתין למספר כשלונות בהתאם לכלל Zabbix.
 - הפעל מחדש את התוסף ובדוק שההתקנים וההיסטוריה נשמרו.
 
+## מה חדש בבטא 5
+
+- **התקנים.** בלשונית CSV בחלון ההוספה בחר קובץ UTF-8 של עד 500 רשומות עם כותרת `IP,Name,Group,Location,Critical`. רק IP נדרש. בדוק את התצוגה המקדימה ואשר את הבחירה. לייבוא מקובץ המלאי נשמרת הקטגוריה הראשונה. עריכה מרוכזת מאפשרת שינוי מיקום, קטגוריה, חשיבות והשהיית ניטור.
+- **מפת קשרים.** בכרטיס התקן פתח עריכה ובחר את ההתקן שדרכו הוא מחובר. בחדר הבקרה בחר קשרים. תקלות זמינות ICMP הקשורות ישירות בשרשרת שהוגדרה ומתחילות בהפרש של עד חמש דקות יוצגו יחד. המקור הוא הערכה. כל אירוע נשאר נגיש בתצוגות ממתינות ובטיפול.
+- **ניהול מוקד.** אפשר לשייך תקלה, להוסיף הערה ולסמן קבלת טיפול. בלשונית נפתרו מופיעים אירועים שהמנוע אישר את סיומם. היומן מתעד אירועים שנצפו מאז התקנת גרסה זו. הרשאות הטיפול ניתנות בניהול משתמשים.
+- **התראות ברקע.** עדכן גם את תיקיית `custom_components/homeii_network_monitor` מהענף הזה ב־Home Assistant והפעל את Home Assistant מחדש. בדוק שהאינטגרציה מצביעה לכתובת הבטא ומחוברת עם מפתח קריאה. הגדרות ← התראות מאפשרות הפעלת התראות ברקע, סף חומרה, זמן להסלמה והתאוששות. האינטגרציה מעדכנת התראה קבועה אחת לכל אירוע. כדי לשלוח לנייד בחר באוטומציה של Home Assistant טריגר אירוע בשם `homeii_incident` ופעולת התראה לנייד. השדות הם `id`, `action` (open, escalate, recovered), `stamp`, `detail` ו־`entry_id`. המקור שומר עד 500 הודעות למסירה מהיממה האחרונה. עדכון התוסף לבדו אינו מעדכן את האינטגרציה.
+- **מדדים.** בכרטיס התקן HOMEii ניתן להוסיף מדדי SNMP לפי מזהי OID מספריים של היצרן. הזן מעבד וזיכרון באחוזים, טמפרטורה במעלות צלזיוס ותעבורה כמוני בתים מצטברים. המנוע מחשב ביטים לשנייה מהפרשי המונים. ממשק SNMP קיים נשמר. יצירת ממשק חדש משתמשת ב־SNMPv2c עם קהילה לקריאה בלבד. השתמש ברשת ניהול מהימנה. ניתן להשתמש בממשק SNMPv3 שכבר הוגדר ב־Zabbix.
+- **דוחות.** בחר חודש קלנדרי שהסתיים לפי UTC או חלון מתגלגל. ניתן להשוות לתקופה הקודמת ולבדוק יעד זמינות. התוצאה מתייחסת למדידות שנשמרו בלבד. בדוק גם את אחוז הכיסוי. נתונים שפג תוקפם ב־Zabbix אינם ניתנים לשחזור מהדוח.
+- **התצוגה שלי.** סמל המחוונים בשורה העליונה מאפשר לשמור סדר תצוגה, פריסה ומדד ראשי בנפרד לכל משתמש בדפדפן הנוכחי.
+
 ## מה כלול ומה עדיין מוגבל
 
 כלולים מנוע Zabbix ו־PostgreSQL מקומיים, ניטור ICMP, הוספה ידנית, גילוי לאישור, חיפוש, עדיפות, אירועים ואישור טיפול, היסטוריית זמינות וממשק עברית/אנגלית. התקנים שאינם עונים ל־ICMP עלולים להופיע כמנותקים גם כשהם פועלים.
 
-זו גרסת בדיקה: אין עדיין אשף SNMP, מחיקת התקנים בממשק החדש, זיהוי פיזי ודאי של התקן לאחר שינוי IP, או הוכחת קיבולת של אלפי התקנים. אין העברה אוטומטית של מלאי הגרסה הקודמת. ההתקנים וההיסטוריה של הגרסה הקודמת נשארים בתוסף הקודם.
+זו גרסת בדיקה. שינוי כתובת ומחיקה מוגבלים להתקנים ש־HOMEii יצר. מחיקה מסירה גם את נתוני המדידה ודורשת הקלדת הכתובת. לפני מחיקת התקן מקשר יש לנתק את השיוכים אליו. שינוי קטגוריה מיועד להתקן בעל קטגוריה יחידה. אין העברה אוטומטית של מלאי גרסה 7. בדיקות עומס סינתטיות אינן מדידת קיבולת של רשת חיה.
 
 החיבור ל־Home Assistant דורש את גרסת האינטגרציה מתוך ענף הבטא: בהגדרות HOMEii צור מפתח חיבור, ובמסך החיבור של האינטגרציה הזן את כתובת הבטא ואת המפתח. המפתח מיועד לקריאת נתונים בלבד. התקנת האינטגרציה והכרטיסים אינה אוטומטית בבטא זו. פעולות הניהול נעשות דרך ממשק התוסף. שילוב מלא נבדק בנפרד מהפעלת מנוע הניטור.
 
@@ -44,4 +54,4 @@ The Zabbix workspace now includes device metadata editing, pause/resume, 24-hour
 
 Browser notifications require browser permission and the interface to remain open. For background notifications use Home Assistant automations. The legacy alert-rule editor is not connected to Zabbix events. Full backups use Home Assistant add-on backups, including PostgreSQL; legacy SQLite export is not a Zabbix backup.
 
-The beta still does not provide an SNMP/agent setup wizard, server power/service commands, automatic migration or proven thousand-device capacity. Period reports have a 20,000-sample cap per metric; partial reports explicitly show this limit. No synthetic history is generated.
+Beta 5 paginates reports beyond 20,000 samples per metric. Historical coverage depends on Zabbix retention. Agent provisioning and server power commands are outside the current beta.

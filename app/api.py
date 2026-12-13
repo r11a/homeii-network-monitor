@@ -1034,7 +1034,7 @@ def api_ha_dashboard():
     """Return one read-only, bounded snapshot for the native HA integration."""
     if zabbix_enabled():
         from app.engine_routes import ha_dashboard
-        return ha_dashboard(BASE_DIR)
+        return ha_dashboard(BASE_DIR, _engine_core)
     ensure_background_workers()
     status = status_payload()
     devices = get_devices(include_quarantined=True)

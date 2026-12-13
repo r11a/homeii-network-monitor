@@ -1,5 +1,14 @@
 # Changelog
 
+## 8.0.0-beta.5 — Incident management and network topology
+
+- Added incident ownership, handoff notes, acknowledgement timing, confirmed recovery history and configurable escalation. The updated optional Home Assistant integration can deliver background alerts.
+- Link devices to their upstream equipment. The control room groups related ICMP outages and lets operators inspect affected devices.
+- Preview CSV imports, edit multiple devices and change an address or category. Deleting a HOMEii device requires confirmation and removes its measurement history.
+- Added optional SNMP measurements, calendar month reports with paginated history, measured availability targets and previous-period comparisons.
+- Introduced personal layouts, softer category colors and improved status contrast for graphite and ivory.
+- Added synthetic inventory tests and a cold restore check using a separate data volume in CI.
+
 ## 8.0.0-beta.4 — Control room and device setup
 
 - Browse the network by category, check incidents, and switch between device tiles and lists in graphite or ivory.

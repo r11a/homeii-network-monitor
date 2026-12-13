@@ -13,6 +13,12 @@ export default function EngineOperations({ tab, language, user, l, stateName, st
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState(null);
   const [days, setDays] = useState(1);
+  const today = new Date();
+  const lastMonth = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+  const [month, setMonth] = useState(lastMonth);
+  const slaKey = 'homeii-sla-' + user.username;
+  const [sla, setSla] = useState(() => localStorage.getItem(slaKey) || '99.9');
+  const [previous, setPrevious] = useState(null);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [group, setGroup] = useState('');
@@ -105,12 +111,14 @@ export default function EngineOperations({ tab, language, user, l, stateName, st
     ? Math.round((measured.reduce((a, d) => a + d.latency_ms, 0) / measured.length) * 100) / 100
     : null;
   const valid = !error && !busy && !stale && filtered.length > 0;
-  const generate = async (d, period = days) => {
+  const generate = async (d, period = days, calendar = month) => {
     setReportError('');
     setLoading(d.id);
     setReport(null);
+    setPrevious(null);
     try {
-      setReport({ ...(await api(`/engine/hosts/${d.id}/history?days=${period}`)), name: d.name, id: d.id });
+      const path = '/engine/hosts/' + d.id + '/history?' + (period === 0 ? 'month=' + calendar : 'days=' + period);
+      setReport({ ...(await api(path)), name: d.name, id: d.id, path });
     } catch (e) {
       setReportError(e.message);
     } finally {
@@ -175,7 +183,23 @@ export default function EngineOperations({ tab, language, user, l, stateName, st
               {n === 1 ? l('24 שעות', '24 hours') : n + l(' ימים', ' days')}
             </option>
           ))}
+          <option value="0">{l('חודש מלא', 'Calendar month')}</option>
         </select>
+        {days === 0 && (
+          <input
+            type="month"
+            aria-label={l('חודש הדוח', 'Report month')}
+            max={lastMonth}
+            disabled={!!loading}
+            value={month}
+            onChange={(e) => {
+              if (e.target.value && e.target.value <= lastMonth) {
+                setMonth(e.target.value);
+                if (report) generate(report, 0, e.target.value);
+              }
+            }}
+          />
+        )}
       </div>
       {busy && <div role="status">{l('טוען התקנים…', 'Loading devices…')}</div>}
       {(error || reportError) && (
@@ -232,9 +256,74 @@ export default function EngineOperations({ tab, language, user, l, stateName, st
               [l('בדיקות', 'Checks'), report.samples],
             ]}
           />
+          <div className="z-sla">
+            <label>
+              SLA %
+              <input
+                min="0.01"
+                max="100"
+                step="0.01"
+                type="number"
+                value={sla}
+                onChange={(e) => {
+                  setSla(e.target.value);
+                  if (e.target.validity.valid && e.target.value) localStorage.setItem(slaKey, e.target.value);
+                }}
+              />
+            </label>
+            <strong className={report.availability >= Number(sla) ? 'z-ok' : 'z-late'}>
+              {Number(sla) > 0 && Number(sla) <= 100 && report.availability != null
+                ? report.availability >= Number(sla)
+                  ? l('המדידות עומדות ביעד', 'Measured target met')
+                  : l('מתחת ליעד', 'Below target')
+                : '—'}
+            </strong>
+            {report.coverage < 100 && <small>{l('כיסוי חלקי', 'Partial coverage')}</small>}
+            {!previous && (
+              <button
+                disabled={!!loading}
+                onClick={async () => {
+                  setLoading('previous');
+                  try {
+                    setPrevious(await api(report.path + '&previous=true'));
+                  } catch {
+                    setReportError(l('תקופת ההשוואה אינה זמינה', 'Comparison unavailable'));
+                  } finally {
+                    setLoading('');
+                  }
+                }}
+              >
+                {l('השוואה לתקופה הקודמת', 'Compare previous period')}
+              </button>
+            )}
+          </div>
+          {days === 0 && <small>{month} · UTC</small>}
+          {previous && (
+            <div className="z-compare">
+              <small>{l('זמינות מול התקופה הקודמת', 'Availability vs. previous period')}</small>
+              {[previous, report].map((r, i) => (
+                <div key={i}>
+                  <small>{i ? l('נוכחית', 'Current') : l('קודמת', 'Prior')}</small>
+                  <span>
+                    <i style={{ width: (r.availability || 0) + '%' }} />
+                  </span>
+                  <bdi>{r.availability == null ? '—' : r.availability + '%'}</bdi>
+                  <small>
+                    {l('כיסוי', 'Coverage')} {r.coverage}%
+                  </small>
+                </div>
+              ))}
+              {previous.availability != null && report.availability != null && (
+                <small>
+                  {l('שינוי בנקודות אחוז', 'Percentage point change')}{' '}
+                  <bdi dir="ltr">{(report.availability - previous.availability).toFixed(2)}</bdi>
+                </small>
+              )}
+            </div>
+          )}
           <HistoryGraphs
             history={report}
-            period={days === 1 ? l('יממה', '24 hours') : days + l(' ימים', ' days')}
+            period={days === 0 ? month : days === 1 ? l('יממה', '24 hours') : days + l(' ימים', ' days')}
             {...{ language, l, stateName }}
           />
         </section>

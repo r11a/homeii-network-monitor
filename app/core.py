@@ -3899,9 +3899,12 @@ def zabbix_enabled() -> bool:
 
 
 def start_background_workers() -> None:
-    if zabbix_enabled():
-        return
     _shutdown_event.clear()
+    if zabbix_enabled():
+        from . import core
+        from .engine_routes import desk_for
+        start_worker("incident_desk", desk_for(core).run, _shutdown_event)
+        return
     start_worker("monitor", monitor_loop)
     start_worker("critical_monitor", critical_monitor_loop)
     start_worker("rescan", rescan_loop)

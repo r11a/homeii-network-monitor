@@ -1,0 +1,478 @@
+import { useEffect, useState } from 'react';
+import { ArrowDown, ChevronUp, Network, Trash2 } from 'lucide-react';
+import { api } from './api';
+import { Hardware, Pager } from './NetworkViews';
+
+function useNodes(updated) {
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    let canceled = false;
+    api('/engine/topology')
+      .then((r) => {
+        if (!canceled) setData(r.nodes || []);
+      })
+      .catch(() => {
+        if (!canceled) setData(false);
+      });
+    return () => {
+      canceled = true;
+    };
+  }, [updated]);
+  return data;
+}
+
+export function Topology({ l, stale, updated, openDevice }) {
+  const nodes = useNodes(updated);
+  const [id, setId] = useState('');
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
+  if (stale || nodes === false) return <p role="alert">{l('מפת הקשרים אינה זמינה', 'Topology unavailable')}</p>;
+  if (!nodes) return <p>{l('טוען קשרים…', 'Loading links…')}</p>;
+  const lookup = new Map(nodes.map((n) => [n.id, n]));
+  const parents = new Set(nodes.map((n) => n.parent).filter(Boolean));
+  const selected = lookup.get(id);
+  const children = nodes
+    .filter((n) =>
+      query
+        ? (n.name + ' ' + n.ip).toLowerCase().includes(query.toLowerCase())
+        : selected
+          ? n.parent === id
+          : !lookup.has(n.parent)
+    )
+    .sort((a, b) => Number(parents.has(b.id)) - Number(parents.has(a.id)));
+  const current = Math.min(page, Math.max(1, Math.ceil(children.length / 12)));
+  function focus(next) {
+    setQuery('');
+    setId(next || '');
+    setPage(1);
+  }
+  return (
+    <section className="z-section z-stack">
+      <div className="z-toolbar">
+        {selected && (
+          <button onClick={() => focus(selected.parent)}>
+            <ChevronUp size={16} />
+            {lookup.get(selected.parent)?.name || l('כל הרשת', 'Network')}
+          </button>
+        )}
+        <input
+          type="search"
+          aria-label={l('חיפוש במפה', 'Search map')}
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setPage(1);
+          }}
+          placeholder={l('חיפוש במפה', 'Search map')}
+        />
+      </div>
+      {!query && (
+        <div className="z-hub">
+          {selected ? (
+            <button className={'z-' + selected.status} onClick={() => openDevice(selected)}>
+              <Hardware device={selected} />
+              <span className="z-state">{selected.name}</span>
+            </button>
+          ) : (
+            <Network />
+          )}
+          <small>
+            {selected ? selected.ip : l('קשרים שהוגדרו בכרטיסי ההתקנים', 'Links configured on device cards')}
+          </small>
+          {!!children.length && <ArrowDown />}
+        </div>
+      )}
+      <div className="z-branches">
+        {children.slice((current - 1) * 12, current * 12).map((d) => (
+          <button
+            key={d.id}
+            className={'z-branch z-' + d.status}
+            onClick={() => (parents.has(d.id) || query ? focus(d.id) : openDevice(d))}
+          >
+            <Hardware device={d} />
+            <span className="z-copy">
+              <strong>{d.name}</strong>
+              <small>{d.ip}</small>
+            </span>
+            <span className="z-state">{parents.has(d.id) && <Network size={14} />}</span>
+          </button>
+        ))}
+      </div>
+      {!children.length && <small>{l('אין התקנים נוספים בתצוגה', 'No further devices in this view')}</small>}
+      <Pager {...{ l }} size={12} page={current} total={children.length} onChange={setPage} />
+    </section>
+  );
+}
+
+export function EditConnections({ device, groups, l }) {
+  const nodes = useNodes();
+  return (
+    <>
+      {!!device.managed && (
+        <label>
+          {l('כתובת IP', 'IP address')}
+          <input name="ip" required maxLength={64} dir="ltr" defaultValue={device.ip} />
+        </label>
+      )}
+      <div className="z-pair">
+        {device.managed && device.groups.length <= 1 && (
+          <label>
+            {l('קטגוריה', 'Category')}
+            <input
+              name="group"
+              required
+              maxLength={128}
+              list="z-categories"
+              defaultValue={device.groups[0] || 'HOMEii'}
+            />
+            <datalist id="z-categories">
+              {groups.map((g) => (
+                <option key={g.name} value={g.name} />
+              ))}
+            </datalist>
+          </label>
+        )}
+        {nodes && (
+          <label>
+            {l('מחובר דרך', 'Upstream device')}
+            <select key={device.id} name="parent" defaultValue={device.parent || ''}>
+              <option value="">{l('חיבור עצמאי', 'Independent')}</option>
+              {nodes
+                .filter((n) => n.id !== device.id)
+                .map((n) => (
+                  <option value={n.id} key={n.id}>
+                    {n.name} · {n.ip}
+                  </option>
+                ))}
+            </select>
+          </label>
+        )}
+      </div>
+    </>
+  );
+}
+
+export function RemoveDevice({ device, l, remove, busy }) {
+  const [value, setValue] = useState('');
+  if (!device.managed) return null;
+  return (
+    <details className="z-remove">
+      <summary>
+        <Trash2 size={14} /> {l('מחיקת התקן', 'Delete device')}
+      </summary>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          remove(value);
+        }}
+      >
+        <label>
+          {l(
+            'המחיקה כוללת היסטוריית מדידות. לאישור הקלד את הכתובת',
+            'This removes measurement history. Type the address to confirm'
+          )}{' '}
+          <bdi>{device.ip}</bdi>
+          <input dir="ltr" value={value} autoComplete="off" onChange={(e) => setValue(e.target.value)} />
+        </label>
+        <button disabled={busy || value !== device.ip || !value}>{l('מחיקה לצמיתות', 'Permanently delete')}</button>
+      </form>
+    </details>
+  );
+}
+
+export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBusy, explain }) {
+  const nodes = useNodes();
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState(group ?? '*');
+  const [ids, setIds] = useState([]);
+  const [field, setField] = useState('group');
+  const [value, setValue] = useState('');
+  const [count, setCount] = useState(0);
+  const [failed, setFailed] = useState({});
+  const [page, setPage] = useState(1);
+  if (!nodes)
+    return <p>{nodes === false ? l('טעינת ההתקנים נכשלה', 'Could not load inventory') : l('טוען…', 'Loading…')}</p>;
+  const matched = nodes.filter(
+    (d) =>
+      (filter === '*' || (d.groups.length ? d.groups : ['']).includes(filter)) &&
+      (d.name + ' ' + d.ip).toLowerCase().includes(query.toLowerCase())
+  );
+  const visible = matched.slice((page - 1) * 20, page * 20);
+  const all = visible.length > 0 && visible.every((d) => ids.includes(d.id));
+  const names = new Map(nodes.map((n) => [n.id, n.name]));
+  async function apply(e) {
+    e.preventDefault();
+    if (!ids.length || busy || !value.trim()) return;
+    setBusy(true);
+    setFailed({});
+    const errors = {},
+      success = [];
+    try {
+      for (const id of ids) {
+        try {
+          await post('/engine/hosts/' + id + '/update', {
+            [field]: ['critical', 'paused'].includes(field) ? value === 'yes' : value.trim(),
+          });
+          success.push(id);
+          setCount((c) => c + 1);
+        } catch (err) {
+          errors[id] = explain(err.message);
+          if (err.status === 401 || err.status === 403 || err.message === 'engine_unreachable') break;
+        }
+      }
+      setFailed(errors);
+      setIds(ids.filter((id) => !success.includes(id)));
+      if (success.length) refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+  function pick(rowIds, checked) {
+    const next = ids.filter((id) => !rowIds.includes(id));
+    setIds(checked ? [...next, ...rowIds] : next);
+  }
+  return (
+    <form onSubmit={apply}>
+      <div className="z-pair">
+        <input
+          aria-label={l('חיפוש התקנים', 'Find devices')}
+          disabled={busy}
+          placeholder={l('שם או כתובת', 'Name or IP')}
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setPage(1);
+          }}
+        />
+        <select
+          aria-label={l('סינון קטגוריות', 'Filter groups')}
+          disabled={busy}
+          value={filter}
+          onChange={(e) => {
+            setFilter(e.target.value);
+            setPage(1);
+          }}
+        >
+          <option value="*">{l('כל הקטגוריות', 'All categories')}</option>
+          {groups.map((g) => (
+            <option value={g.name} key={g.name}>
+              {g.name || l('ללא קטגוריה', 'Ungrouped')}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="z-between">
+        <label className="z-checkbox">
+          <input
+            disabled={busy || !visible.length}
+            type="checkbox"
+            checked={all}
+            onChange={(e) =>
+              pick(
+                visible.map((d) => d.id),
+                e.target.checked
+              )
+            }
+          />
+          {l('כל העמוד', 'Select page')}
+        </label>
+        <Pager {...{ l, page }} total={matched.length} size={20} onChange={setPage} />
+      </div>
+      <div className="z-candidates">
+        {visible.map((d) => (
+          <label key={d.id} className="z-checkbox z-bulk">
+            <input
+              type="checkbox"
+              disabled={busy}
+              checked={ids.includes(d.id)}
+              onChange={(e) => pick([d.id], e.target.checked)}
+            />
+            {d.name}
+            <bdi>{d.ip}</bdi>
+          </label>
+        ))}
+      </div>
+      <div className="z-pair">
+        <select
+          disabled={busy}
+          aria-label={l('שדה', 'Property')}
+          value={field}
+          onChange={(e) => {
+            setField(e.target.value);
+            setValue('');
+          }}
+        >
+          <option value="group">{l('קטגוריה', 'Category')}</option>
+          <option value="location">{l('מיקום', 'Location')}</option>
+          <option value="critical">{l('חשיבות קריטית', 'Critical priority')}</option>
+          <option value="paused">{l('השהיית ניטור', 'Pause monitoring')}</option>
+        </select>
+        {['paused', 'critical'].includes(field) ? (
+          <select
+            required
+            disabled={busy}
+            aria-label={l('ערך', 'Value')}
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+          >
+            <option value="">{l('בחירה', 'Select')}</option>
+            <option value="yes">{l('כן', 'Yes')}</option>
+            <option value="no">{l('לא', 'No')}</option>
+          </select>
+        ) : (
+          <input
+            required
+            disabled={busy}
+            maxLength={128}
+            aria-label={l('ערך חדש', 'New value')}
+            list={field === 'group' ? 'group-options' : undefined}
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            placeholder={l('ערך חדש', 'New value')}
+          />
+        )}
+        <datalist id="group-options">
+          {groups.map((g) => (
+            <option key={g.name} value={g.name} />
+          ))}
+        </datalist>
+      </div>
+      {count > 0 && (
+        <small role="status">
+          {l('עודכנו', 'Updated')} · {count}
+        </small>
+      )}
+      {Object.entries(failed).map(([id, error]) => (
+        <small key={id} role="alert">
+          {names.get(id)} · {error}
+        </small>
+      ))}
+      {count && !ids.length ? (
+        <button type="button" onClick={close}>
+          {l('סיום', 'Done')}
+        </button>
+      ) : (
+        <button className="z-primary" disabled={busy || !ids.length || !value.trim()}>
+          {l('עדכון התקנים', 'Update devices')} ({ids.length})
+        </button>
+      )}
+    </form>
+  );
+}
+
+export function Telemetry({ device, l, admin, stale, post, explain }) {
+  const [metrics, setMetrics] = useState(null);
+  const [reload, setReload] = useState(0);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (stale) return;
+    let gone = false;
+    const read = () =>
+      api('/engine/hosts/' + device.id + '/metrics')
+        .then((r) => {
+          if (!gone) setMetrics(r.metrics || []);
+        })
+        .catch(() => {
+          if (!gone) setMetrics(false);
+        });
+    read();
+    const interval = setInterval(read, 30000);
+    return () => {
+      gone = true;
+      clearInterval(interval);
+    };
+  }, [device.id, reload, stale]);
+  const labels = {
+    cpu: l('מעבד', 'CPU'),
+    memory: l('זיכרון', 'Memory'),
+    temperature: l('טמפרטורה', 'Temperature'),
+    in: l('תעבורה נכנסת', 'Inbound'),
+    out: l('תעבורה יוצאת', 'Outbound'),
+  };
+  const canSetup = admin && device.managed && !stale;
+  if (stale || (!metrics?.length && !canSetup)) return null;
+  return (
+    <div className="z-stack">
+      {metrics === false && <small>{l('המדדים אינם זמינים', 'Metrics unavailable')}</small>}
+      {!!metrics?.length && (
+        <div className="z-telemetry">
+          {metrics.map((m) => (
+            <div key={m.id}>
+              <small>{m.managed ? labels[m.field] : m.label}</small>
+              <bdi dir="ltr">
+                {m.value == null
+                  ? '—'
+                  : new Intl.NumberFormat('en', { maximumFractionDigits: 2, notation: 'compact' }).format(m.value) +
+                    ' ' +
+                    m.unit}
+              </bdi>
+              {['cpu', 'memory'].includes(m.field) && m.value != null && <meter min="0" max="100" value={m.value} />}
+            </div>
+          ))}
+        </div>
+      )}
+      {canSetup && (
+        <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+          <summary>{l('מדדים נוספים באמצעות SNMP', 'Additional SNMP metrics')}</summary>
+          {open && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const form = new FormData(e.currentTarget);
+                const oids = Object.fromEntries(
+                  Object.keys(labels)
+                    .filter((k) => form.get(k)?.trim())
+                    .map((k) => [k, form.get(k).trim()])
+                );
+                if (!Object.keys(oids).length) {
+                  setError('invalid_oid');
+                  return;
+                }
+                setSaving(true);
+                setError('');
+                try {
+                  await post('/engine/hosts/' + device.id + '/metrics', { oids, community: form.get('community') });
+                  setReload((n) => n + 1);
+                  setOpen(false);
+                } catch (err) {
+                  setError(err.message);
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            >
+              <small>
+                {l(
+                  'הזן רק את מזהי ה־OID הרצויים לפי היצרן. ערכים באחוזים, מעלות צלזיוס ומוני בתים. ממשק קיים נשמר.',
+                  'Enter vendor OIDs for percentages, Celsius or byte counters. The existing interface is reused.'
+                )}
+              </small>
+              <label>
+                {l('קהילה לקריאה בלבד לממשק SNMPv2c חדש', 'Read-only community for a new SNMPv2c interface')}
+                <input name="community" type="password" autoComplete="new-password" maxLength="128" />
+              </label>
+              <div className="z-pair">
+                {Object.entries(labels)
+                  .filter(([key]) => !metrics?.length || !metrics.some((m) => m.managed && m.field === key))
+                  .map(([key, label]) => (
+                    <label key={key}>
+                      {label}
+                      <input name={key} dir="ltr" maxLength="180" placeholder="OID" />
+                    </label>
+                  ))}
+              </div>
+              {error && (
+                <p role="alert" className="z-form-error">
+                  {explain(error)}
+                </p>
+              )}
+              <button disabled={saving}>{l('הוספת מדדים', 'Add metrics')}</button>
+            </form>
+          )}
+        </details>
+      )}
+    </div>
+  );
+}

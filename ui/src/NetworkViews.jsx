@@ -14,6 +14,8 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import { api } from './api';
+import { ClosedCases, IncidentDetails } from './IncidentDesk';
+import { Topology } from './DeviceAdmin';
 
 const art = import.meta.glob('./hardware/*.webp', { eager: true, import: 'default' });
 const types = [
@@ -112,75 +114,94 @@ export function Dial({ counts, stale, l }) {
   );
 }
 
-export function Categories({ snapshot, stale, l, open, view, setView, groupName }) {
+export function Categories({ snapshot, stale, l, open, view, setView, groupName, openDevice }) {
   const counts = snapshot?.counts;
   const groups = snapshot?.groups || [];
   const map = view === 'map' && groups.length > 0 && groups.length <= 6;
   return (
     <>
-      {groups.length > 0 && groups.length <= 6 && (
+      {groups.length > 0 && (
         <Switcher
           label={l('תצוגת קטגוריות', 'Category view')}
           value={view}
           onChange={setView}
           items={[
             ['tiles', l('אריחים', 'Tiles'), LayoutGrid],
-            ['map', l('מפה', 'Map'), Network],
+            ...(groups.length <= 6 ? [['map', l('מפה', 'Map'), Network]] : []),
+            ['links', l('קשרים', 'Topology'), Activity],
           ]}
         />
       )}
-      <div className={map ? 'z-map' : 'z-grid z-categories'}>
-        {map && <Dial counts={counts} stale={stale} l={l} />}
-        {groups.map((group, i) => {
-          const tone = stale
-            ? 'unknown'
-            : group.offline
-              ? 'offline'
-              : group.affected
-                ? 'warn'
-                : group.online === group.total
-                  ? 'online'
-                  : 'unknown';
-          const row = groups.length <= 2 ? 2 : groups.length <= 4 ? (i < 2 ? 1 : 3) : Math.floor(i / 2) + 1;
-          return (
-            <button
-              key={group.name}
-              className={`z-category z-${tone}`}
-              onClick={() => open(group.name)}
-              style={map ? { '--row': row, '--col': i % 2 ? 3 : 1 } : undefined}
-            >
-              <Hardware name={group.name} />
-              <span className="z-category-info">
-                <strong>{groupName(group.name)}</strong>
-                <span className="z-state">
-                  <bdi dir="ltr">
-                    {stale ? '—' : group.online || 0} / {group.total}
-                  </bdi>
+      {view === 'links' ? (
+        <Topology {...{ l, openDevice, stale }} updated={snapshot.updated_at} />
+      ) : (
+        <div className={map ? 'z-map' : 'z-grid z-categories'}>
+          {map && <Dial counts={counts} stale={stale} l={l} />}
+          {groups.map((group, i) => {
+            const tone = stale
+              ? 'unknown'
+              : group.offline
+                ? 'offline'
+                : group.affected
+                  ? 'warn'
+                  : group.online === group.total
+                    ? 'online'
+                    : 'unknown';
+            const row = groups.length <= 2 ? 2 : groups.length <= 4 ? (i < 2 ? 1 : 3) : Math.floor(i / 2) + 1;
+            return (
+              <button
+                key={group.name}
+                className={`z-category z-${tone}`}
+                onClick={() => open(group.name)}
+                style={map ? { '--row': row, '--col': i % 2 ? 3 : 1 } : undefined}
+              >
+                <Hardware name={group.name} />
+                <span className="z-category-info">
+                  <strong>{groupName(group.name)}</strong>
+                  <span className="z-state">
+                    <bdi dir="ltr">
+                      {stale ? '—' : group.online || 0} / {group.total}
+                    </bdi>
+                  </span>
                 </span>
-              </span>
-              {map && (
-                <svg className="z-link" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-                  <path
-                    d={`M0 50 C50 50 40 ${50 + (2 - row) * 43} 100 ${50 + (2 - row) * 43}`}
-                    stroke="currentColor"
-                    strokeWidth="1.25"
-                    vectorEffect="non-scaling-stroke"
-                    fill="none"
-                  />
-                </svg>
-              )}
-            </button>
-          );
-        })}
-      </div>
+                {map && (
+                  <svg className="z-link" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                    <path
+                      d={`M0 50 C50 50 40 ${50 + (2 - row) * 43} 100 ${50 + (2 - row) * 43}`}
+                      stroke="currentColor"
+                      strokeWidth="1.25"
+                      vectorEffect="non-scaling-stroke"
+                      fill="none"
+                    />
+                  </svg>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
     </>
   );
 }
 
-export function Incidents({ events, stale, busy, canAcknowledge, onAck, onDevice, time, l, compact, truncated }) {
+export function Incidents({
+  events,
+  stale,
+  busy,
+  canAcknowledge,
+  onAck,
+  save,
+  onDevice,
+  time,
+  l,
+  compact,
+  truncated,
+}) {
   const [filter, setFilter] = useState('all');
   const [page, setPage] = useState(1);
+  const closed = filter === 'closed' && canAcknowledge && !compact;
   const rows = events
+    .filter((e) => !e.related_to || (!compact && filter !== 'all'))
     .filter((e) => compact || filter === 'all' || (filter === 'ack') === e.acknowledged)
     .sort((a, b) => b.severity - a.severity || b.since - a.since);
   const size = compact ? 4 : 12;
@@ -189,9 +210,9 @@ export function Incidents({ events, stale, busy, canAcknowledge, onAck, onDevice
     <div className="z-stack">
       <div className="z-between">
         <h2>
-          {l('תקלות פתוחות', 'Active incidents')}{' '}
+          {closed ? l('תקלות שנפתרו', 'Recovered incidents') : l('תקלות פתוחות', 'Active incidents')}{' '}
           <small>
-            {stale ? '—' : rows.length}
+            {closed ? '' : stale ? '—' : rows.length}
             {truncated ? '+' : ''}
           </small>
         </h2>
@@ -207,58 +228,81 @@ export function Incidents({ events, stale, busy, canAcknowledge, onAck, onDevice
               ['all', l('הכול', 'All')],
               ['new', l('ממתינות', 'Pending')],
               ['ack', l('בטיפול', 'Acknowledged')],
+              ...(canAcknowledge ? [['closed', l('נפתרו', 'Recovered')]] : []),
             ]}
           />
         )}
       </div>
-      {!rows.length && (
-        <div className="z-empty">
-          {stale ? <CircleHelp /> : <ShieldCheck />}
-          {stale
-            ? l('מצב האירועים אינו ידוע', 'Incident state unavailable')
-            : l('אין אירועים בתצוגה', 'No matching incidents')}
-        </div>
-      )}
-      <div className={compact ? 'z-incidents' : 'z-stack'}>
-        {rows.slice((current - 1) * size, current * size).map((e) => {
-          const critical = e.severity >= 4;
-          const Icon = critical ? TriangleAlert : e.severity > 1 ? Activity : Bell;
-          return (
-            <article
-              key={e.id}
-              className={'z-event z-' + (stale || e.suppressed ? 'unknown' : critical ? 'offline' : 'warn')}
-            >
-              <span className="z-bubble">
-                <Icon size={21} />
-              </span>
-              <div className="z-grow">
-                <strong dir="auto">{e.name}</strong>
-                <small>
-                  {critical ? l('קריטי', 'Critical') : l('לתשומת לב', 'Attention')} · {time(e.since)}
-                  {e.suppressed && l(' · מושתק', ' · Suppressed')}
-                  {e.acknowledged && l(' · בטיפול', ' · Acknowledged')}
-                </small>
-                {e.hostids?.length > 0 && (
-                  <div className="z-linked">
-                    {e.hostids.map((id) => (
-                      <button key={id} disabled={busy} onClick={() => onDevice(id)}>
-                        {e.hosts?.[id] || '#' + id}
-                      </button>
-                    ))}
+      {closed ? (
+        <ClosedCases {...{ l, time }} />
+      ) : (
+        <>
+          {!rows.length && (
+            <div className="z-empty">
+              {stale ? <CircleHelp /> : <ShieldCheck />}
+              {stale
+                ? l('מצב האירועים אינו ידוע', 'Incident state unavailable')
+                : l('אין אירועים בתצוגה', 'No matching incidents')}
+            </div>
+          )}
+          <div className={compact ? 'z-incidents' : 'z-stack'}>
+            {rows.slice((current - 1) * size, current * size).map((e) => {
+              const critical = e.severity >= 4;
+              const Icon = critical ? TriangleAlert : e.severity > 1 ? Activity : Bell;
+              return (
+                <article
+                  key={e.id}
+                  className={'z-event z-' + (stale || e.suppressed ? 'unknown' : critical ? 'offline' : 'warn')}
+                >
+                  <span className="z-bubble">
+                    <Icon size={21} />
+                  </span>
+                  <div className="z-grow">
+                    <strong dir="auto">{e.name}</strong>
+                    <small>
+                      {critical ? l('קריטי', 'Critical') : l('לתשומת לב', 'Attention')} · {time(e.since)}
+                      {e.suppressed && l(' · מושתק', ' · Suppressed')}
+                      {e.acknowledged && l(' · בטיפול', ' · Acknowledged')}
+                      {e.owner && ' · ' + e.owner}
+                      {!e.acknowledged && !!e.escalated && <b className="z-late">{l(' · הסלמה', ' · Escalated')}</b>}
+                    </small>
+                    {e.hostids?.length > 0 && (
+                      <div className="z-linked">
+                        {e.hostids.map((id) => (
+                          <button key={id} disabled={busy} onClick={() => onDevice(id)}>
+                            {e.hosts?.[id] || '#' + id}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {!compact && (
+                      <IncidentDetails
+                        key={e.id + (e.owner || '')}
+                        event={e}
+                        canEdit={canAcknowledge}
+                        {...{ save, stale, busy, onDevice, l, time }}
+                      />
+                    )}
+                    {compact && !!e.impact?.length && (
+                      <small>
+                        {l('מקור משוער', 'Possible source')} · {e.impact.length}{' '}
+                        {l('התקנים מושפעים', 'affected devices')}
+                      </small>
+                    )}
                   </div>
-                )}
-              </div>
-              {!e.acknowledged && canAcknowledge && (
-                <button disabled={busy || stale} onClick={() => onAck(e.id)}>
-                  <Check size={15} />
-                  {l('קבלת טיפול', 'Acknowledge')}
-                </button>
-              )}
-            </article>
-          );
-        })}
-      </div>
-      <Pager l={l} page={current} total={rows.length} size={size} onChange={setPage} />
+                  {!e.acknowledged && canAcknowledge && (
+                    <button disabled={busy || stale} onClick={() => onAck(e.id)}>
+                      <Check size={15} />
+                      {l('קבלת טיפול', 'Acknowledge')}
+                    </button>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+          <Pager l={l} page={current} total={rows.length} size={size} onChange={setPage} />
+        </>
+      )}
     </div>
   );
 }
@@ -307,6 +351,7 @@ function Trend({ device, trends, l }) {
 }
 
 export function Devices({
+  metric,
   rows,
   total,
   stale,
@@ -446,7 +491,13 @@ export function Devices({
               )}
               <div className="z-sample">
                 <bdi dir="ltr">
-                  {live && d.latency_ms != null ? (
+                  {metric === 'loss' ? (
+                    live && d.loss_percent != null ? (
+                      d.loss_percent + '%'
+                    ) : (
+                      '—'
+                    )
+                  ) : live && d.latency_ms != null ? (
                     <>
                       {d.latency_ms} <small>ms</small>
                     </>
@@ -454,7 +505,12 @@ export function Devices({
                     '—'
                   )}
                 </bdi>
-                {!stale && <Trend device={d} trends={trends} l={l} />}
+                {!stale &&
+                  (metric === 'loss' ? (
+                    live && d.loss_percent != null && <meter min="0" max="100" value={d.loss_percent} />
+                  ) : (
+                    <Trend device={d} trends={trends} l={l} />
+                  ))}
               </div>
               {layout === 'list' && <small>{time(d.last_check)}</small>}
             </button>

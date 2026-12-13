@@ -31,7 +31,14 @@ jobs:
       - name: Verify restart and persisted inventory
         run: |
           docker restart --time 120 homeii-beta
-          docker exec -i homeii-beta /opt/venv/bin/python - < deploy/container_smoke.py
+          docker exec -i -e REQUIRE_PERSISTED=1 homeii-beta /opt/venv/bin/python - < deploy/container_smoke.py
+      - name: Verify cold backup on a fresh isolated data volume
+        run: |
+          docker stop --time 120 homeii-beta
+          docker volume create homeii-restored
+          docker run --rm --network none -v homeii-test:/source:ro -v homeii-restored:/restore homeii-beta sh -ec 'tar -C /source -cpf /tmp/homeii.tar . && tar -C /restore -xpf /tmp/homeii.tar'
+          docker run -d --network none --name homeii-recovered -v homeii-restored:/data homeii-beta
+          docker exec -i -e REQUIRE_PERSISTED=1 homeii-recovered /opt/venv/bin/python - < deploy/container_smoke.py
       - name: Service logs
         if: always()
         run: docker logs homeii-beta > container.log 2>&1 || true

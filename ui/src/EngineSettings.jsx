@@ -2,10 +2,13 @@ import { useState } from 'react';
 import { Bell, DatabaseBackup, Home, ListChecks, Monitor, Radar, Server, Users } from 'lucide-react';
 import { Hardware, Switcher } from './NetworkViews';
 import EngineOperations from './EngineOperations';
+import { IncidentRules } from './IncidentDesk';
 
 export default function EngineSettings({
   l,
   config,
+  connected,
+  discovery,
   language,
   setLanguage,
   theme,
@@ -109,21 +112,46 @@ export default function EngineSettings({
               <section className="z-section">
                 <Hardware name="server" />
                 <h2>{l('מנוע הניטור', 'Monitoring engine')}</h2>
+                {config?.configured && (
+                  <span className={'z-state ' + (connected ? 'z-online' : 'z-unknown')}>
+                    <bdi>Zabbix {config.version}</bdi> ·{' '}
+                    {config.local_engine ? l('מובנה', 'Built in') : l('שרת חיצוני', 'External server')} ·{' '}
+                    {connected ? l('מחובר', 'Connected') : l('ממתין לחיבור', 'Waiting for connection')}
+                  </span>
+                )}
                 <p>
                   {stale
                     ? l('לא ניתן לאמת את מצב החיבור למנוע.', 'Connection status unavailable.')
-                    : config?.configured
+                    : config?.local_engine
                       ? l(
-                          'החיבור מוגדר. אפשר להוסיף התקנים ידנית או להפעיל גילוי.',
-                          'Connection configured. Add devices manually or enable discovery.'
+                          'המנוע פועל בתוך התוסף. אין צורך בשם משתמש או בסיסמה.',
+                          'The engine runs inside this app. No credentials are needed.'
                         )
-                      : l(
-                          'התוסף המקומי מתחבר אוטומטית; חיבור לשרת אחר הוא אפשרות מתקדמת.',
-                          'The local add-on connects automatically; connecting another server is an advanced option.'
-                        )}
+                      : config?.configured
+                        ? l(
+                            'החיבור מוגדר. אפשר להוסיף התקנים ידנית או להפעיל גילוי.',
+                            'Connection configured. Add devices manually or enable discovery.'
+                          )
+                        : l(
+                            'התוסף המקומי מתחבר אוטומטית; חיבור לשרת אחר הוא אפשרות מתקדמת.',
+                            'The local add-on connects automatically; connecting another server is an advanced option.'
+                          )}
                 </p>
+                {connected && (
+                  <button className="z-primary" disabled={busy} onClick={() => add()}>
+                    {l('הוסף התקן', 'Add device')}
+                  </button>
+                )}
                 <details>
                   <summary>{l('חיבור לשרת קיים', 'Connect an existing server')}</summary>
+                  {config?.configured && (
+                    <p>
+                      {l(
+                        'חיבור לשרת Zabbix אחר יחליף את מקור הניטור ואת רשימת ההתקנים המוצגת.',
+                        'Connecting another Zabbix server replaces the current monitoring source and displayed inventory.'
+                      )}
+                    </p>
+                  )}
                   <form
                     onSubmit={async (e) => {
                       e.preventDefault();
@@ -143,7 +171,7 @@ export default function EngineSettings({
                         type="url"
                         value={connection.url}
                         onChange={(e) => setConnection({ ...connection, url: e.target.value })}
-                        placeholder="http://192.168.1.10/zabbix"
+                        placeholder="https://zabbix.example.org/zabbix"
                         dir="ltr"
                       />
                     </label>
@@ -211,9 +239,15 @@ export default function EngineSettings({
                     {l('הפעל גילוי', 'Enable discovery')}
                   </button>
                 </form>
+                {!!discovery?.networks?.length && (
+                  <p>
+                    {l('גילוי פעיל', 'Active discovery')} · <bdi dir="ltr">{discovery.networks.join(' · ')}</bdi>
+                  </p>
+                )}
                 <button disabled={busy} onClick={() => add('discovery')}>
                   <ListChecks size={17} />
                   {l('הצג תוצאות גילוי', 'Show discovered devices')}
+                  {discovery?.pending > 0 && <strong> · {discovery.pending}</strong>}
                 </button>
               </section>
             </>
@@ -258,6 +292,7 @@ export default function EngineSettings({
           )}
           {active === 'notifications' && (
             <>
+              <IncidentRules {...{ l, post, act, busy }} />
               <section className="z-section">
                 <Hardware name="desktop" />
                 <h2>{l('התראות בדפדפן', 'Browser notifications')}</h2>
