@@ -183,6 +183,10 @@ def test_video_import_bound_to_mac_and_preserves_edits(stack, monkeypatch):
     assert c.post(path, json=dict(data, commit=True)).json()['saved'] == 1
     item = c.get('/api/engine/identity?ip=' + stack.host['ip']).json()
     assert item['suggested_group'] == 'מצלמות' and item['serial'] == 'SN1' and item['port'] == '7'
+    stack.actor['role'] = 'viewer'
+    assert 'SN1' not in c.get('/api/engine/identity?ip=' + stack.host['ip']).text
+    assert 'SN1' not in c.get('/api/engine/guard').text
+    stack.actor['role'] = 'admin'
     assert c.get('/api/engine/identity-review').json()['rows'][0]['changes'] == {}
     assert c.get('/api/engine/guard').json()['devices'][0]['kind'] == 'camera'
     monkeypatch.setattr(core, 'read_proc_arp', lambda: [{'ip': stack.host['ip'], 'mac': '00:11:22:33:44:66'}])

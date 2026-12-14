@@ -171,12 +171,15 @@ def register_engine_routes(app, core, require_role):
         return await run_in_threadpool(inventory,current(),desk.source,await body(request))
 
     @app.get('/api/engine/identity')
-    def identify(ip: str = Query(..., max_length=64)):
+    def identify(request: Request, ip: str = Query(..., max_length=64)):
         try:
             address = str(ipaddress.ip_address(str(ip).strip()))
         except ValueError:
             raise EngineError('invalid_ip') from None
-        return enrich_video(current().identities.lookup([address], core)[0],load(current(),desk.source))
+        item = enrich_video(current().identities.lookup([address], core)[0],load(current(),desk.source))
+        if require_role(request,'admin','user','viewer','control')['role'] != 'admin':
+            item.pop('serial', None)
+        return item
 
     @app.get('/api/engine/identity-review')
     def review_identities(request: Request):
@@ -252,7 +255,7 @@ def register_engine_routes(app, core, require_role):
     @app.post('/api/engine/hosts')
     async def create_host(request: Request):
         data = await body(request)
-        identity = await run_in_threadpool(identify, data.get('ip', ''))
+        identity = await run_in_threadpool(identify, request, data.get('ip', ''))
         if data.get('observed_mac') and identity['mac'] != data['observed_mac']:
             raise EngineError('identity_changed')
         return await run_in_threadpool(current().add_host, data, identity)
@@ -294,7 +297,7 @@ def register_engine_routes(app, core, require_role):
         return await run_in_threadpool(desk.change, eventid, actor['username'], data)
 
     @app.get('/api/engine/discovery')
-    def discoveries(summary: bool = False):
+    def discoveries(request: Request, summary: bool = False):
         found = current().discoveries()
         catalog=load(current(),desk.source)
         if catalog:
@@ -312,6 +315,9 @@ def register_engine_routes(app, core, require_role):
         if summary:
             return {'pending':len(found['devices']), 'truncated':found.get('truncated', False),
                     'networks':[r['iprange'] for r in found['rules'] if str(r['status'])=='0']}
+        if require_role(request,'admin','user','viewer','control')['role'] != 'admin':
+            for item in found['devices']:
+                item.pop('serial', None)
         return found
 
     @app.post('/api/engine/discovery')
