@@ -90,6 +90,7 @@ function ManufacturerMark({ name, l, edit }) {
 export function IdentityFacts({ device, l, admin = false }) {
   const sources = {
     zabbix: 'Zabbix',
+    manual: l('הזנה ידנית', 'Manual entry'),
     ha_mac: 'Home Assistant · MAC',
     ha_ip: l('הצעה לפי IP ב־Home Assistant', 'Home Assistant · IP hint'),
     interface_dns: 'DNS',

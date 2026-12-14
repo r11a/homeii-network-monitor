@@ -24,6 +24,24 @@ class EngineError(Exception):
     """Public, credential-free error code."""
 
 
+def rejection_code(method, result):
+    # Never return Zabbix error text. It can include credentials or inventory.
+    error = result.get('error') if isinstance(result, dict) else None
+    detail = str(error.get('data', '')).casefold() if isinstance(error, dict) else ''
+    if any(reason in detail for reason in ('not authorized', 'session terminated', 'no permissions', 'permission denied')):
+        return 'engine_access_denied'
+    if method in ('host.update', 'host.create'):
+        if 'already exists' in detail and 'name' in detail:
+            return 'duplicate_device_name'
+        if '/tags/' in detail or '/tags"' in detail:
+            return 'device_tags_rejected'
+        if '/groups' in detail:
+            return 'device_category_rejected'
+    if method == 'hostgroup.create':
+        return 'device_category_rejected'
+    return 'engine_request_rejected'
+
+
 def normalize_url(value: str) -> str:
     try:
         parts = urlsplit(value.strip())
@@ -62,7 +80,7 @@ class Client:
             if len(raw) > 32 * 1024 * 1024: raise EngineError('engine_response_too_large')
             result = json.loads(raw)
             if not isinstance(result, dict) or 'result' not in result:
-                raise EngineError('engine_request_rejected')
+                raise EngineError(rejection_code(method, result))
             return result['result']
         except HTTPError as exc:
             raise EngineError('engine_access_denied' if exc.code in (401, 403) else 'engine_unreachable') from None
@@ -245,6 +263,8 @@ class Engine:
                                   [g['name'] for g in host.get('hostgroups', [])],
                         'category_override': bool(tags.get('homeii.category')),
                         'icon': tags.get('homeii.icon', ''),
+                        'manual_identity': {k: tags['homeii.' + k] for k in ('manufacturer', 'model')
+                                            if tags.get('homeii.' + k)},
                         'managed': bool(re.fullmatch(r'homeii-[a-f0-9]{32}', host.get('host', ''))),
                         'parent': tags.get('homeii.parent', ''),
                         'critical': tags.get('homeii.priority') == 'critical', 'location': tags.get('homeii.location', ''),
@@ -480,9 +500,13 @@ class Engine:
                 update['interfaces'] = [{'interfaceid': i['interfaceid'], **({'ip': ip} if
                     i.get('useip') == '1' and i['ip'] == device['ip'] else {})} for i in interfaces]
             moved = 'ip' in payload and ip != device['ip']
-            if moved or any(key in payload for key in ('location','critical','parent','icon','category')):
+            identity_fields = ('manufacturer', 'model')
+            if moved or any(key in payload for key in ('location','critical','parent','icon','category', *identity_fields)):
                 edited = {'homeii.location','homeii.priority','homeii.parent','homeii.icon','homeii.category'}
-                original = hosts[0].get('tags', [])
+                edited.update('homeii.' + key for key in identity_fields)
+                # selectTags=extend includes read-only fields. Leave automatic tags under discovery control.
+                original = [{'tag': t['tag'], 'value': t['value']} for t in hosts[0].get('tags', [])
+                            if str(t.get('automatic', '0')) == '0']
                 if moved:
                     if not verified_mac:
                         original = [t for t in original if not t['tag'].startswith('homeii.video.')]
@@ -490,6 +514,13 @@ class Engine:
                     if verified_mac:
                         original.append({'tag':'homeii.mac','value':verified_mac})
                 tags = {t['tag']: t['value'] for t in original if t['tag'] in edited}
+                for key in identity_fields:
+                    if key in payload:
+                        if not isinstance(payload[key], str) or len(payload[key]) > 128:
+                            raise EngineError('invalid_request')
+                        tags['homeii.' + key] = ' '.join(payload[key].split())
+                    elif moved and not verified_mac:
+                        tags.pop('homeii.' + key, None)
                 if 'icon' in payload: tags['homeii.icon'] = payload['icon']
                 if 'category' in payload: tags['homeii.category'] = group
                 if 'location' in payload: tags['homeii.location'] = str(payload['location'])[:255]

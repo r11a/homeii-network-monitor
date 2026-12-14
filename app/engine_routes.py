@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from .config import APP_VERSION
-from .device_identity import discovery_identity, neighbors, targets, default_group, equipment_links
+from .device_identity import discovery_identity, display_identity, neighbors, targets, default_group, equipment_links
 from .device_metrics import metrics, setup_metrics
 from .incident_desk import IncidentDesk
 from .video_inventory import compare_inventory, complete_video, enrich_video, inventory, load, reference_rows
@@ -170,7 +170,7 @@ def register_engine_routes(app, core, require_role):
         catalog = load(current(), desk.source)
         if signals is None:
             signals = current().video.snapshot()[0]
-        result['devices'] = [enrich_video(d,catalog,signals) for d in result['devices']]
+        result['devices'] = [display_identity(enrich_video(d,catalog,signals)) for d in result['devices']]
         return result
 
     @app.post('/api/engine/video-inventory')
@@ -189,7 +189,7 @@ def register_engine_routes(app, core, require_role):
             item.pop('serial', None)
         return item
 
-    def review_devices():
+    def review_devices(focus='', refresh=False):
         engine = current()
         snapshot = engine.snapshot(force=True)
         if snapshot['stale']:
@@ -199,7 +199,12 @@ def register_engine_routes(app, core, require_role):
         except EngineError:
             found = []
         names = {d['ip']:d['name'] for d in found if d['name'] != d['ip']}
-        devices = [{**d, 'hostname':d.get('hostname') or names.get(d['ip'], '')} for d in snapshot['devices']]
+        fresh = {}
+        if refresh:
+            from .device_identity import refresh_names
+            fresh = refresh_names(snapshot['devices'], core, focus)
+        devices = [{**d, 'hostname': fresh.get(d['ip']) or d.get('hostname') or names.get(d['ip'], '')}
+                   for d in snapshot['devices']]
         return enrich({'devices':devices})['devices']
 
     @app.post('/api/engine/identity-review/check')
@@ -210,19 +215,23 @@ def register_engine_routes(app, core, require_role):
         return JSONResponse(result,headers={'Cache-Control':'no-store'})
 
     @app.get('/api/engine/identity-review')
-    def review_identities(request: Request):
+    def review_identities(request: Request, focus: str = '', refresh: bool = False):
         from .device_identity import proposal
         require_role(request, 'admin')
-        devices = review_devices()
+        devices = review_devices(focus, refresh)
         links = equipment_links(devices)
         rows = []
         for device in devices:
+            if focus and device['id'] != focus:
+                continue
             row = proposal(device)
             switch = links.get(device['id'], {}).get('switch')
             if switch and device.get('managed') and not device.get('parent'):
                 row['link'] = switch
             rows.append(row)
-        return {'rows':rows, 'registry':bool(current().identities.current())}
+        hints = current().identities
+        return JSONResponse({'rows':rows, 'registry':bool(hints.current()), 'registry_state':hints.sync_state()},
+                            headers={'Cache-Control':'no-store'})
 
     @app.get('/api/engine/rules')
     def rules(): return desk.rules()
@@ -344,12 +353,17 @@ def register_engine_routes(app, core, require_role):
         return await run_in_threadpool(desk.change, eventid, actor['username'], data)
 
     @app.post('/api/engine/discovery/video')
-    def discover_video(request: Request):
+    def discover_video(request: Request, focus: str = ''):
         require_role(request, 'admin')
         engine = current()
         source = desk.source
-        if not core.zabbix_enabled() or engine.snapshot()['stale']:
+        if not core.zabbix_enabled():
             raise EngineError('engine_unavailable')
+        initial = engine.snapshot()
+        if initial['stale']:
+            raise EngineError('engine_unavailable')
+        if focus and not any(d['id'] == focus for d in initial['devices']):
+            raise EngineError('host_not_found')
         # Do not block monitoring, editing or the passive listeners during the response window.
         result = engine.video.discover()
         if result is None:
@@ -364,7 +378,7 @@ def register_engine_routes(app, core, require_role):
             if snapshot['stale']:
                 raise EngineError('engine_unavailable')
             devices = discovery_identity(snapshot,core,engine.identities.current())['devices']
-            report = complete_video(engine,source,devices,replies)
+            report = complete_video(engine,source,devices,replies,focus=focus)
         return JSONResponse({**report,'sent':sent}, headers={'Cache-Control':'no-store'})
 
     @app.get('/api/engine/discovery')

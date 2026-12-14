@@ -456,6 +456,92 @@ it('keeps edits across tabs and changes the icon and category without touching e
   expect(art.container.querySelector('[data-kind]').dataset.kind).toBe('dome');
 });
 
+it('edits only the chosen unidentified devices when there are zero proposals', async()=>{
+  const original=api.getMockImplementation();
+  const rows=['42','43','44'].map(id=>({id,name:'Device '+id,ip:'192.0.2.'+id,groups:['HOMEii'],uncategorized:true,changes:{}}));
+  api.mockImplementation(async(path,opts)=>{
+    if(path.startsWith('/engine/identity-review')) return {rows, registry_state:'missing'};
+    if(path==='/engine/topology') return {nodes:rows};
+    if(path==='/engine/discovery/video') return {devices:[],updated:0};
+    return original(path,opts);
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Devices'}));
+  fireEvent.click(await screen.findByText('Identify and classify'));
+  await screen.findByText(/No sync received/);
+  expect(screen.queryByText('Select matches')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:/Discover on LAN/}));
+  await screen.findByText(/Responded/);
+  expect(api.mock.calls.some(([path])=>path==='/engine/identity-review?refresh=true')).toBe(true);
+  for(const id of ['42','44']) fireEvent.click(screen.getByRole('checkbox',{name:new RegExp('Device '+id)}));
+  fireEvent.click(screen.getByText(/Edit selection · 2/));
+  const dialog=within(screen.getByRole('dialog'));
+  fireEvent.change(await dialog.findByLabelText('New value'),{target:{value:'מצלמות אבטחה'}});
+  expect(dialog.queryByText('Device 43')).toBeNull();
+  fireEvent.click(dialog.getByText(/Update devices/));
+  await dialog.findByText('Done');
+  const writes=api.mock.calls.filter(([path])=>path.endsWith('/update'));
+  expect(writes.map(([path])=>path)).toEqual(['/engine/hosts/42/update','/engine/hosts/44/update']);
+  expect(writes.map(([,opts])=>JSON.parse(opts.body))).toEqual([{category:'מצלמות אבטחה'},{category:'מצלמות אבטחה'}]);
+});
+
+it('opens a usable editor on recheck, keeps a draft during video refresh and saves the selected identity', async()=>{
+  const original=api.getMockImplementation();
+  const device={id:'42',ip:'192.0.2.4',name:'192.0.2.4',groups:['HOMEii'],managed:true,status:'online'};
+  let scanned=false;
+  api.mockImplementation(async(path,opts)=>{
+    if(path.startsWith('/engine/devices')) return {...await original(path,opts),devices:[device]};
+    if(path==='/engine/identity-review?focus=42&refresh=true') return {rows:[{...device,changes:{},vendor:'Axis Communications AB',
+      estimated:true,candidate:'מצלמות',source:'MAC'}]};
+    if(path==='/engine/discovery/video?focus=42'){
+      scanned=true;
+      return {devices:[]};
+    }
+    return original(path,opts);
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:/192.0.2.4/}));
+  const dialog=within(screen.getByRole('dialog'));
+  fireEvent.click(dialog.getByText('Identity'));
+  fireEvent.click(dialog.getByText('Identify again'));
+  await dialog.findByText(/Axis Communications AB/);
+  expect(dialog.getByLabelText('Category').value).toBe('HOMEii');
+  fireEvent.change(dialog.getByLabelText('Name'),{target:{value:'מצלמת אינטרקום'}});
+  fireEvent.click(dialog.getByRole('button',{name:/Discover on LAN/}));
+  await dialog.findByText(/No new response/);
+  expect(scanned).toBe(true);
+  fireEvent.click(await dialog.findByRole('button',{name:/Use suggestion/}));
+  expect(dialog.getByLabelText('Category').value).toBe('מצלמות');
+  fireEvent.click(dialog.getByRole('button',{name:'＋ New'}));
+  fireEvent.change(dialog.getByLabelText('Category name'),{target:{value:'מצלמות אבטחה'}});
+  fireEvent.change(dialog.getByLabelText('Manufacturer'),{target:{value:'Axis'}});
+  fireEvent.change(dialog.getByLabelText('Model'),{target:{value:'Test model'}});
+  fireEvent.click(dialog.getByRole('button',{name:/Intercom/i}));
+  fireEvent.click(dialog.getByRole('button',{name:'Save'}));
+  await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());
+  const request=api.mock.calls.find(([url])=>url==='/engine/hosts/42/update');
+  expect(JSON.parse(request[1].body)).toEqual({name:'מצלמת אינטרקום',category:'מצלמות אבטחה',icon:'intercom',manufacturer:'Axis',model:'Test model'});
+});
+
+it('allows a manual correction after failed identification and retains values on a rejected edit',async()=>{
+  const original=api.getMockImplementation();
+  api.mockImplementation(async(path,opts)=>{
+    if(path.startsWith('/engine/identity-review')) throw new Error('engine_unreachable');
+    if(path==='/engine/hosts/42/update') throw new Error('duplicate_device_name');
+    return original(path,opts);
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:/Camera/}));
+  const dialog=within(screen.getByRole('dialog'));
+  fireEvent.click(dialog.getByText('Identity'));
+  fireEvent.click(dialog.getByText('Identify again'));
+  const field=await dialog.findByLabelText('Name');
+  fireEvent.change(field,{target:{value:'Entrance'}});
+  fireEvent.click(dialog.getByRole('button',{name:'Save'}));
+  await dialog.findByText(/device name is in use/);
+  expect(field.value).toBe('Entrance');
+});
+
 it('opens video listeners directly, separates existing addresses and switches to manual entry',async()=>{
   const original=api.getMockImplementation();
   api.mockImplementation(async(path,opts)=>path==='/engine/discovery?video=true' ? {
@@ -513,6 +599,58 @@ it('actively discovers only on request and separates fresh replies from older vi
   expect(calls).toHaveLength(1);
 });
 
+
+it('returns to the filtered review after editing and hides only the parent dialog',async()=>{
+  const original=api.getMockImplementation();
+  const row={id:'42',ip:'192.0.2.4',name:'Camera',groups:['Cameras'],changes:{}};
+  api.mockImplementation(async(path,opts)=>path==='/engine/identity-review'?{rows:[row]}:original(path,opts));
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Devices'}));
+  fireEvent.click(await screen.findByText('Identify and classify'));
+  fireEvent.change(await screen.findByLabelText('Find identity'),{target:{value:'192.0.2.4'}});
+  fireEvent.click(screen.getByRole('checkbox',{name:/Camera/}));
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}));
+  const editor=within(await screen.findByRole('dialog',{name:'Camera'}));
+  expect(screen.getAllByRole('dialog')).toHaveLength(1);
+  fireEvent.click(editor.getByRole('button',{name:'Back'}));
+  expect(screen.getByLabelText('Find identity').value).toBe('192.0.2.4');
+  expect(screen.getByRole('checkbox',{name:/Camera/}).checked).toBe(true);
+  fireEvent.keyDown(document,{key:'Escape'});
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('keeps device navigation and editing in expanded mode and closes the dialog before leaving it',async()=>{
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Devices'}));
+  fireEvent.click(screen.getByRole('button',{name:'Full screen'}));
+  expect(screen.queryByRole('navigation',{name:'Main navigation'})).toBeNull();
+  fireEvent.click(await screen.findByRole('button',{name:/Camera/}));
+  fireEvent.click(screen.getByText('Edit device'));
+  fireEvent.keyDown(document,{key:'Escape'});
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('button',{name:'Exit full screen'})).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Back'}));
+  expect(document.querySelector('main').dataset.view).toBe('control');
+  fireEvent.keyDown(document,{key:'Escape'});
+  expect(screen.getByRole('navigation',{name:'Main navigation'})).toBeTruthy();
+});
+
+it('uses native fullscreen when available and restores navigation on browser exit',async()=>{
+  const root=document.documentElement;
+  const request=vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(document,'fullscreenEnabled',{configurable:true,value:true});
+  Object.defineProperty(root,'requestFullscreen',{configurable:true,value:request});
+  try {
+    render(<ZabbixWorkspace/>);
+    fireEvent.click(await screen.findByRole('button',{name:'Full screen'}));
+    expect(request).toHaveBeenCalledTimes(1);
+    fireEvent(document,new Event('fullscreenchange'));
+    expect(screen.getByRole('button',{name:'Full screen'})).toBeTruthy();
+  } finally {
+    delete document.fullscreenEnabled;
+    delete root.requestFullscreen;
+  }
+});
 
 it('drills into an exact category and switches the graph window with the device still selected', async () => {
   const original = api.getMockImplementation();

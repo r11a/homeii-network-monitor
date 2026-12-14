@@ -111,8 +111,9 @@ function IdentityCheck({ l, post, busy, setBusy, explain }) {
   );
 }
 
-export function IdentityReview({ l, post, busy, setBusy, explain, refresh, focus, openDevice }) {
+export function IdentityReview({ l, post, busy, setBusy, explain, refresh, openDevice, editSelection }) {
   const [revision, reload] = useState(0);
+  const [scanSummary, setScanSummary] = useState('');
   const [data, setData] = useState(null);
   const [selected, select] = useState([]);
   const [page, go] = useState(1);
@@ -124,14 +125,16 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh, focus
   const matched = (d) => Object.keys(d.changes).length > 0;
   useEffect(() => {
     let canceled = false;
-    api('/engine/identity-review')
+    api('/engine/identity-review' + (revision ? '?refresh=true' : ''))
       .then((result) => {
         if (canceled) return;
         const priority = (d) => (matched(d) ? 0 : d.candidate ? 1 : 2);
-        const rows = result.rows.filter((d) => !focus || d.id === focus).sort((a, b) => priority(a) - priority(b));
+        const rows = [...result.rows].sort((a, b) => priority(a) - priority(b));
         setData({ ...result, rows });
         setScope('all');
         select(rows.filter(matched).map((d) => d.id));
+        search('');
+        go(1);
       })
       .catch(() => {
         if (!canceled) setData(false);
@@ -139,15 +142,14 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh, focus
     return () => {
       canceled = true;
     };
-  }, [revision, focus]);
-  if (!data)
+  }, [revision]);
+  if (data === false)
     return (
-      <p role="status">
-        {data === false
-          ? l('טעינת המלאי נכשלה', 'Inventory unavailable')
-          : l('בודק את המלאי…', 'Checking inventory…')}
-      </p>
+      <button onClick={() => reload((n) => n + 1)}>
+        {l('טעינת המלאי נכשלה · נסו שוב', 'Inventory unavailable · Retry')}
+      </button>
     );
+  if (!data) return <p role="status">{l('בודק את המלאי…', 'Checking inventory…')}</p>;
   const incomplete = (d) =>
     d.uncategorized || d.conflict || !d.manufacturer || d.inferred_maker || !d.model || !d.name || d.name === d.ip;
   const filters = {
@@ -155,6 +157,7 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh, focus
     gaps: incomplete,
     conflict: (d) => d.conflict,
     ready: matched,
+    estimates: (d) => d.candidate && d.estimated,
     alternatives: (d) => d.alternative,
     links: (d) => d.link,
   };
@@ -167,7 +170,42 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh, focus
         .includes(query.trim().toLowerCase())
     );
   const current = Math.min(page, Math.max(1, Math.ceil(rows.length / size)));
+  const pageRows = rows.slice((current - 1) * size, current * size);
+  const matches = scope === 'links' ? rows : rows.filter(matched);
+  const chosen = rows.filter((d) => selected.includes(d.id));
+  const canApply = chosen.length > 0 && chosen.every((d) => scope === 'links' || matched(d) || d.candidate);
+  const canEdit = scope !== 'links' && editSelection;
+  async function checkAgain(video) {
+    setBusy(true);
+    fail('');
+    setScanSummary('');
+    try {
+      if (video) {
+        setScanSummary(l('מחפש ברשת המקומית…', 'Checking the local network…'));
+        const report = await post('/engine/discovery/video');
+        setScanSummary(
+          l('ענו ברשת', 'Responded') +
+            ' · ' +
+            report.devices.length +
+            ' / ' +
+            l('הושלמו פרטים', 'Updated') +
+            ' · ' +
+            report.updated
+        );
+        refresh();
+      }
+      setData(null);
+      count(0);
+      reload((n) => n + 1);
+    } catch (e) {
+      setScanSummary('');
+      fail(explain(e.message));
+    } finally {
+      setBusy(false);
+    }
+  }
   const apply = async () => {
+    if (!canApply || busy) return;
     setBusy(true);
     fail('');
     const done = new Map();
@@ -213,17 +251,11 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh, focus
   return (
     <div className="z-stack z-review-layout">
       <div className="z-review-tools">
-        <button
-          disabled={busy}
-          onClick={() => {
-            setData(null);
-            go(1);
-            search('');
-            select([]);
-            reload((n) => n + 1);
-          }}
-        >
+        <button disabled={busy} onClick={() => checkAgain(false)}>
           {l('בדיקה חוזרת', 'Check again')}
+        </button>
+        <button disabled={busy} onClick={() => checkAgain(true)}>
+          {l('גילוי ברשת', 'Discover on LAN')} · <bdi>ONVIF / SADP</bdi>
         </button>
         <IdentityCheck key={revision} {...{ l, post, busy, setBusy, explain }} />
         <VideoInventory
@@ -235,9 +267,7 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh, focus
           }}
         />
       </div>
-      {!data.rows.length && focus && (
-        <small>{l('ההתקן אינו נמצא במלאי הנוכחי', 'Device not in current inventory')}</small>
-      )}
+      {!data.rows.length && <small>{l('אין התקנים במלאי', 'No devices in inventory')}</small>}
       {!!data.rows.length && (
         <>
           <div className="z-pair">
@@ -268,20 +298,18 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh, focus
             })}
           </div>
           <div className="z-pair">
-            {!focus && (
-              <input
-                type="search"
-                disabled={busy}
-                value={query}
-                placeholder={l('חיפוש שם, כתובת או דגם', 'Find name, address or model')}
-                aria-label={l('חיפוש זיהוי', 'Find identity')}
-                onChange={(e) => {
-                  search(e.target.value);
-                  go(1);
-                  select([]);
-                }}
-              />
-            )}
+            <input
+              type="search"
+              disabled={busy}
+              value={query}
+              placeholder={l('חיפוש שם, כתובת או דגם', 'Find name, address or model')}
+              aria-label={l('חיפוש זיהוי', 'Find identity')}
+              onChange={(e) => {
+                search(e.target.value);
+                go(1);
+                select([]);
+              }}
+            />
             <select
               aria-label={l('סינון זיהויים', 'Filter identity review')}
               value={scope}
@@ -297,6 +325,7 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh, focus
                 gaps: l('מידע חסר', 'Missing information'),
                 conflict: l('סתירות בזיהוי', 'Identity conflicts'),
                 ready: l('הצעות לעדכון', 'Suggested updates'),
+                estimates: l('הערכות לפי יצרן', 'Vendor estimates'),
                 alternatives: l('הצעה לקטגוריה אחרת', 'Alternative categories'),
                 links: l('קישורים למתגים', 'Switch links'),
               }).map(([key, label]) => (
@@ -308,41 +337,58 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh, focus
           </div>
         </>
       )}
-      <small>
-        {scope === 'links'
-          ? l(
-              'התאמה יחידה לפי המלאי. בדקו את המתג והפורט לפני אישור. השיוך משמש למפת הקשרים ולאבחון ניתוקים.',
-              'Unique inventory matches. Verify the switch and port before linking devices for topology and outage diagnosis.'
-            )
-          : l(
-              'המערכת בודקת את כל ההתקנים. להחלפת קטגוריה קיימת או לתיקון ידני לחצו על עריכה.',
-              'All devices are checked. Use Edit to change an existing category or correct a label.'
-            )}
-      </small>
-      {!data.registry && (
-        <small>
-          {l(
-            'אין כרגע התאמות מ־Home Assistant. בדקו סנכרון זיהוי בהגדרות החיבור.',
-            'No current Home Assistant matches. Check identity sync in connection settings.'
-          )}
+      {scope === 'links' ? (
+        <small>{l('בדקו את המתג והפורט לפני אישור הקישור.', 'Verify the switch and port before linking.')}</small>
+      ) : (
+        <small role="status">
+          {scanSummary ||
+            (!matches.length
+              ? l(
+                  'אין עדכונים ודאיים. אפשר לבחור התקנים לעריכה ידנית.',
+                  'No confirmed updates. Select devices for manual editing.'
+                )
+              : l('בחרו הצעות להחלה או התקנים לעריכה.', 'Choose suggestions to apply or devices to edit.'))}
+          {!data.registry &&
+            ' · ' +
+              ({
+                missing: l('טרם התקבל סנכרון מ־Home Assistant', 'No sync received from Home Assistant'),
+                expired: l('סנכרון Home Assistant אינו עדכני', 'Home Assistant sync is out of date'),
+              }[data.registry_state] || l('אין התאמות מ־Home Assistant', 'No Home Assistant matches'))}
         </small>
       )}
-      <div className="z-between">
-        <button disabled={busy || !selected.length} className="z-primary" onClick={apply}>
-          {l('החל על הנבחרים', 'Apply selected')} · {selected.length}
-        </button>
-        <button
-          disabled={busy}
-          onClick={() =>
-            select(selected.length ? [] : (scope === 'links' ? rows : rows.filter(matched)).map((d) => d.id))
-          }
-        >
-          {selected.length
-            ? l('נקה בחירה', 'Clear selection')
-            : scope === 'links'
-              ? l('בחר קישורים', 'Select links')
-              : l('בחר זיהויים', 'Select matches')}
-        </button>
+      <div className="z-review-tools">
+        {(!canEdit || canApply || matches.length > 0) && (
+          <button disabled={busy || !canApply} className="z-primary" onClick={apply}>
+            {l('החל על הנבחרים', 'Apply selected')} · {canApply ? selected.length : 0}
+          </button>
+        )}
+        {canEdit && chosen.length > 0 && (
+          <button
+            disabled={busy}
+            className={!canApply ? 'z-primary' : ''}
+            onClick={() =>
+              chosen.length === 1 ? openDevice(chosen[0], 'edit') : editSelection(chosen.map((d) => d.id))
+            }
+          >
+            {l('עריכת הבחירה', 'Edit selection')} · {chosen.length}
+          </button>
+        )}
+        {selected.length > 0 ? (
+          <button disabled={busy} onClick={() => select([])}>
+            {l('נקה בחירה', 'Clear selection')}
+          </button>
+        ) : matches.length > 0 ? (
+          <button disabled={busy} onClick={() => select(matches.map((d) => d.id))}>
+            {scope === 'links' ? l('בחר קישורים', 'Select links') : l('בחר זיהויים', 'Select matches')}
+          </button>
+        ) : (
+          canEdit &&
+          pageRows.length > 0 && (
+            <button disabled={busy} onClick={() => editSelection(pageRows.map((d) => d.id))}>
+              {l('עריכת העמוד', 'Edit page')} · {pageRows.length}
+            </button>
+          )
+        )}
       </div>
       {saved > 0 && (
         <strong role="status">
@@ -351,7 +397,7 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh, focus
       )}
       {error && <p role="alert">{error}</p>}
       <div className="z-review-results">
-        {rows.slice((current - 1) * size, current * size).map((d) => {
+        {pageRows.map((d) => {
           const hint = !matched(d) && d.candidate;
           const state =
             d.conflict && !d.identity_changed
@@ -378,7 +424,7 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh, focus
               <label className="z-checkbox z-bulk">
                 <input
                   type="checkbox"
-                  disabled={busy || (scope !== 'links' && !matched(d) && !hint)}
+                  disabled={busy}
                   checked={selected.includes(d.id)}
                   onChange={(e) =>
                     select(e.target.checked ? [...selected, d.id] : selected.filter((id) => id !== d.id))
@@ -541,8 +587,82 @@ export function Topology({ l, stale, updated, openDevice }) {
   );
 }
 
-export function DeviceEditor({ device, groups, l, busy, save, pause, remove, suggestion }) {
+export function DeviceEditor({
+  device,
+  groups,
+  l,
+  busy,
+  save,
+  pause,
+  remove,
+  reviewed,
+  recheck,
+  post,
+  setBusy,
+  explain,
+  refresh,
+}) {
   const nodes = useNodes();
+  const [name, setName] = useState(device.name);
+  const [result, setResult] = useState(reviewed);
+  const [checking, setChecking] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const [scan, setScan] = useState('');
+  const [revision, reload] = useState(0);
+  const focus = '?focus=' + encodeURIComponent(device.id);
+  useEffect(() => {
+    if (!recheck && !revision) return;
+    let cancelled = false;
+    setChecking(true);
+    setFeedback('');
+    setResult(null);
+    api('/engine/identity-review' + focus + '&refresh=true')
+      .then(({ rows }) => {
+        if (cancelled) return;
+        const row = rows.find((item) => item.id === device.id);
+        if (!row || row.ip !== device.ip || (row.mac && device.mac && row.mac !== device.mac)) {
+          setFeedback('identity_changed');
+        } else {
+          setResult(row);
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) setFeedback(e.message);
+      })
+      .finally(() => {
+        if (!cancelled) setChecking(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [recheck, revision, focus, device.id, device.ip, device.mac]);
+
+  async function discover() {
+    setBusy(true);
+    setScan('checking');
+    setFeedback('');
+    try {
+      const report = await post('/engine/discovery/video' + focus);
+      setScan(report.devices.find((row) => row.id === device.id)?.state || 'empty');
+      reload((n) => n + 1);
+      refresh();
+    } catch (e) {
+      setScan('');
+      setFeedback(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const conflict = result?.conflict || scan === 'conflict' || device.identity_changed || device.video_conflict;
+  const suggestion = !conflict && (result?.candidate || result?.alternative);
+  const suggestedName = !conflict && result?.reported;
+  const scanStatus = {
+    checking: l('מחפש ברשת המקומית…', 'Checking the local network…'),
+    empty: l('אין מענה חדש מההתקן', 'No new response from this device'),
+    updated: l('הושלמו פרטים', 'Details updated'),
+    matched: l('התקבל מענה', 'Device responded'),
+    review: l('נדרש אימות כתובת', 'Verify address'),
+  }[scan];
   const initial = device.groups[0] || '';
   const [category, choose] = useState(initial);
   const [custom, setCustom] = useState('');
@@ -558,6 +678,10 @@ export function DeviceEditor({ device, groups, l, busy, save, pause, remove, sug
     for (const key of ['name', 'ip', 'location', 'icon', 'parent']) {
       if (data.has(key) && data.get(key).trim() !== (device[key] || '')) changes[key] = data.get(key).trim();
     }
+    for (const key of ['manufacturer', 'model']) {
+      const value = data.get(key).trim();
+      if (value !== (device.manual_identity?.[key] || '')) changes[key] = value;
+    }
     if (data.has('critical') !== Boolean(device.critical)) changes.critical = data.has('critical');
     if (destination !== initial || category === ':restore:') changes.category = destination;
     if (!busy && (category !== ':new:' || destination)) save(changes);
@@ -566,10 +690,53 @@ export function DeviceEditor({ device, groups, l, busy, save, pause, remove, sug
   return (
     <>
       <form className="z-editor" onSubmit={submit}>
+        {(recheck || reviewed) && (
+          <div className="z-recheck">
+            <div className="z-copy" role="status">
+              <strong dir="auto">
+                {checking
+                  ? l('בודק את המלאי…', 'Checking inventory…')
+                  : feedback
+                    ? explain(feedback)
+                    : conflict
+                      ? l('סתירה בזיהוי · בדקו את הפרטים ידנית', 'Identity conflict · verify manually')
+                      : [result?.manufacturer || result?.vendor, result?.model, result?.source]
+                          .filter(Boolean)
+                          .join(' · ') || l('לא נמצא זיהוי ודאי', 'No confirmed identity')}
+              </strong>
+              <small>
+                {scanStatus ||
+                  (result?.estimated && suggestion
+                    ? l('הצעה לפי יצרן בלבד · יש לאמת את הסוג', 'Vendor estimate · verify the type')
+                    : l('אפשר לערוך את הפרטים ידנית', 'You can edit the details manually'))}
+              </small>
+            </div>
+            {suggestedName && suggestedName !== name && (
+              <button type="button" onClick={() => setName(suggestedName)}>
+                {l('שם מדווח', 'Reported name')} · <bdi>{suggestedName}</bdi>
+              </button>
+            )}
+            {suggestion && category !== suggestion && (
+              <button type="button" onClick={() => choose(suggestion)}>
+                {l('שימוש בהצעה', 'Use suggestion')} · {suggestion}
+              </button>
+            )}
+            <button type="button" disabled={busy || checking} onClick={discover}>
+              {l('גילוי ברשת', 'Discover on LAN')} · <bdi>ONVIF / SADP</bdi>
+            </button>
+          </div>
+        )}
         <div className="z-editor-fields">
           <label>
             {l('שם', 'Name')}
-            <input name="name" dir="auto" required maxLength={128} defaultValue={device.name} />
+            <input
+              name="name"
+              dir="auto"
+              required
+              maxLength={128}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
           </label>
           <label>
             {l('כתובת IP', 'IP address')}
@@ -608,11 +775,20 @@ export function DeviceEditor({ device, groups, l, busy, save, pause, remove, sug
               </label>
             )}
           </div>
-          {suggestion && category !== suggestion && (
-            <button type="button" onClick={() => choose(suggestion)}>
-              {l('שימוש בהצעה', 'Use suggestion')} · {suggestion}
-            </button>
-          )}
+          {['manufacturer', 'model'].map((key) => (
+            <label key={key}>
+              {key === 'manufacturer' ? l('יצרן', 'Manufacturer') : l('דגם', 'Model')}
+              <input
+                name={key}
+                dir="auto"
+                maxLength={128}
+                defaultValue={device.manual_identity?.[key] || ''}
+                placeholder={
+                  (!device.manual_identity?.[key] && (result?.[key] || device[key])) || l('אוטומטי', 'Automatic')
+                }
+              />
+            </label>
+          ))}
           {displayOnly && (
             <small className="z-editor-note">
               {l(
@@ -689,11 +865,11 @@ export function RemoveDevice({ device, l, remove, busy }) {
   );
 }
 
-export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBusy, explain }) {
+export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBusy, explain, initialIds }) {
   const nodes = useNodes();
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState(group ?? '*');
-  const [ids, setIds] = useState([]);
+  const [filter, setFilter] = useState(initialIds ? '*' : (group ?? '*'));
+  const [ids, setIds] = useState(initialIds || []);
   const [field, setField] = useState('group');
   const [value, setValue] = useState('');
   const [count, setCount] = useState(0);
@@ -703,6 +879,7 @@ export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBu
     return <p>{nodes === false ? l('טעינת ההתקנים נכשלה', 'Could not load inventory') : l('טוען…', 'Loading…')}</p>;
   const matched = nodes.filter(
     (d) =>
+      (!initialIds || initialIds.includes(d.id)) &&
       (filter === '*' || (d.groups.length ? d.groups : ['']).includes(filter)) &&
       (d.name + ' ' + d.ip).toLowerCase().includes(query.toLowerCase())
   );
@@ -814,6 +991,8 @@ export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBu
           }}
         >
           <option value="group">{l('קטגוריה', 'Category')}</option>
+          <option value="manufacturer">{l('יצרן', 'Manufacturer')}</option>
+          <option value="model">{l('דגם', 'Model')}</option>
           <option value="location">{l('מיקום', 'Location')}</option>
           <option value="critical">{l('חשיבות קריטית', 'Critical priority')}</option>
           <option value="paused">{l('השהיית ניטור', 'Pause monitoring')}</option>

@@ -63,6 +63,12 @@
   }
   :is(.z-between,.z-dialog-head,.z-top,.z-device-hero,.z-setting) { justify-content:space-between; }
   .z-top { max-width:1460px; height:auto; padding:22px clamp(16px,3.5vw,56px); margin:auto; gap:16px; border:0; }
+  .z-navigation-start { display:flex; align-items:center; gap:8px; }
+  .z-navigation-start .z-go-back,.z-dialog-head .z-go-back { display:inline-flex; align-items:center; gap:5px; width:auto; padding:6px 11px; color:var(--z-text); }
+  &[dir=rtl] .z-go-back svg { transform:rotate(180deg); }
+  &.z-full-screen .z-top { position:sticky; top:0; z-index:25; max-width:none; background:var(--z-bg); padding-block:10px; }
+  &.z-full-screen .z-top-actions button.z-full-toggle { width:auto; padding-inline:12px; gap:6px; background:var(--z-panel); color:var(--z-text); }
+  &.z-full-screen .z-main { max-width:none; }
   .z-brand { font-size:25px; font-weight:780; line-height:1; letter-spacing:-1.1px; gap:0; padding:0; }
   .z-brand span { font-weight:430; margin-left:1px; letter-spacing:-.5px; }
   .z-brand,.z-brand:hover,.z-top-actions button,.z-nav button,.z-live button,.z-switch button,.z-counts button,.z-settings-menu button { background:transparent; }
@@ -290,6 +296,7 @@
   .z-ranking i { display:block; height:10px; border-radius:9px; background:var(--z-copper); }
   .z-ranking bdi { text-align:end; }
   .z-overlay { position:fixed; z-index:1000; inset:0; padding:20px; display:grid; place-items:center; background:#110f095e; backdrop-filter:blur(8px); }
+  .z-overlay[hidden] { display:none; }
   .z-dialog { width:min(100%,520px); max-height:calc(100dvh - 40px); overflow:auto; padding:var(--z-pad);
     border-radius:24px; background:var(--z-bg); box-shadow:0 25px 90px #0a08054a; }
   .z-dialog>*+* { margin-top:16px; }
@@ -303,6 +310,14 @@
   .z-device-actions .z-switch button:last-child:nth-child(4) { color:var(--z-detail); }
   .z-device-services,.z-device-identity,.z-editor,.z-editor-fields,.z-choose-icon,.z-review-results,.z-video-status { display:grid; gap:14px; align-content:start; min-width:0; }
   .z-editor-fields { align-items:end; }
+  .z-recheck { grid-column:1/-1; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .z-recheck .z-copy { flex:1 1 210px; min-width:0; gap:2px; overflow-wrap:anywhere; }
+  .z-recheck button { max-width:100%; overflow-wrap:anywhere; white-space:normal; }
+  @media(min-width:760px) and (max-height:860px) {
+    .z-editor:has(.z-recheck) { row-gap:8px; }
+    .z-editor .z-editor-fields { row-gap:7px; }
+    .z-editor .z-editor-fields :is(input:not([type=checkbox]),select) { min-height:36px; padding-block:6px; }
+  }
   .z-category-field { align-items:end; }
   .z-category-field label { min-width:0; flex:1; }
   .z-category-field button { min-height:42px; }
@@ -359,7 +374,8 @@
     .z-category-field { flex-wrap:wrap; }
     .z-icon-grid button { font-size:11px; overflow-wrap:anywhere; }
   }
-  .z-dialog-head { flex-wrap:nowrap; }
+  .z-dialog-head { flex-wrap:nowrap; position:sticky; top:calc(-1 * var(--z-pad)); z-index:5; background:var(--z-bg); padding-block:6px; margin-block:-6px; }
+  .z-dialog-head h2 { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .z-dialog-head button { flex:none; }
   .z-form-error { color:var(--z-red); }
   .z-form-error button { padding:2px 9px; margin-inline-start:6px; font-size:13px; min-height:30px; }
@@ -381,9 +397,6 @@
   .z-history { display:flex; height:18px; gap:2px; }
   .z-history span { flex:1; border-radius:2px; background:var(--tone); }
   .z-history .z-online { opacity:.74; }
-  .z-wall .z-main { max-width:none; }
-  .z-wall .z-category-info,.z-wall .z-event strong { font-size:clamp(20px,2vw,36px); }
-  .z-wall .z-counts strong { font-size:38px; }
 
   /* Surfaces shared with the earlier client. */
   :is(.auth-screen,.tools-page,.users-panel,.audit-panel,.auth-card,.modal-card,.panel) {
@@ -527,7 +540,10 @@ body:has(.z-overlay) { overflow:hidden; }
     .z-switch { gap:0; }
     .z-switch button { padding:7px 11px; }
     .z-overlay { padding:6px; }
-    .z-dialog { max-height:calc(100dvh - 12px); padding:16px; }
+    .z-dialog { --z-pad:16px; max-height:calc(100dvh - 12px); padding:var(--z-pad); }
+    .z-navigation-start .z-go-back { padding:6px; }
+    .z-navigation-start:has(.z-go-back) .z-brand { display:none; }
+    .z-top:has(.z-go-back) { column-gap:4px; }
     .z-dialog .z-section { padding:13px; }
     .z-line-chart { height:141px; }
     .z-coverage small { font-size:12px; }

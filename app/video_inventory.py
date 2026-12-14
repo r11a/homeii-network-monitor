@@ -268,7 +268,7 @@ def save_catalog(engine, scope, catalog):
     os.replace(temp, path)
 
 
-def complete_video(engine, scope, devices, replies):
+def complete_video(engine, scope, devices, replies, *, focus=''):
     """Apply only fresh, unambiguous findings to an already registered IP and MAC pair."""
     catalog = load(engine, scope)
     by_ip = {d['ip']: d for d in devices}
@@ -279,6 +279,9 @@ def complete_video(engine, scope, devices, replies):
     rows = []
     for ip, report in replies.items():
         host = by_ip.get(ip)
+        # Keep site-wide duplicate checks even when saving just one device.
+        if focus and (not host or host['id'] != focus):
+            continue
         row = {
             k: report.get(k, '')
             for k in ('ip', 'protocol', 'type', 'manufacturer', 'model', 'inferred_maker')

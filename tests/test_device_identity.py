@@ -179,6 +179,10 @@ def test_review_preserves_labels_and_requires_reliable_type():
     assert check(dict(host, hostname='switch-1',managed=False))['changes'] == {}
     assert check(dict(host, hostname='switch-1',registered_mac=MAC))['changes'] == {}
     assert check(host, 'Samsung Electronics')['changes'] == {}
+    for vendor in ('Axis Communications AB', 'Provision-ISR'):
+        guess = check(host, vendor)
+        assert guess['candidate'] == 'מצלמות' and not guess['changes'] and not guess['manufacturer']
+        assert check(dict(host, hostname='door-station-03'), vendor)['changes']['group'] == 'אינטרקום'
     for label, group in [('doorbell-3','אינטרקום'),('U6-Pro','נקודות גישה'),('DS-7608NI-K2','מקליטים'),
                          ('IPC-HDW1234','מצלמות'),('USW-24','מתגים'),('DS220+','אחסון'),
                          ('sonos-living-room','שמע'),('smart-ups','אל פסק'),('homeassistant','בקרים')]:
@@ -186,6 +190,25 @@ def test_review_preserves_labels_and_requires_reliable_type():
         assert check(pending)['changes']['group'] == group
         assert check(dict(pending,groups=['לזיהוי','Custom']))['changes'] == {'name':label}
         assert check(dict(pending,video_conflict=True))['changes'] == {}
+
+
+def test_recheck_resolves_only_monitored_neighbors_in_scope(monkeypatch):
+    from app import device_identity
+    rows = [ROW, dict(ROW, ip='192.0.2.12', mac='00:11:22:33:44:55')]
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: rows)
+    devices = [HOST, dict(HOST, id='10', ip='192.0.2.12'), dict(HOST, id='11', ip='192.0.2.13')]
+    with patch.object(device_identity.socket, 'gethostbyaddr', return_value=('door-station.lan', [], [])) as query:
+        assert device_identity.refresh_names(devices, core, '9') == {IP: 'door-station'}
+        query.assert_called_once_with(IP)
+    with patch.object(device_identity.socket, 'gethostbyaddr', side_effect=OSError) as query:
+        assert not device_identity.refresh_names(devices, core)
+        assert query.call_count == 2
+    hints = RegistryHints()
+    assert hints.sync_state() == 'missing'
+    hints.accept({}, {})
+    assert hints.sync_state() == 'empty'
+    hints.batch = (1, {})
+    assert hints.sync_state() == 'expired'
 
 
 def test_review_endpoint_checks_permissions_and_prevents_stale_changes(tmp_path, monkeypatch):
@@ -206,6 +229,13 @@ def test_review_endpoint_checks_permissions_and_prevents_stale_changes(tmp_path,
     actor['role']='admin'
     row, = client.get(endpoint).json()['rows']
     assert row['changes'] == {'name':'cam-01','group':'מצלמות'}
+    assert client.get(endpoint+'?focus=9').json()['rows'] == [row]
+    assert not client.get(endpoint+'?focus=10').json()['rows']
+    with patch('app.device_identity.refresh_names', return_value={IP:'door-station'}) as refresh:
+        updated = client.get(endpoint+'?focus=9&refresh=true').json()
+        assert updated['rows'][0]['changes'] == {'name':'door-station', 'group':'אינטרקום'}
+        assert updated['registry_state'] == 'missing'
+        refresh.assert_called_once_with([host], core, '9')
     body = dict(row['changes'], expected={k:row[k] for k in ('ip','mac','name','groups')})
     with patch.object(engine, 'update_host', return_value={'ok':True}) as update:
         assert client.post('/api/engine/hosts/9/update', json=body).json()['ok']

@@ -215,6 +215,48 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(params['iprange'], '192.168.1.4')
         self.assertNotIn('uniq', params['dchecks'][0])
 
+    def test_edit_identified_host_preserves_writable_tags_only(self):
+        host = self.hosts[0]
+        host.update(host=self.z.host_key('192.0.2.4'), hostgroups=[{'name':'HOMEii'}], tags=[
+            {'tag':'homeii.mac','value':'00:11:22:33:44:55','automatic':'0','hosttagid':'33'},
+            {'tag':'site','value':'A','automatic':0},
+            {'tag':'site','value':'B','automatic':'0'},
+            {'tag':'discovery','value':'LLD','automatic':'1'},
+        ])
+        self.engine.update_host('42', {'name':'מצלמת אינטרקום','category':'מצלמות אבטחה','icon':'intercom'})
+        params = self.calls[-1][0]['params']
+        self.assertEqual(params['name'], 'מצלמת אינטרקום')
+        self.assertEqual(params['groups'], [{'groupid':'2'}])
+        self.assertCountEqual(params['tags'], [
+            {'tag':'homeii.mac','value':'00:11:22:33:44:55'},
+            {'tag':'site','value':'A'}, {'tag':'site','value':'B'},
+            {'tag':'homeii.icon','value':'intercom'}])
+
+    def test_manual_metadata_can_be_removed_and_does_not_replace_inventory(self):
+        from app.device_identity import display_identity, resolve
+        from app import core
+        host = self.hosts[0]
+        host.update(inventory={'vendor':'Reported', 'model':'Original'})
+        for payload, expected in [({'manufacturer':'AXIS','model':'New'}, 'New'), ({'model':''}, 'Original')]:
+            self.engine.update_host('42', payload)
+            host['tags'] = self.calls[-1][0]['params']['tags']
+            row = self.engine.snapshot(force=True)['devices'][0]
+            detected = resolve(row, core, {}, {})
+            self.assertEqual(detected['model'], 'Original')
+            display = display_identity(detected)
+            self.assertEqual(display['model'], expected)
+            self.assertEqual(display['manufacturer'], 'AXIS')
+            self.assertEqual(display['field_sources']['manufacturer'], 'manual')
+        with self.assertRaisesRegex(self.z.EngineError, 'invalid_request'):
+            self.engine.update_host('42', {'model': ['bad']})
+
+    def test_save_errors_do_not_expose_engine_details(self):
+        for detail, code in [('Host with the same visible name already exists.', 'duplicate_device_name'),
+                             ('Invalid parameter "/1/tags/1": unexpected parameter "automatic".', 'device_tags_rejected'),
+                             ('No permissions to referred object.', 'engine_access_denied'),
+                             ('unrecognized', 'engine_request_rejected')]:
+            self.assertEqual(self.z.rejection_code('host.update', {'error':{'data':detail + ' SECRET'}}), code)
+
     def test_update_preserves_external_tags_and_sets_pause(self):
         self.hosts[0]['tags'] = [{'tag': 'owner', 'value': 'IT'}, {'tag': 'homeii.location', 'value': 'old'}]
         self.engine.update_host('42', {'name': 'Camera gate', 'location': 'Gate', 'critical': True, 'paused': True})

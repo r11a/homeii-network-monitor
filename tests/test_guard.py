@@ -220,6 +220,27 @@ def test_manual_video_discovery_is_local_correlated_and_persists_only_matched_ha
     assert 'private' not in saved and len(json.loads(saved)) == 2
 
 
+def test_focused_recheck_only_saves_selected_device_and_checks_all_replies(stack, monkeypatch):
+    path = '/api/engine/discovery/video?focus='
+    stack.host.update(registered_mac='00:11:22:33:44:55', manual_identity={'model': 'Custom'})
+    other = dict(stack.host, id='43', ip='192.0.2.3', registered_mac='00:11:22:33:44:66', manual_identity={})
+    stack.snap['devices'].append(other)
+    replies = {d['ip']: dict(ip=d['ip'], mac=d['registered_mac'], protocol='ONVIF',
+                            model='P3265-LVE', manufacturer='AXIS', type='camera') for d in (stack.host, other)}
+    monkeypatch.setattr(stack.engine.video, 'discover', lambda: (replies, {'ONVIF': 1}))
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [])
+    stack.engine.discoveries = lambda **kw: {'devices': []}
+    assert stack.client.post(path+'99', json={}).json()['error'] == 'host_not_found'
+    replies['192.0.2.9'] = dict(replies[stack.host['ip']], ip='192.0.2.9')
+    assert stack.client.post(path+'42', json={}).json()['devices'][0]['state'] == 'conflict'
+    del replies['192.0.2.9']
+    result = stack.client.post(path+'42', json={}).json()
+    assert result['updated'] == 1 and [r['id'] for r in result['devices']] == ['42']
+    rows = stack.client.get('/api/engine/identity-review').json()['rows']
+    assert rows[0]['model'] == 'Custom' and rows[0]['manufacturer'] == 'AXIS'
+    assert not rows[1]['model'] and not rows[1]['manufacturer']
+
+
 def test_manual_video_discovery_does_not_bind_conflicting_addresses(stack, monkeypatch):
     path = '/api/engine/discovery/video'
     mac = '02:00:00:00:01:12'

@@ -1,6 +1,9 @@
 """Passive device identification. The operator's label is never evidence."""
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, wait
 import hashlib
+import ipaddress
+import socket
 import re
 import time
 
@@ -40,6 +43,39 @@ def neighbors(core):
     return {ip: r for ip, r in rows.items() if r and counts[r['mac']] == 1}
 
 
+_resolvers = ThreadPoolExecutor(max_workers=8, thread_name_prefix='inventory-dns')
+
+
+def refresh_names(devices, core, focus=''):
+    """Bound a manual refresh to monitored local neighbors and the system resolver."""
+    local = neighbors(core)
+
+    def lookup(ip):
+        try:
+            return clean(core.short_hostname(socket.gethostbyaddr(ip)[0]))
+        except (OSError, UnicodeError):
+            return ''
+
+    pending = {}
+    for device in devices:
+        ip = device.get('ip', '')
+        if (focus and device['id'] != focus) or ip not in local:
+            continue
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        if addr.version != 4 or not addr.is_private or addr.is_loopback or addr.is_link_local:
+            continue
+        pending[_resolvers.submit(lookup, ip)] = ip
+        if len(pending) >= 256:
+            break
+    done, remaining = wait(pending, timeout=2)
+    for task in remaining:
+        task.cancel()
+    return {pending[t]: t.result() for t in done if t.result()}
+
+
 def targets(rows):
     return {fingerprint(r['mac']): fingerprint(ip) for ip, r in list(rows.items())[:4096]}
 
@@ -68,6 +104,14 @@ class RegistryHints:
             dns = names.get((ip, mac), '') if expires > time.monotonic() else ''
             result.append(resolve({'ip': ip, 'name': ip, 'hostname': dns}, core, rows, hints))
         return result
+
+    def sync_state(self):
+        expires, data = self.batch
+        if not expires:
+            return 'missing'
+        if expires <= time.monotonic():
+            return 'expired'
+        return 'matched' if data else 'empty'
 
     def current(self):
         expires, data = self.batch
@@ -124,7 +168,7 @@ def category_hint(clues, vendor):
         if re.search(pattern, text, re.I):
             return kind, group, ''
     for pattern, kind in [(r'espressif|shelly|sonoff', 'iot'), (r'mikrotik|ubiquiti|cisco', 'network'),
-                          (r'hikvision|dahua|reolink', 'camera'), (r'synology|qnap', 'server')]:
+                          (r'hikvision|dahua|reolink|\baxis(?: communications)?\b|\bprovision[- ]?isr\b', 'camera'), (r'synology|qnap', 'server')]:
         if re.search(pattern, vendor, re.I):
             return '', '', TYPES[kind][0]
     return '', '', ''
@@ -204,7 +248,7 @@ def proposal(d):
     sources = set(d['field_sources'].values())
     source = ', '.join(label for label, present in [
         ('HA', sources & {'ha_mac','ha_ip'}), ('DNS', d['hostname']),
-        ('Zabbix', 'zabbix' in sources), ('MAC', d['vendor'])] if present)
+        ('Zabbix', 'zabbix' in sources), ('HOMEii', 'manual' in sources), ('MAC', d['vendor'])] if present)
     return {**{k:d[k] for k in ('id','ip','name','mac','groups','manufacturer','vendor','model','identity_changed')},
             'changes':changes, 'candidate':candidate, 'source':', '.join(filter(None,[source,*d.get('video_sources',[])])),
             'conflict':conflict, 'uncategorized':default_group(d['groups']),
@@ -283,6 +327,18 @@ def resolve(device, core, rows, hints):
     if conflict:
         result.update(video_conflict=True, suggested_name='', suggested_group='', review_group='')
     return result
+
+
+def display_identity(device):
+    # Operator corrections are for display/search, never evidence for hardware matching.
+    if not device.get('identity_changed'):
+        for key, value in device.get('manual_identity', {}).items():
+            if key in ('manufacturer', 'model') and value:
+                device[key] = value
+                device['field_sources'][key] = 'manual'
+                if key == 'manufacturer':
+                    device.pop('manufacturer_inferred', None)
+    return device
 
 
 def discovery_identity(result, core, hints=None):
