@@ -1,4 +1,5 @@
 import { Component, useEffect, useMemo, useRef, useState } from "react";
+import { Hardware } from "./EquipmentArt";
 import {
   Activity,
   AlertTriangle,
@@ -235,7 +236,12 @@ class PageErrorBoundary extends Component {
 function StatusDot({ status }) {
   return <span className={`status-dot ${status}`} aria-label={status} />;
 }
-function CategoryIcon({ name, size = 20 }) {
+function CategoryIcon({ name, category, size = 20 }) {
+  if (category !== undefined) {
+    const alias = { shield: "security", phone: "mobile", storage: "nas", radio: "wifi", lock: "door", video: "media" };
+    const override = name && name !== "boxes" && name !== "tag" ? alias[name] || name : "";
+    return <Hardware name={category || ""} override={override} size={size} />;
+  }
   const Icon = categoryIcons[name] || Boxes;
   return <Icon size={size} />;
 }
@@ -443,7 +449,7 @@ function Dashboard({ data, t, setRoute, language, currentUser, health }) {
         <div className="recent-inline-list">
           {recentlyJoined.map((device) => (
             <button key={device.ip} onClick={() => setRoute(`devices/${encodeURIComponent(device.ip)}`)}>
-              <CategoryIcon name={device.category_icon || "boxes"}/>
+              <CategoryIcon name={device.category_icon || "boxes"} category={device.category || ""} size={32}/>
               <span><strong>{device.display_name || device.name || device.ip}</strong><small>{device.category || t("uncategorized")}</small></span>
               <TimeAgo timestamp={device.first_seen} language={language}/>
             </button>
@@ -625,7 +631,7 @@ function Viewer({
           >
             <div className="category-top">
               <span className="icon-box category-icon">
-                <CategoryIcon name={item.icon} />
+                <CategoryIcon name={item.icon} category={item.category || ""} size={40} />
               </span>
               <span className="availability-score">
                 {percent(item.availability_24h)}
@@ -3139,7 +3145,7 @@ function LabelManager({ data, t, refresh }) {
         </div>
         <div className="label-preview" style={{ "--label-color": draft.color }}>
           <span>
-            <PreviewIcon />
+            {draft.kind === "category" ? <CategoryIcon name={draft.icon} category={draft.name || ""} size={40} /> : <PreviewIcon />}
           </span>
           <div>
             <small>{t(draft.kind === "category" ? "category" : "tags")}</small>

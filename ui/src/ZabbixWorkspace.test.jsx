@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api } from './api';
 import ZabbixWorkspace from './ZabbixWorkspace';
+import { Hardware, CategoryPicker } from './EquipmentArt';
 
 vi.mock('./api', () => ({ api: vi.fn() }));
 let configured, stale, role, deviceStatus;
@@ -65,6 +66,23 @@ it('previews equipment and requires an explicit import',async()=>{
   await waitFor(()=>expect(imports[1]).toMatchObject({source:'axis',commit:true}));
 });
 
+
+it('uses distinct product art for combined category labels and matches every picker option', () => {
+  const labels=['אבטחה ובקרת כניסה','בית חכם ו־IoT','לזיהוי','מדיה וציוד היקפי','מחשוב ורשת','מצלמות ווידאו'];
+  const {container,rerender}=render(<>{labels.map(name=><Hardware key={name} name={name}/>)}<Hardware name="Lobby" type="switch"/></>);
+  const kinds=()=>Array.from(container.querySelectorAll('.z-art'),el=>el.dataset.kind);
+  expect(kinds()).toEqual(['access','smart','unidentified','media','compute','camera','switch']);
+  expect(container.querySelectorAll('.z-art img')).toHaveLength(7);
+  for(const language of [0,1]){
+    rerender(<CategoryPicker groups={[{name:'Lobby'}]} l={(...args)=>args[language]} profile={{}}/>);
+    const options=Array.from(container.querySelectorAll('option')).slice(1);
+    expect(options.length).toBeGreaterThanOrEqual(42);
+    rerender(<>{options.map(o=><Hardware key={o.value} name={o.textContent}/>)}</>);
+    expect(kinds()).toEqual(options.map(o=>o.value));
+    expect(container.querySelectorAll('.lucide')).toHaveLength(0);
+    for(const tile of container.querySelectorAll('.z-art')) expect(tile.querySelector('img[src], svg > :not(defs)')).toBeTruthy();
+  }
+});
 
 it('distinguishes Hebrew equipment icons and restores a custom site category icon',async()=>{
   const fallback=api.getMockImplementation();

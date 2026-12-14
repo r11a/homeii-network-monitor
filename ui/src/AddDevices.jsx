@@ -141,7 +141,7 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
               <div className="z-discovered" key={d.ip}>
                 <label>
                   <input type="checkbox" checked={picked.has(d.ip)} onChange={(e) => toggle([d], e.target.checked)} />
-                  <Hardware name={[d.device_type, d.name].join(' ')} />
+                  <Hardware device={d} />
                   <span>
                     <strong dir="auto">{d.suggested_name || d.name || d.ip}</strong>
                     <small dir="ltr">

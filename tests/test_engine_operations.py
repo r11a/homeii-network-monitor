@@ -160,6 +160,19 @@ def test_role_boundaries_for_inventory_and_incident_operations():
             assert http.get('/api/engine/journal').status_code==403
 
 
+def test_category_art_uses_majority_across_pages_and_excludes_conflicts(tmp_path):
+    engine = Engine(tmp_path)
+    data = example()
+    data['devices'] = [
+        {**data['devices'][1], 'id':str(i), 'device_type':kind, 'groups':['Custom'], 'identity_changed':i == 3, 'critical':False}
+        for i,kind in enumerate(['camera','switch','camera','camera'])
+    ]
+    engine.snapshot = lambda:copy.deepcopy(data)
+    assert 'equipment_type' not in engine.inventory(limit=1)['groups'][0]
+    data['devices'][3]['identity_changed'] = False
+    assert engine.inventory(limit=1, page=2)['groups'][0]['equipment_type'] == 'camera'
+
+
 def test_inventory_and_incident_load_with_5000_synthetic_devices(tmp_path):
     engine=Engine(tmp_path)
     data=example()

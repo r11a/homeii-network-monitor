@@ -1,22 +1,4 @@
 import { createContext, useContext, useId, useState } from 'react';
-import {
-  BatteryCharging,
-  Boxes,
-  CircleHelp,
-  Cloud,
-  DoorClosed,
-  Fingerprint,
-  Flame,
-  Globe,
-  HardDrive,
-  Lightbulb,
-  Network,
-  Radio,
-  ShieldCheck,
-  Siren,
-  Speaker,
-  Video,
-} from 'lucide-react';
 
 const images = import.meta.glob('./hardware/*.webp', { eager: true, import: 'default' });
 const choices = [
@@ -27,36 +9,66 @@ const choices = [
   ['bullet', 'מצלמת צינור', 'Bullet camera', /bullet|צינור/i],
   ['turret', 'מצלמת Turret', 'Turret camera', /turret|eyeball/i],
   ['fisheye', 'מצלמת עין דג', 'Fisheye camera', /fish.?eye|עין דג/i],
-  ['camera', 'מצלמות', 'Cameras', /cam|cctv|מצלמ|onvif/i],
+  ['camera', 'מצלמות', 'Cameras', /cam|cctv|מצלמ|onvif|hikvision|dahua|reolink|provision.isr|\baxis [pmq]\d/i],
   ['router', 'נתבים', 'Routers', /router|modem|נתב|מודם|ראוטר|gateway/i],
-  ['wifi', 'נקודות גישה', 'Access points', /wi[- ]?fi|access.point|wireless|\baps?\b|אלחוט|נקוד(?:ה|ת|ות) גישה/i],
+  [
+    'wifi',
+    'נקודות גישה',
+    'Access points',
+    /wi ?fi|access.point|wireless|\b(?:uap|wap|aps?)(?:\d|\b)|\bu[67] (?:pro|lite)|mesh|אלחוט|נקוד(?:ה|ת|ות) גישה/i,
+  ],
   ['switch', 'מתגים', 'Switches', /switch|מתג|poe/i],
-  ['nas', 'אחסון', 'NAS', /\bnas\b|אחסון|איחסון|synology/i, HardDrive],
-  ['server', 'שרתים', 'Servers', /server|שרת/i],
+  ['nas', 'אחסון', 'NAS', /\bnas\b|אחסון|איחסון|synology|qnap|storage/i],
+  ['server', 'שרתים', 'Servers', /server|שרת|proxmox|\bnuc\b/i],
   ['tablet', 'טאבלטים', 'Tablets', /tablet|ipad|טאבלט/i],
-  ['mobile', 'טלפונים', 'Phones', /mobile|phone|android|טלפו|סלול|ניידים/i],
-  ['tv', 'טלוויזיות', 'TVs', /\btvs?\b|טלו+יז|טלויז|מסכי|television/i],
+  ['voip', 'טלפוניה', 'IP phones', /voip|ip phones?|sip phone|טלפוניה|טלפון קווי|טלפוני ip|מרכזי[הת]/i],
+  ['laptop', 'מחשבים ניידים', 'Laptops', /laptop|notebook|macbook|מחשב(?:ים)? נייד/i],
+  ['mobile', 'טלפונים', 'Phones', /mobile|phone|android|טלפו|סלול|ניידים|אייפון|סמארטפון/i],
+  ['tv', 'טלוויזיות', 'TVs', /\btvs?\b|טלו+יז|טלויז|מסכי|television|smarttv|bravia/i],
   ['printer', 'מדפסות', 'Printers', /print|מדפס/i],
-  ['desktop', 'מחשבים', 'Computers', /pc\b|computer|desktop|laptop|workstation|מחשב|עמד/i],
-  ['alarm', 'אזעקות', 'Alarms', /alarm|risco|אזעק|פריצה/i, Siren],
-  ['access', 'בקרת כניסה', 'Access control', /access control|בקרת כניסה|קוראי|ביומטרי/i, Fingerprint],
-  ['door', 'דלתות ושערים', 'Doors and gates', /door|דלת|שערים/i, DoorClosed],
-  ['security', 'אבטחה', 'Security', /security|firewall|אבטחה|חומת אש/i, ShieldCheck],
-  ['ups', 'אל פסק', 'UPS', /ups\b|אל.פסק|אלפסק|סולל/i, BatteryCharging],
-  ['wan', 'אינטרנט', 'Internet', /\bwan\b|אינטרנט|internet|ספקי/i, Globe],
-  ['cloud', 'ענן', 'Cloud', /cloud|ענן/i, Cloud],
-  ['light', 'תאורה', 'Lighting', /light|תאור|נורו/i, Lightbulb],
-  ['audio', 'שמע', 'Audio', /audio|רמקול|שמע|מגבר|sonos/i, Speaker],
-  ['media', 'מדיה', 'Media', /media|מדיה|streamer|סטרימר/i, Video],
-  ['sensor', 'חיישנים', 'Sensors', /sensor|חייש/i, Radio],
-  ['smart', 'בית חכם', 'Smart home', /smart|iot|חכם|shelly|zigbee|esp32/i],
-  ['network', 'תקשורת', 'Network', /network|תקשורת|תשתיות|רשת/i, Network],
-  ['fire', 'גילוי אש', 'Fire detection', /גילוי אש|עשן|smoke|\bfire\b/i, Flame],
-  ['unidentified', 'לזיהוי', 'Unidentified', /unknown|unidentified|לזיהוי|ללא קטגוריה/i, CircleHelp],
-  ['other', 'ציוד נוסף', 'Other', /.*/, Boxes],
+  ['compute', 'מחשוב ורשת', 'Computing and network', /מחשוב (?:ו?רשת|ותקשורת)|computing (?:and|&) network/i],
+  ['desktop', 'מחשבים', 'Computers', /pc\b|computer|desktop|laptop|workstation|מחשב|מחשוב|עמד/i],
+  ['alarm', 'אזעקות', 'Alarms', /alarm|risco|אזעק|פריצה/i],
+  [
+    'access',
+    'בקרת כניסה',
+    'Access control',
+    /access control|בקרת כניסה|בקרת גישה|בקרות כניסה|קודנ|קורא כרטיס|קוראי|ביומטרי/i,
+  ],
+  ['door', 'דלתות ושערים', 'Doors and gates', /door|gates?\b|דלת|שער|מנעול/i],
+  ['security', 'אבטחה', 'Security', /security|firewall|אבטחה|חומת אש|\block\b|מיגון/i],
+  ['ups', 'אל פסק', 'UPS', /ups\b|אל.?פסק|אלפסק|סולל/i],
+  ['wan', 'אינטרנט', 'Internet', /\bwan\b|אינטרנט|internet|ספק אינטרנט/i],
+  ['cloud', 'ענן', 'Cloud', /cloud|ענן/i],
+  ['light', 'תאורה', 'Lighting', /light|תאור|נורו/i],
+  ['audio', 'שמע', 'Audio', /audio|רמקול|שמע|מגבר|sonos/i],
+  ['media', 'מדיה', 'Media', /media|peripheral|ציוד היקפי|מדיה|וידאו|video|streamer|סטרימר/i],
+  ['sensor', 'חיישנים', 'Sensors', /sensor|חייש|גלאי תנועה/i],
+  ['hvac', 'מיזוג אוויר', 'HVAC', /hvac|air cond|מיזוג|מזגנ|מזגן|אקלים/i],
+  ['controller', 'בקרים', 'Controllers', /controller|בקרים|^בקר$|בקר |knx|\bplc\b|home assistant|homeassistant/i],
+  ['power', 'חשמל ואנרגיה', 'Power', /power|energy|electric|plug|חשמל|אנרגיה|שקע|טעינה/i],
+  ['building', 'מבנים', 'Buildings', /buildings?|branches|מבנ|סניפ|אתרים/i],
+  ['gaming', 'משחקים', 'Gaming', /gaming|games|console|xbox|playstation|משחקים|קונסול/i],
+  ['smart', 'בית חכם', 'Smart home', /smart|iot|חכם|shelly|zigbee|esp32|sonoff|esphome|tasmota|אוטומציה/i],
+  ['network', 'תקשורת', 'Network', /network|תקשורת|ציוד רשת|תשתיות|רשת/i],
+  ['fire', 'גילוי אש', 'Fire detection', /גילוי אש|עשן|smoke|\bfire\b/i],
+  [
+    'unidentified',
+    'לזיהוי',
+    'Unidentified',
+    /unknown|unidentified|לזיהוי|ללא קטגוריה|לא מזוה|ללא שיוך|ungrouped|uncategorized|^$/i,
+  ],
+  ['other', 'ציוד נוסף', 'Other', /.*/],
 ];
 export const IconPreferences = createContext({});
-const detect = (text) => choices.find((row) => row[3].test(text))?.[0] || 'other';
+const detect = (text) => {
+  const label = text.trim().replace(/[_־-]+/g, ' ');
+  return choices.find((row) => row[3].test(label))?.[0] || 'other';
+};
+function categoryArt(name, type) {
+  const match = detect(name);
+  return match === 'other' && type ? detect(type) : match;
+}
 
 export function CategoryPicker({ groups, l, profile }) {
   const [draft, set] = useState({});
@@ -65,13 +77,13 @@ export function CategoryPicker({ groups, l, profile }) {
     <details>
       <summary>{l('אייקונים לקטגוריות', 'Category icons')}</summary>
       <div className="z-stack">
-        {groups.map(({ name }) => {
+        {groups.map(({ name, equipment_type }) => {
           const field = 'icon.' + name;
           const value = draft[field] ?? profile[field] ?? '';
           return (
             <div className="z-between" key={field}>
               <div style={{ width: 72, flexShrink: 0 }}>
-                <Hardware name={name} override={value || detect(name)} small />
+                <Hardware name={name} override={value || categoryArt(name, equipment_type)} small />
               </div>
               <label style={{ flex: 1 }}>
                 {name || l('ללא קטגוריה', 'Ungrouped')}
@@ -92,12 +104,19 @@ export function CategoryPicker({ groups, l, profile }) {
   );
 }
 
-export function Hardware({ name = '', device, override, small = false }) {
+export function Hardware({ name = '', device, type, override, size, small = false }) {
   const prefs = useContext(IconPreferences);
   const groups = device?.groups || [name];
   const forced = override || groups.map((g) => prefs['icon.' + g]).find(Boolean);
   const text = device ? [device.shape, device.device_type, ...groups, device.name].join(' ') : name;
-  let key = forced || detect(text);
+  const specific =
+    device &&
+    [device.shape, device.model, device.device_type === 'recorder' ? 'recorder' : '', device.name, device.device_type]
+      .filter(Boolean)
+      .map(detect)
+      .find((k) => !['other', 'unidentified', 'network', 'smart', 'compute', 'media'].includes(k));
+  let key = forced || specific || categoryArt(text, type);
+  if (!choices.some(([id]) => id === key)) key = 'other';
   if (key === 'wifi' && device && !forced) {
     const variant = [/ceiling|תקרה/i, /tower|מגדל/i, null, /black|שחור/i, /mesh|רשת מבוזרת/i, /mini|מיני/i].findIndex(
       (re) => re?.test(text)
@@ -105,10 +124,24 @@ export function Hardware({ name = '', device, override, small = false }) {
     if (variant >= 0) key += '-' + variant;
   }
   const image = images['./hardware/' + key + '.webp'];
-  const Icon = choices.find((row) => row[0] === key)?.[4];
   return (
-    <span className="z-art" style={small ? { height: 54 } : undefined} data-kind={key} aria-hidden="true">
-      {image ? <img alt="" src={image} /> : Icon ? <Icon strokeWidth={1.35} /> : <Product kind={key} />}
+    <span
+      className="z-art"
+      style={
+        size
+          ? { display: 'inline-grid', placeItems: 'center', width: size, height: size }
+          : small
+            ? { height: 54 }
+            : undefined
+      }
+      data-kind={key}
+      aria-hidden="true"
+    >
+      {image ? (
+        <img alt="" src={image} style={size ? { width: size, height: size, objectFit: 'contain' } : undefined} />
+      ) : (
+        <Product kind={key} />
+      )}
     </span>
   );
 }

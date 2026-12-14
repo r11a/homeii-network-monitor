@@ -272,7 +272,7 @@ export function Categories({ snapshot, stale, l, open, view, setView, groupName,
                 onClick={() => open(group.name)}
                 style={map ? { '--row': row, '--col': i % 2 ? 3 : 1 } : undefined}
               >
-                <Hardware name={group.name} />
+                <Hardware name={group.name} type={group.equipment_type} />
                 <span className="z-category-info">
                   <strong>{groupName(group.name)}</strong>
                   <span className="z-state">

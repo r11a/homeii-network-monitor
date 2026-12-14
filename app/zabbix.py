@@ -283,16 +283,25 @@ class Engine:
             snapshot = enrich(snapshot)
         # Count the entire network before paging. A host can belong to several groups.
         groups = {}
+        equipment = {}
         affected = {id_ for event in snapshot['events'] for id_ in event.get('hostids', [])}
         for device in snapshot['devices']:
             for name in dict.fromkeys(device['groups'] or ['']):
                 counts = groups.setdefault(name, {'name': name, 'total': 0, 'affected': 0})
                 counts['total'] += 1
+                kind = device.get('device_type')
+                if kind and not device.get('identity_changed'):
+                    kinds = equipment.setdefault(name, {})
+                    kinds[kind] = kinds.get(kind, 0) + 1
                 counts['affected'] += int(device['id'] in affected)
                 status = device['status']
                 counts[status] = counts.get(status, 0) + 1
             if focus == device['id']:
                 snapshot['focused'] = device
+        for name, kinds in equipment.items():
+            dominant = max(kinds, key=kinds.get)
+            if kinds[dominant] * 2 > groups[name]['total']:
+                groups[name]['equipment_type'] = dominant
         snapshot['groups'] = sorted(groups.values(), key=lambda item: item['name'].casefold())
         names = {d['id']: d['name'] for d in snapshot['devices']}
         for event in snapshot['events']:
