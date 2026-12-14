@@ -227,7 +227,7 @@ export default function AddDevices({
   const [manual, setManual] = useState({ ip: '', name: '' });
   const preview = useAddressIdentity(mode === 'manual' ? manual.ip.trim() : '');
   const [selected, setSelected] = useState([]);
-  const [category, setCategory] = useState(group || 'HOMEii');
+  const [category, setCategory] = useState(group && group !== 'HOMEii' ? group : ':auto:');
   const [custom, setCustom] = useState('');
   const [location, setLocation] = useState('');
   const [critical, setCritical] = useState(false);
@@ -246,6 +246,7 @@ export default function AddDevices({
 
   const categories = [...new Set([group, ...groups.map((g) => g.name), 'HOMEii'].filter(Boolean))];
   const target = category || custom.trim();
+  const destination = (row) => (category === ':auto:' ? row?.suggested_group || 'HOMEii' : target);
   const imported = mode === 'imported';
   const review = mode === 'review' || imported;
   const rows = review ? selected : [manual];
@@ -276,16 +277,16 @@ export default function AddDevices({
         const ip = row.ip.trim();
         const identity = review ? row : preview;
         try {
-          const groupName = imported && keep && row.group ? row.group : target;
+          const groupName = imported && keep && row.group ? row.group : destination(identity);
           const saved = await post('/engine/hosts', {
             ip,
             name: row.name.trim(),
             ...(identity?.mac ? { observed_mac: identity.mac } : {}),
-            group: groupName,
+            group: !review && category === ':auto:' && !preview ? '' : groupName,
             location: imported && keep ? row.location : location.trim(),
             critical: imported && keep ? row.critical : critical,
           });
-          added.push({ ip, ...saved, groups: [groupName] });
+          added.push({ ip, groups: [groupName], ...saved });
         } catch (e) {
           errors[row.ip] = e.message || 'unknown';
           if (
@@ -461,14 +462,15 @@ export default function AddDevices({
                     {(d.manufacturer || d.model) && (
                       <small dir="auto">{[d.manufacturer, d.model].filter(Boolean).join(' · ')}</small>
                     )}
+                    {!imported && <small>{destination(d)}</small>}
                     {imported && (
                       <div className="z-between">
                         <small>
                           {keep
-                            ? [d.group || target, d.location, d.critical && l('קריטי', 'Critical')]
+                            ? [d.group || destination(d), d.location, d.critical && l('קריטי', 'Critical')]
                                 .filter(Boolean)
                                 .join(' · ')
-                            : target}
+                            : destination(d)}
                         </small>
                         <button
                           type="button"
@@ -556,6 +558,7 @@ export default function AddDevices({
           <label>
             {imported && keep ? l('קטגוריה כשאין ערך בקובץ', 'Fallback category') : l('קטגוריה', 'Category')}
             <select value={category} disabled={busy} onChange={(e) => setCategory(e.target.value)}>
+              <option value=":auto:">{l('אוטומטי לפי סוג התקן', 'Automatic by device type')}</option>
               {categories.map((name) => (
                 <option key={name} value={name}>
                   {name}
@@ -564,6 +567,11 @@ export default function AddDevices({
               <option value="">{l('＋ קטגוריה חדשה', '＋ New category')}</option>
             </select>
           </label>
+          {category === ':auto:' && !review && (
+            <small>
+              {l('קטגוריה מוצעת', 'Suggested category')} · {destination(preview)}
+            </small>
+          )}
           {!category && (
             <label>
               {l('שם הקטגוריה', 'Category name')}

@@ -1,5 +1,10 @@
 # Changelog
 
+## 8.0.0-beta.8 — Automatic grouping and identity review
+
+- Assign each new device a category based on available device names and models. Explicit categories and CSV overrides take priority.
+- Review existing managed devices using Home Assistant matches, inventory and existing discovery DNS records. Adapter vendor hints require manual selection. Recheck identity before saving.
+
 ## 8.0.0-beta.7 — Security and service monitoring
 
 - Added a role-aware security desk with coverage-aware network, video, smart home and policy scores. Drill into a device for service readings, thresholds, history and next steps.

@@ -91,6 +91,53 @@ class RegistryHints:
         return len(accepted)
 
 
+# A network adapter vendor is only a review hint. Never use it as a product name.
+TYPES = {
+    'recorder': ('מקליטים', r'\b[dn]vr|recorder|מקליט'),
+    'camera': ('מצלמות', r'\b(?:ip[- ]?)?cam(?:era)?(?:\d|\b)|\bds-2cd|מצלמ'),
+    'wifi': ('נקודות גישה', r'access point|\b(?:uap|wap|ap)(?:\d|\b)|נקודת גישה'),
+    'switch': ('מתגים', r'\bswitch(?:\d|\b)|מתג'),
+    'network': ('תקשורת', r'router|gateway|firewall|נתב'),
+    'server': ('שרתים', r'\bnas\b|server|proxmox|שרת'),
+    'printer': ('מדפסות', r'printer|laserjet|officejet|מדפס'),
+    'iot': ('בית חכם', r'esphome|shelly|sonoff|tasmota|zigbee|חיישן|בית חכם'),
+    'computer': ('מחשבים', r'desktop|laptop|macbook|מחשב'),
+    'mobile': ('טלפונים', r'iphone|smartphone|טלפון'),
+    'tablet': ('טאבלטים', r'ipad|tablet|טאבלט'),
+    'tv': ('טלוויזיות', r'\btv\b|bravia|smarttv|טלוויזי'),
+}
+
+
+def category_hint(clues, vendor):
+    text = clues.replace('_', ' ')
+    for kind, (group, pattern) in TYPES.items():
+        if re.search(pattern, text, re.I):
+            return kind, group, ''
+    for pattern, kind in [(r'espressif|shelly|sonoff', 'iot'), (r'mikrotik|ubiquiti|cisco', 'network'),
+                          (r'hikvision|dahua|reolink', 'camera'), (r'synology|qnap', 'server')]:
+        if re.search(pattern, vendor, re.I):
+            return '', '', TYPES[kind][0]
+    return '', '', ''
+
+
+def proposal(d):
+    changes = {}
+    candidate = ''
+    if d.get('managed') and not d['identity_changed']:
+        if d['name'] == d['ip'] and d['suggested_name']:
+            changes['name'] = d['suggested_name']
+        if d['groups'] in ([], ['HOMEii']):
+            candidate = d['suggested_group'] or d['review_group']
+            if d['suggested_group']:
+                changes['group'] = candidate
+    sources = set(d['field_sources'].values())
+    source = ', '.join(label for label, present in [
+        ('HA', sources & {'ha_mac','ha_ip'}), ('DNS', d['hostname']),
+        ('Zabbix', 'zabbix' in sources), ('MAC', d['vendor'])] if present)
+    return {**{k:d[k] for k in ('id','ip','name','mac','groups','manufacturer','vendor','model','identity_changed')},
+            'changes':changes, 'candidate':candidate, 'source':source}
+
+
 def resolve(device, core, rows, hints):
     ip = device['ip']
     row = rows.get(ip, {})
@@ -136,11 +183,14 @@ def resolve(device, core, rows, hints):
     # IP evidence is useful for review, never a persistent automatic rename.
     suggestion = (label if sources.get('reported_name') != 'ha_ip' else '') or dns
     clues = ' '.join([clean(inventory.get('type')), label, values['model'], dns]).strip()
-    category = core.auto_category(clues, '') if clues else ''
+    trusted = ' '.join([clean(inventory.get('type')), values['model'], suggestion, dns])
+    kind, group, weak = category_hint(trusted, values['manufacturer'] or vendor)
+    category = kind or (core.auto_category(clues, '') if clues else '')
     result = {**device, **values, 'hostname': dns, 'mac': mac, 'vendor': vendor, 'private_mac': private,
               'suggested_name': suggestion, 'identity_changed': changed, 'field_sources': sources,
               'identity': 'local_neighbor' if observed else 'inventory' if recorded else 'address_only',
               'identity_sources': list(dict.fromkeys(sources.values())) + (['local_arp'] if observed else []),
+              'suggested_group': '' if changed else group, 'review_group': weak,
               'device_type': category, 'type_inferred': bool(category)}
     result.pop('equipment', None)
     result.pop('registered_mac', None)

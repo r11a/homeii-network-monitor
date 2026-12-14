@@ -66,7 +66,10 @@ class EngineTests(unittest.TestCase):
 
     def test_enrollment_records_observed_identity_separately_from_manual_label(self):
         identity = {'mac':'02:00:00:00:00:09', 'hostname':'front.local', 'suggested_name':'Front'}
-        self.assertEqual(self.engine.add_host({'ip':'192.0.2.9'}, identity)['name'], 'Front')
+        identity['suggested_group'] = 'Cameras'
+        result = self.engine.add_host({'ip':'192.0.2.9'}, identity)
+        self.assertEqual(result['name'], 'Front')
+        self.assertEqual(result['groups'], ['Cameras'])
         request = next(c[0]['params'] for c in self.calls if c[0]['method'] == 'host.create')
         self.assertIn({'tag':'homeii.hostname', 'value':'front.local'}, request['tags'])
         self.assertIn({'tag':'homeii.mac', 'value':identity['mac']}, request['tags'])

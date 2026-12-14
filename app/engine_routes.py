@@ -149,6 +149,23 @@ def register_engine_routes(app, core, require_role):
             raise EngineError('invalid_ip') from None
         return current().identities.lookup([address], core)[0]
 
+    @app.get('/api/engine/identity-review')
+    def review_identities(request: Request):
+        from .device_identity import proposal
+        require_role(request, 'admin')
+        engine = current()
+        snapshot = engine.snapshot(force=True)
+        if snapshot['stale']:
+            raise EngineError('engine_unavailable')
+        try:
+            found = engine.discoveries(include_known=True)['devices']
+        except EngineError:
+            found = []
+        names = {d['ip']:d['name'] for d in found if d['name'] != d['ip']}
+        devices = [{**d, 'hostname':d.get('hostname') or names.get(d['ip'], '')} for d in snapshot['devices']]
+        return {'rows':[proposal(d) for d in enrich({'devices':devices})['devices']],
+                'registry':bool(engine.identities.current())}
+
     @app.get('/api/engine/rules')
     def rules(): return desk.rules()
 
@@ -186,7 +203,7 @@ def register_engine_routes(app, core, require_role):
         data = await body(request)
         result = preview_csv(data.get('csv'), await run_in_threadpool(current().snapshot))
         found = await run_in_threadpool(current().identities.lookup, [r['ip'] for r in result['rows']], core)
-        result['rows'] = [{**row, 'suggested_name': d['suggested_name'], 'model': d['model'],
+        result['rows'] = [{**row, 'suggested_name': d['suggested_name'], 'suggested_group':d['suggested_group'], 'model': d['model'],
                            'manufacturer': d['manufacturer'], 'mac': d['mac']} for row, d in zip(result['rows'], found)]
         return result
 
@@ -211,7 +228,26 @@ def register_engine_routes(app, core, require_role):
 
     @app.post('/api/engine/hosts/{hostid}/update')
     async def update_host(hostid: str, request: Request):
-        return await run_in_threadpool(current().update_host, hostid, await body(request))
+        data = await body(request)
+        engine = current()
+        if 'expected' not in data:
+            return await run_in_threadpool(engine.update_host, hostid, data)
+
+        def apply_review():
+            with engine.lock:
+                snapshot = engine.snapshot(force=True)
+                if snapshot['stale']:
+                    raise EngineError('engine_unavailable')
+                host = next((d for d in snapshot['devices'] if d['id'] == hostid), None)
+                if not host or not host['managed']:
+                    raise EngineError('host_not_found')
+                d = enrich({'devices':[host]})['devices'][0]
+                if (d['identity_changed'] or data['expected'] != {k:d[k] for k in ('ip','mac','name','groups')}
+                        or ('name' in data and d['name'] != d['ip'])
+                        or ('group' in data and d['groups'] not in ([], ['HOMEii']))):
+                    raise EngineError('identity_changed')
+                return engine.update_host(hostid, {k:data[k] for k in ('name','group') if k in data})
+        return await run_in_threadpool(apply_review)
 
     @app.post('/api/engine/hosts/{hostid}/check')
     def check(hostid: str): return current().check_now(hostid)

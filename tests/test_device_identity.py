@@ -135,3 +135,44 @@ def test_key_scope_rotation_preview_and_reassignment(tmp_path, monkeypatch):
     assert client.post(endpoint, headers=scoped, json={}).status_code == 403
     monkeypatch.setattr(api, 'session_user', lambda _: None)
     assert client.get('/api/engine/identity?ip=' + IP).status_code == 401
+
+
+def test_review_preserves_labels_and_requires_reliable_type():
+    from app.device_identity import proposal, resolve
+    host = dict(HOST, managed=True, name=IP, groups=['HOMEii'])
+    def check(device, vendor='Espressif Inc.'):
+        return proposal(resolve(device, core, {IP:dict(ROW, mac='00:11:22:33:44:55', vendor=vendor)}, {}))
+    assert check(host)['changes'] == {}
+    assert check(host)['candidate'] == 'בית חכם'
+    assert check(dict(host, hostname='cam-01.local'))['changes'] == {'name':'cam-01.local','group':'מצלמות'}
+    assert check(dict(host, hostname='NVR-01'))['changes']['group'] == 'מקליטים'
+    assert check(dict(host, hostname='switch-1',name='Edited',groups=['Office']))['changes'] == {}
+    assert check(dict(host, hostname='switch-1',managed=False))['changes'] == {}
+    assert check(dict(host, hostname='switch-1',registered_mac=MAC))['changes'] == {}
+    assert check(host, 'Samsung Electronics')['changes'] == {}
+
+
+def test_review_endpoint_checks_permissions_and_prevents_stale_changes(tmp_path, monkeypatch):
+    for mod in (api, core):
+        monkeypatch.setattr(mod, 'BASE_DIR', tmp_path)
+        monkeypatch.setattr(mod, 'zabbix_enabled', lambda: True)
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [ROW])
+    monkeypatch.setattr(api, 'log_audit', lambda *args: None)
+    actor = {'role':'viewer', 'username':'Test'}
+    monkeypatch.setattr(api, 'session_user', lambda _: actor)
+    client = TestClient(api.app)
+    engine = engine_routes.engine(tmp_path)
+    host = dict(HOST, managed=True, name=IP, groups=['HOMEii'])
+    engine.snapshot = lambda **kw: dict(stale=False, devices=[host])
+    engine.discoveries = lambda include_known: {'devices':[{'ip':IP,'name':'cam-01'}] if include_known else []}
+    endpoint = '/api/engine/identity-review'
+    assert client.get(endpoint).status_code == 403
+    actor['role']='admin'
+    row, = client.get(endpoint).json()['rows']
+    assert row['changes'] == {'name':'cam-01','group':'מצלמות'}
+    body = dict(row['changes'], expected={k:row[k] for k in ('ip','mac','name','groups')})
+    with patch.object(engine, 'update_host', return_value={'ok':True}) as update:
+        assert client.post('/api/engine/hosts/9/update', json=body).json()['ok']
+        host['name']='Edited'
+        assert client.post('/api/engine/hosts/9/update', json=body).json()['error']=='identity_changed'
+        update.assert_called_once_with('9',row['changes'])

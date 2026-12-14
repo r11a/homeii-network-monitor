@@ -1,7 +1,7 @@
 import EngineOperations from './EngineOperations';
 import GuardCenter, { DeviceServices } from './GuardCenter';
 import AddDevices from './AddDevices';
-import { BulkEditor, EditConnections, RemoveDevice, Telemetry } from './DeviceAdmin';
+import { BulkEditor, EditConnections, IdentityReview, RemoveDevice, Telemetry } from './DeviceAdmin';
 import EngineSettings from './EngineSettings';
 import { DeviceMonitor } from './EngineHistory';
 import { Categories, Devices, Incidents } from './NetworkViews';
@@ -644,6 +644,11 @@ export default function ZabbixWorkspace() {
                 {!wall && admin && tab !== 'events' && (
                   <div className="z-between">
                     {tab === 'devices' && (
+                      <button disabled={busy || stale} onClick={() => setModal({ classify: true })}>
+                        {l('זיהוי וסיווג מחדש', 'Identify and classify')}
+                      </button>
+                    )}
+                    {tab === 'devices' && (
                       <button disabled={busy || stale} onClick={() => setModal({ bulk: true })}>
                         <ListChecks size={16} />
                         {l('עריכה מרוכזת', 'Bulk edit')}
@@ -785,6 +790,11 @@ export default function ZabbixWorkspace() {
               {l('שמירה בדפדפן למשתמש שלי', 'Save for my account in this browser')}
             </button>
           </form>
+        </Modal>
+      )}
+      {modal?.classify && admin && (
+        <Modal title={l('זיהוי וסיווג מחדש', 'Identify and classify')} l={l} close={close} locked={busy}>
+          <IdentityReview {...{ l, post, busy, setBusy, explain }} refresh={() => setReload((n) => n + 1)} />
         </Modal>
       )}
       {modal?.bulk && admin && (

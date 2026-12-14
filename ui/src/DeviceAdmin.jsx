@@ -3,6 +3,132 @@ import { ArrowDown, ChevronUp, Network, Trash2 } from 'lucide-react';
 import { api } from './api';
 import { Hardware, Pager } from './NetworkViews';
 
+export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
+  const [data, setData] = useState(null);
+  const [selected, select] = useState([]);
+  const [page, go] = useState(1);
+  const [error, fail] = useState('');
+  const [saved, count] = useState(0);
+  const matched = (d) => Object.keys(d.changes).length > 0;
+  useEffect(() => {
+    let canceled = false;
+    api('/engine/identity-review')
+      .then((result) => {
+        if (canceled) return;
+        const priority = (d) => (matched(d) ? 0 : d.candidate ? 1 : 2);
+        const rows = result.rows.sort((a, b) => priority(a) - priority(b));
+        setData({ ...result, rows });
+        select(rows.filter(matched).map((d) => d.id));
+      })
+      .catch(() => {
+        if (!canceled) setData(false);
+      });
+    return () => {
+      canceled = true;
+    };
+  }, []);
+  if (!data)
+    return (
+      <p role="status">
+        {data === false
+          ? l('טעינת המלאי נכשלה', 'Inventory unavailable')
+          : l('בודק את המלאי…', 'Checking inventory…')}
+      </p>
+    );
+  const rows = data.rows;
+  const current = Math.min(page, Math.max(1, Math.ceil(rows.length / 12)));
+  const apply = async () => {
+    setBusy(true);
+    fail('');
+    const done = new Set();
+    try {
+      for (const { id, ip, mac, name, groups, changes, candidate } of rows) {
+        if (!selected.includes(id)) continue;
+        try {
+          await post('/engine/hosts/' + id + '/update', {
+            ...changes,
+            ...(!Object.keys(changes).length && candidate ? { group: candidate } : {}),
+            expected: { ip, mac, name, groups },
+          });
+          done.add(id);
+          count((n) => n + 1);
+        } catch (e) {
+          fail(ip + ' · ' + explain(e.message));
+          if ([401, 403].includes(e.status) || e.message === 'engine_unreachable') break;
+        }
+      }
+    } finally {
+      setData({ ...data, rows: rows.filter((d) => !done.has(d.id)) });
+      select(selected.filter((id) => !done.has(id)));
+      setBusy(false);
+      if (done.size) refresh();
+    }
+  };
+  return (
+    <div className="z-stack">
+      <small>
+        {l(
+          'המערכת משלימה שמות שמוצגים ככתובת IP וקטגוריות ברירת מחדל. הצעה לפי יצרן בלבד דורשת בחירה ידנית.',
+          'Only IP labels and default categories can change. Vendor hints require manual selection.'
+        )}
+      </small>
+      {!data.registry && (
+        <small>
+          {l(
+            'אין כרגע התאמות מ־Home Assistant. בדקו סנכרון זיהוי בהגדרות החיבור.',
+            'No current Home Assistant matches. Check identity sync in connection settings.'
+          )}
+        </small>
+      )}
+      <div className="z-between">
+        <button disabled={busy || !selected.length} className="z-primary" onClick={apply}>
+          {l('החל על הנבחרים', 'Apply selected')} · {selected.length}
+        </button>
+        <button disabled={busy} onClick={() => select(selected.length ? [] : rows.filter(matched).map((d) => d.id))}>
+          {selected.length ? l('נקה בחירה', 'Clear selection') : l('בחר זיהויים', 'Select matches')}
+        </button>
+      </div>
+      {saved > 0 && (
+        <strong role="status">
+          {l('עודכנו', 'Updated')} · {saved}
+        </strong>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {rows.slice((current - 1) * 12, current * 12).map((d) => {
+        const hint = !matched(d) && d.candidate;
+        const state = d.identity_changed
+          ? l('כתובת חומרה השתנתה', 'Hardware address changed')
+          : matched(d)
+            ? l('זיהוי לפי שם או דגם', 'Name or model match')
+            : hint
+              ? l('הערכה לפי יצרן', 'Vendor estimate')
+              : l('ללא שינוי', 'Unchanged');
+        return (
+          <label className="z-checkbox z-bulk" key={d.id}>
+            <input
+              type="checkbox"
+              disabled={busy || (!matched(d) && !hint)}
+              checked={selected.includes(d.id)}
+              onChange={(e) => select(e.target.checked ? [...selected, d.id] : selected.filter((id) => id !== d.id))}
+            />
+            <span className="z-copy">
+              <strong>
+                {[d.changes.name || d.name, d.changes.group || hint || d.groups.join(', ')]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </strong>
+              <small>
+                {[d.ip, d.manufacturer || d.vendor, d.model, d.source, state].filter(Boolean).join(' · ')}
+              </small>
+            </span>
+          </label>
+        );
+      })}
+      <Pager {...{ l }} page={current} total={rows.length} size={12} onChange={go} />
+    </div>
+  );
+}
+
 function useNodes(updated) {
   const [data, setData] = useState(null);
   useEffect(() => {

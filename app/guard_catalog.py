@@ -443,7 +443,7 @@ SOURCES = {
 LEARN = {'out': 50000, 'in': 50000, 'latency': 10, 'clients': 5, 'port_errors': 5, 'disconnects': 2}
 KINDS = [
     ('recorder', r'\b[dn]vr|recorder|מקליט'),
-    ('wifi', r'wi.?fi|\bap\b|access point|אלחוט|נקודת גישה'),
+    ('wifi', r'wi.?fi|\bap\b|access point|אלחוט|נקוד(?:ת|ות) גישה'),
     ('switch', r'switch|מתג'),
     ('camera', r'cam|מצלמ'),
     ('iot', r'iot|shelly|sensor|smart home|בית חכם|חיישן'),

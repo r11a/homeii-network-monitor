@@ -309,3 +309,35 @@ it('saves personal view choices per operator and restores them',async()=>{
   fireEvent.click(await screen.findByRole('button',{name:'My view'}));
   expect(screen.getByLabelText('Primary device metric').value).toBe('loss');
 });
+
+it('splits a mixed discovery selection into the suggested groups by default', async()=>{
+  const original=api.getMockImplementation(), sent=[];
+  api.mockImplementation(async(path,opts)=>{
+    if(path==='/engine/discovery')return {devices:['מצלמות','מקליטים'].map((suggested_group,i)=>({
+      ip:'192.0.2.'+(i+7),name:'node'+i,suggested_group
+    }))};
+    if(path==='/engine/hosts'){sent.push(JSON.parse(opts.body));return {id:String(sent.length)};}
+    return original(path,opts);
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Add device'}));
+  const dialog=within(screen.getByRole('dialog'));
+  fireEvent.click(dialog.getByRole('button',{name:'Discovered'}));
+  fireEvent.click(await dialog.findByLabelText('Select page'));
+  fireEvent.click(dialog.getByRole('button',{name:'Continue (2)'}));
+  fireEvent.click(dialog.getByRole('button',{name:'Monitor 2 devices'}));
+  await dialog.findByText('2 devices added');
+  expect(sent.map(d=>d.group)).toEqual(['מצלמות','מקליטים']);
+});
+
+it('reviews an inferred category before applying it to an existing host', async()=>{
+  const original=api.getMockImplementation();
+  const row={id:'42',ip:'192.0.2.4',name:'192.0.2.4',groups:['HOMEii'],changes:{name:'cam-01',group:'מצלמות'},source:'DNS',candidate:'מצלמות'};
+  api.mockImplementation(async(path,opts)=>path==='/engine/identity-review'?{rows:[row]}:original(path,opts));
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Devices'}));
+  fireEvent.click(await screen.findByText('Identify and classify'));
+  await screen.findByText(/cam-01/);
+  fireEvent.click(screen.getByText(/Apply selected/));
+  await waitFor(()=>expect(api.mock.calls.some(([url,opts])=>url==='/engine/hosts/42/update'&&JSON.parse(opts.body).group==='מצלמות')).toBe(true));
+});

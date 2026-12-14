@@ -387,7 +387,7 @@ class Engine:
         identity = identity or {}
         name = (str(payload.get('name') or '').strip() or identity.get('suggested_name') or ip)[:128]
         identity_tags = [{'tag': 'homeii.' + key, 'value': identity[key]} for key in ('mac','hostname') if identity.get(key)]
-        group = str(payload.get('group') or 'HOMEii').strip()[:128]
+        group = str(payload.get('group') or identity.get('suggested_group') or 'HOMEii').strip()[:128]
         with self.lock:
             snapshot = self.snapshot(force=True)
             if snapshot['stale']: raise EngineError(snapshot['error'])
@@ -402,7 +402,7 @@ class Engine:
                 'tags': identity_tags + [{'tag': 'homeii.priority', 'value': 'critical' if payload.get('critical') is True else 'normal'},
                          {'tag': 'homeii.location', 'value': str(payload.get('location', ''))[:255]}]})
             self.attempted = 0
-            return {'id': result['hostids'][0], 'name': name, 'ip': ip}
+            return {'id': result['hostids'][0], 'name': name, 'ip': ip, 'groups': [group]}
 
     def update_host(self, hostid, payload):
         with self.lock:
@@ -510,7 +510,7 @@ class Engine:
                 'dchecks': [{'type': 12}]})
             return {'ok': True, 'id': result['druleids'][0]}
 
-    def discoveries(self):
+    def discoveries(self, include_known=False):
         client = self.client()
         rules = client.call('drule.get', {'output': ['druleid', 'name', 'iprange', 'status'], 'search': {'name': 'HOMEii '}, 'startSearch': True})
         if not rules: return {'rules': [], 'devices': []}
@@ -523,7 +523,7 @@ class Engine:
         for host in found:
             for service in host.get('dservices', []):
                 ip = service.get('ip')
-                if ip and ip not in existing and service.get('status') == '0':
+                if ip and (include_known or ip not in existing) and service.get('status') == '0':
                     devices[ip] = {'ip': ip, 'name': service.get('dns') or ip, 'identity': 'address_only',
                                    'last_seen': int(service.get('lastup') or 0)}
         return {'rules': rules, 'devices': list(devices.values()), 'truncated': len(found) > 10000}
