@@ -250,6 +250,21 @@
   .z-dialog>.z-switch { width:100%; }
   .z-dialog>.z-switch button { flex:1; white-space:nowrap; padding-inline:6px; }
   .z-add { gap:13px; }
+  .z-transfer .z-switch { justify-self:start; }
+  .z-transfer-actions,.z-extra-fields { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+  .z-transfer-actions select,.z-extra-fields input[name="notes"] { flex:1 1 145px; width:auto; }
+  .z-transfer .z-between select { width:auto; min-width:110px; }
+  .z-transfer .z-file-choice { display:inline-flex; align-items:center; justify-content:center; position:relative; gap:8px; cursor:pointer; padding:10px 16px; color:var(--z-text); background:var(--z-soft); border-radius:24px; overflow:hidden; }
+  .z-file-choice:focus-within { outline:2px solid var(--z-detail); }
+  .z-transfer .z-file-choice input { position:absolute; inset:0; height:100%; opacity:0; cursor:pointer; }
+  .z-transfer .z-copy small { overflow-wrap:anywhere; }
+  .z-extra-fields { grid-column:1/-1; gap:12px; }
+  .z-save-row { flex-wrap:wrap; }
+  .z-add-extras .z-pair { align-items:end; }
+  @media(min-width:900px) {
+    .z-manual .z-add-extras .z-pair { grid-template-columns:repeat(4,minmax(0,1fr)); }
+    .z-manual .z-add-extras .z-pair .z-checkbox { margin-top:0; }
+  }
   .z-add>small { text-align:center; }
   .z-add details { border:0; padding:3px 0 6px; }
   .z-add details[open] { display:grid; gap:12px; }

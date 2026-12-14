@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from .config import APP_VERSION
-from .device_identity import discovery_identity, display_identity, neighbors, targets, default_group, equipment_links
+from .device_identity import discovery_identity, display_identity, mac_address, neighbors, targets, default_group, equipment_links
 from .device_metrics import metrics, setup_metrics
 from .incident_desk import IncidentDesk
 from .video_inventory import compare_inventory, complete_video, enrich_video, inventory, load, reference_rows
@@ -23,11 +23,20 @@ from .zabbix import Engine, EngineError
 _engines = {}
 
 
-def preview_csv(data, snapshot):
+def preview_csv(data, snapshot, observed=None):
     if snapshot.get('stale'): raise EngineError(snapshot['error'])
     if not isinstance(data, str) or len(data)>512000: raise EngineError('invalid_csv')
     seen = {d['ip'] for d in snapshot['devices']}
     rows, rejected = [], []
+    observed = observed or {}
+    known = {mac_address(d.get('registered_mac')) for d in snapshot['devices']}
+    known.update(mac_address((d.get('equipment') or {}).get('macaddress_a')) for d in snapshot['devices'])
+    live = {d['mac']:ip for ip, d in observed.items()}
+    def truth(value):
+        return value.casefold() in ('true','1','yes','כן')
+    def field(entry, key):
+        value = entry.get(key,'')
+        return value[1:] if len(value)>1 and value[0]=="'" and value[1] in '=+-@' else value
     try:
         reader = csv.DictReader(io.StringIO(data.lstrip('\ufeff')), strict=True)
         if not reader.fieldnames or 'ip' not in [f.lower().strip() for f in reader.fieldnames]:
@@ -35,6 +44,10 @@ def preview_csv(data, snapshot):
         for index, raw in enumerate(reader, 2):
             if index > 501: raise EngineError('invalid_csv')
             entry = {k.lower().strip(): (v or '').strip() for k, v in raw.items() if k}
+            if (entry.get('approved') and not truth(entry['approved'])) or any(
+                    truth(entry.get(k,'')) for k in ('ignored','quarantined')):
+                rejected.append({'line': index, 'reason':'inactive_device'})
+                continue
             try: address = str(ipaddress.ip_address(entry['ip']))
             except ValueError:
                 rejected.append({'line': index, 'reason': 'invalid_ip'})
@@ -42,10 +55,30 @@ def preview_csv(data, snapshot):
             if address in seen:
                 rejected.append({'line': index, 'reason':'duplicate_address'})
                 continue
+            # A file is evidence for comparison only. Registration uses the local identity.
+            expected = mac_address(entry.get('mac'))
+            actual = observed.get(address, {}).get('mac')
+            if ((expected and (expected in known or live.get(expected, address) != address))
+                    or (actual and (actual in known or (expected and actual != expected)))):
+                rejected.append({'line':index, 'reason':'identity_changed'})
+                continue
+            from .zabbix import device_labels
+            extra = {key:field(entry,key) for key in ('notes','icon','manufacturer','model') if entry.get(key)}
+            if truth(entry.get('pinned','')):
+                extra['pinned'] = True
+            if any(truth(entry.get(k,'')) for k in ('paused','maintenance','mute_alerts')):
+                extra['paused'] = True
+            try:
+                device_labels(extra)
+            except EngineError:
+                rejected.append({'line':index, 'reason':'invalid_request'})
+                continue
             seen.add(address)
-            rows.append({'ip':address, 'name':entry.get('name','')[:128], 'location':entry.get('location','')[:255],
-                         'group':entry.get('group',entry.get('groups','')).split(', ')[0][:128],
-                         'critical':entry.get('critical','').lower() in ('true','1','yes','כן')})
+            known.update((expected, actual))
+            rows.append({'ip':address, 'name':(field(entry,'name') or field(entry,'display_name') or field(entry,'hostname'))[:128],
+                         'location':field(entry,'location')[:255],
+                         'group':(field(entry,'group') or field(entry,'category') or field(entry,'groups').split(', ')[0])[:128],
+                         'critical':truth(entry.get('critical','')), **extra})
     except csv.Error:
         raise EngineError('invalid_csv') from None
     return {'rows':rows, 'rejected':rejected}
@@ -126,6 +159,22 @@ def register_engine_routes(app, core, require_role):
             if not isinstance(value, dict): raise ValueError()
             return value
         except (ValueError, TypeError): raise EngineError('invalid_request') from None
+
+    @app.post('/api/engine/transfer/{action}')
+    async def transfer(action: str, request: Request):
+        require_role(request, 'admin')
+        from .transfer import dispatch, MAX_BYTES
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > MAX_BYTES:
+                raise EngineError('invalid_backup')
+            raw.extend(chunk)
+        try:
+            data = json.loads(raw or b'{}')
+        except (ValueError, RecursionError):
+            raise EngineError('invalid_backup') from None
+        result = await run_in_threadpool(dispatch, core, action, data)
+        return JSONResponse(result, headers={'Cache-Control':'no-store'})
 
     @app.get('/api/engine/config')
     def config():
@@ -275,13 +324,30 @@ def register_engine_routes(app, core, require_role):
     @app.post('/api/engine/import-preview')
     async def preview(request: Request):
         data = await body(request)
-        result = preview_csv(data.get('csv'), await run_in_threadpool(current().snapshot))
+        snapshot = await run_in_threadpool(current().snapshot)
+        if 'kuma' in data:
+            from .api import uptime_kuma_import_plan
+            try:
+                if not isinstance(data['kuma'],str) or len(data['kuma']) > 2_000_000:
+                    raise ValueError
+                plan = uptime_kuma_import_plan(json.loads(data['kuma'].lstrip('\ufeff')), snapshot['devices'])
+                if len(plan['devices']) > 500 or snapshot.get('stale'):
+                    raise ValueError
+            except (ValueError, OverflowError, TypeError, RecursionError):
+                raise EngineError('invalid_csv') from None
+            result = {'rows':[{'ip':d['ip'], 'name':d['name'], 'group':d['category'], 'critical':False,
+                               'location':'', 'notes':', '.join(d['tags'])[:255]}
+                              for d in plan['devices'] if not d['existing']],
+                      'rejected':[], 'summary':plan['summary']}
+        else:
+            result = preview_csv(data.get('csv'), snapshot, await run_in_threadpool(neighbors, core))
         found = await run_in_threadpool(current().identities.lookup, [r['ip'] for r in result['rows']], core)
         catalog = await run_in_threadpool(load,current(),desk.source)
         signals = current().video.snapshot()[0]
         found = [enrich_video(d,catalog,signals) for d in found]
-        result['rows'] = [{**row, 'suggested_name': d['suggested_name'], 'suggested_group':d['suggested_group'], 'model': d['model'],
-                           'manufacturer': d['manufacturer'], 'mac': d['mac']} for row, d in zip(result['rows'], found)]
+        result['rows'] = [{**row, 'suggested_name': d['suggested_name'], 'suggested_group':d['suggested_group'], 'model': row.get('model') or d['model'],
+                           'manufacturer': row.get('manufacturer') or d['manufacturer'], 'mac': d['mac'],
+                           'labels': {k:row[k] for k in ('icon','notes','manufacturer','model','paused','pinned') if row.get(k)}} for row, d in zip(result['rows'], found)]
         return result
 
     @app.get('/api/engine/hosts/{hostid}/metrics')
@@ -338,6 +404,11 @@ def register_engine_routes(app, core, require_role):
                     raise EngineError('identity_changed')
                 return engine.update_host(hostid, {k:data[k] for k in ('name','group','parent') if k in data})
         return await run_in_threadpool(apply_review)
+
+    @app.post('/api/engine/categories/check')
+    async def check_group(request: Request):
+        require_role(request, 'admin')
+        return await run_in_threadpool(current().check_group, (await body(request)).get('group'))
 
     @app.post('/api/engine/hosts/{hostid}/check')
     def check(hostid: str): return current().check_now(hostid)

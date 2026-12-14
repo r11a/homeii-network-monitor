@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Bell, DatabaseBackup, Home, ListChecks, Monitor, Radar, Server, Users } from 'lucide-react';
 import { Hardware, Switcher } from './NetworkViews';
+import TransferPanel from './TransferPanel';
 import EngineOperations from './EngineOperations';
 import { IncidentRules } from './IncidentDesk';
 
@@ -17,6 +18,10 @@ export default function EngineSettings({
   setLayout,
   notifications,
   setNotifications,
+  appearance,
+  restored,
+  setBusy,
+  explain,
   busy,
   act,
   post,
@@ -25,7 +30,8 @@ export default function EngineSettings({
   user,
   stale,
 }) {
-  const [panel, setPanel] = useState(config?.configured ? 'discovery' : 'engine');
+  // Setup can open before the configuration request returns. Resolve its default after loading.
+  const [panel, setPanel] = useState(null);
   const [network, setNetwork] = useState('192.168.1.0/24');
   const [connection, setConnection] = useState({ url: '', username: '', password: '' });
   const [haToken, setHaToken] = useState('');
@@ -38,9 +44,9 @@ export default function EngineSettings({
     ...(config?.configured ? [[Home, 'ha', 'Home Assistant']] : []),
     [Users, 'users', l('משתמשים', 'Users')],
     [ListChecks, 'audit', l('יומן פעולות', 'Audit log')],
-    [DatabaseBackup, 'backup', l('גיבוי ושחזור', 'Backup')],
+    [DatabaseBackup, 'backup', l('גיבוי והעברה', 'Backup')],
   ];
-  const active = items.some((i) => i[1] === panel) ? panel : 'engine';
+  const active = items.some((i) => i[1] === panel) ? panel : config?.configured ? 'discovery' : 'engine';
   return (
     <div className="z-stack">
       <div className="z-between">
@@ -54,6 +60,7 @@ export default function EngineSettings({
           {items.map(([Icon, id, name]) => (
             <button
               key={id}
+              disabled={busy}
               aria-pressed={id === active}
               onClick={() => {
                 setPanel(id);
@@ -349,27 +356,7 @@ export default function EngineSettings({
             </>
           )}
           {active === 'backup' && (
-            <>
-              <section className="z-section">
-                <h2>{l('גיבוי ושחזור', 'Backup and restore')}</h2>
-                <p>
-                  {l(
-                    'לגיבוי מלא של נתוני הניטור וההגדרות: פתח את הגיבויים בהגדרות Home Assistant וכלול את תוסף HOMEii Beta. גיבוי התוסף עוצר אותו זמנית כדי לשמור את מסד הנתונים באופן עקבי. שחזור נעשה דרך אותו מסך.',
-                    'For a complete backup, open Home Assistant Settings → Backups and include the HOMEii Beta add-on. Add-on backup temporarily stops monitoring to capture a consistent database. Restore through the same screen.'
-                  )}
-                </p>
-              </section>
-              <section className="z-section">
-                <h2>{l('הגרסה הקודמת', 'Previous workspace')}</h2>
-                <p>
-                  {l(
-                    'הנתונים הקיימים נשמרו בנפרד. נתוני הגרסה הקודמת אינם מצב הניטור החדש.',
-                    'Existing data remains separate. Legacy data does not represent the new monitoring state.'
-                  )}
-                </p>
-                <a href="?legacy=1#/dashboard">{l('פתח את סביבת העבודה הקודמת', 'Open the previous workspace')}</a>
-              </section>
-            </>
+            <TransferPanel {...{l, language, post, busy, setBusy, add, explain, appearance, restored, connected}} />
           )}
           {['users', 'audit'].includes(active) && <EngineOperations tab={active} {...{ language, user, l }} />}
         </div>

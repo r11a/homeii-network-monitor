@@ -41,6 +41,10 @@ const labels = {
   maintenance: ['בתחזוקה', 'Maintenance'],
 };
 const errors = {
+  invalid_backup: ['קובץ או פורמט גיבוי לא תקין.', 'Invalid or incompatible backup.'],
+  backup_changed: ['המלאי או ההגדרות השתנו. טענו שוב את התצוגה המקדימה.', 'Inventory or settings changed. Preview again.'],
+  backup_storage: ['לא ניתן לקרוא או לכתוב את הגיבוי. בדקו מקום פנוי והרשאות.', 'Backup storage unavailable. Check free space and permissions.'],
+  inactive_device: ['ההתקן בהסגר או טרם אושר.', 'Device is quarantined or not approved.'],
   invalid_video_inventory: [
     'בדקו שהקובץ מכיל MAC ייחודי ופרטי ציוד בכל שורה, עד 500 רשומות.',
     'Expected up to 500 rows with unique MAC addresses and equipment details.',
@@ -66,7 +70,7 @@ const errors = {
     'פרטי ההתקן או החיבור השתנו. רעננו את הזיהוי ובדקו שוב.',
     'Device or connection details changed. Refresh identification and review again.',
   ],
-  invalid_csv: ['בחר קובץ CSV עם עמודת IP ועד 500 שורות.', 'Select a CSV with an IP column and up to 500 rows.'],
+  invalid_csv: ['בחרו CSV עם עמודת IP או גיבוי JSON של Uptime Kuma, עד 500 התקנים.', 'Use a CSV with an IP column or Uptime Kuma JSON, up to 500 devices.'],
   invalid_oid: ['יש להזין לפחות מזהה OID מספרי תקין אחד.', 'Enter at least one valid numeric OID.'],
   community_required: ['נדרש שם קהילה לקריאה בלבד.', 'A read-only community is required.'],
   metric_exists: ['המדד כבר מוגדר.', 'This metric is already configured.'],
@@ -427,8 +431,8 @@ export default function ZabbixWorkspace() {
     setActionError('');
     setNotice('');
     try {
-      await action();
-      setNotice(success || '');
+      const result = await action();
+      setNotice(typeof success === 'function' ? success(result) : success || '');
       setReload((n) => n + 1);
       return true;
     } catch (e) {
@@ -438,7 +442,7 @@ export default function ZabbixWorkspace() {
       setBusy(false);
     }
   };
-  const post = (path, body = {}) => api(path, { method: 'POST', body: JSON.stringify(body) });
+  const post = useCallback((path, body = {}) => api(path, { method: 'POST', body: JSON.stringify(body) }), []);
   const add = (source = 'manual') => {
     setNotice('');
     setModal({ add: source });
@@ -723,6 +727,19 @@ export default function ZabbixWorkspace() {
         )}
         {tab === 'setup' && admin ? (
           <EngineSettings
+            appearance={{...profile,language,theme,layout,view}}
+            restored={(prefs)=>{
+              if(prefs){
+                const {language:lang,theme:mode,...display}=prefs;
+                if(lang) setLanguage(lang);
+                if(mode) setTheme(mode);
+                if(display.view) setView(display.view);
+                if(display.layout) setLayout(display.layout);
+                saveProfile({...profile,...display});
+              }
+              setReload(n=>n+1);
+            }}
+            {...{setBusy, explain}}
             discovery={discovery}
             connected={Boolean(snapshot?.updated_at && !stale && config?.active)}
             {...{
@@ -893,6 +910,12 @@ export default function ZabbixWorkspace() {
                     events: incidents,
                   }}
                   rows={devices}
+                  busy={busy}
+                  checkGroup={admin ? () => act(
+                    () => post('/engine/categories/check', { group }),
+                    ({ queued, skipped }) => l('נשלחו לבדיקה', 'Checks queued') + ' · ' + queued +
+                      (skipped ? ' · ' + l('דולגו', 'Skipped') + ' ' + skipped : '')
+                  ) : undefined}
                   changeIcon={()=>setModal({categoryIcon:true})}
                   loading={!stale && snapshot.inventoryKey !== inventoryKey}
                   open={openDevice}
@@ -977,9 +1000,11 @@ export default function ZabbixWorkspace() {
         </Modal>
       )}
       {(modal?.add || modal?.parent?.add) && admin && (
-        <Modal wide inactive={!modal.add} title={l('הוסף התקן', 'Add device')} close={close} locked={busy} l={l}>
+        <Modal wide inactive={!modal.add} back={modal.template ? backToDialog : undefined} title={l('הוסף התקן', 'Add device')} close={close} locked={busy} l={l}>
           <AddDevices
             {...{ l, groups, group, time, post, explain, busy, setBusy }}
+            key={(modal.template || modal.parent?.template)?.id || 'new'}
+            template={modal.template || modal.parent?.template}
             source={modal.add || modal.parent.add}
             refresh={() => setReload((n) => n + 1)}
             configure={() => {
@@ -1041,6 +1066,7 @@ export default function ZabbixWorkspace() {
             {selected.status==='unknown' && !devices.some(d=>d.id===focus) && snapshot?.focused?.id!==focus ?
               <small>{l('ממתין לנתוני ההתקן','Waiting for device details')}</small> :
             <DeviceEditor key={selected.id} device={selected} busy={busy||stale} {...{groups,l,post,setBusy,explain}}
+              clone={()=>setModal({add:'manual',template:selected,parent:modal})}
               reviewed={modal.device.changes ? modal.device : null} recheck={modal.recheck}
               refresh={()=>setReload(n=>n+1)}
               save={async changes=>{

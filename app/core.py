@@ -3907,6 +3907,8 @@ def start_background_workers() -> None:
         start_worker("incident_desk", desk_for(core).run, _shutdown_event)
         start_worker("service_monitor", guard_for(core).run, _shutdown_event)
         start_worker("video_announcements", desk_for(core).engine.video.run, _shutdown_event)
+        from .transfer import daily_worker
+        start_worker("portable_backup", daily_worker, core, _shutdown_event)
         return
     start_worker("monitor", monitor_loop)
     start_worker("critical_monitor", critical_monitor_loop)

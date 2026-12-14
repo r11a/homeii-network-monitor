@@ -104,6 +104,16 @@ export function CategoryPicker({ groups, l, profile }) {
   );
 }
 
+export function IconChoice({l,value,onChange,disabled}) {
+  return <label>
+    {l('אייקון','Icon')}
+    <select disabled={disabled} value={value} onChange={e=>onChange(e.target.value)}>
+      <option value="">{l('אוטומטי','Automatic')}</option>
+      {choices.map(([id,he,en])=><option key={id} value={id}>{l(he,en)}</option>)}
+    </select>
+  </label>;
+}
+
 export function DeviceIconPicker({ device, l, group }) {
   const [value, change] = useState(device.icon || '');
   const [query, search] = useState('');

@@ -103,7 +103,20 @@ if not os.environ.get('REQUIRE_PERSISTED'):
     assert not edited['manual_identity']
     assert request(url+'/metrics', {'community':'isolated-test', 'oids':{'in':'1.3.6.1.2.1.2.2.1.10.1'}})['ok']
     assert request(url+'/metrics')['metrics'][0]['field']=='in'
+    transfer = '/api/engine/transfer/'
+    request(url+'/update', {'pinned':True,'notes':'CI restore'})
+    bundle = request(transfer+'export', {'scope':'all'})
     assert request(url+'/delete', {'confirm':'127.0.0.3'})['ok']
+    plan = request(transfer+'preview', {'package':bundle})
+    assert plan['counts']['add'] == 1
+    done = request(transfer+'restore', {'package':bundle,'token':plan['token']})
+    assert done['saved'] == 1 and not done['failed'], done
+    restored = next(d for d in request('/api/engine/devices')['devices'] if d['ip']=='127.0.0.3')
+    assert request('/api/engine/categories/check', {'group':'Lab'})['queued'] >= 1
+    assert restored['parent']==host['id'] and restored['notes']=='CI restore' and restored['pinned']
+    assert request('/api/engine/hosts/'+restored['id']+'/delete', {'confirm':'127.0.0.3'})['ok']
+else:
+    assert any(f['kind']=='before' for f in request('/api/engine/transfer/status', {})['files'])
 assert request('/api/engine/hosts/' + host['id'] + '/history?days=7')['to'] - request('/api/engine/hosts/' + host['id'] + '/history?days=7')['from'] == 7*86400
 rule = request('/api/engine/discovery', {'network': '192.168.254.254/32'})
 assert request('/api/engine/discovery', {'network': '192.168.254.254/32'})['id'] == rule['id']

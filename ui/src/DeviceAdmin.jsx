@@ -594,6 +594,7 @@ export function DeviceEditor({
   busy,
   save,
   pause,
+  clone,
   remove,
   reviewed,
   recheck,
@@ -675,13 +676,14 @@ export function DeviceEditor({
     e.preventDefault();
     const data = new FormData(e.currentTarget);
     const changes = {};
-    for (const key of ['name', 'ip', 'location', 'icon', 'parent']) {
+    for (const key of ['name', 'ip', 'location', 'icon', 'parent','notes']) {
       if (data.has(key) && data.get(key).trim() !== (device[key] || '')) changes[key] = data.get(key).trim();
     }
     for (const key of ['manufacturer', 'model']) {
       const value = data.get(key).trim();
       if (value !== (device.manual_identity?.[key] || '')) changes[key] = value;
     }
+    if (data.has('pinned') !== Boolean(device.pinned)) changes.pinned = data.has('pinned');
     if (data.has('critical') !== Boolean(device.critical)) changes.critical = data.has('critical');
     if (destination !== initial || category === ':restore:') changes.category = destination;
     if (!busy && (category !== ':new:' || destination)) save(changes);
@@ -817,16 +819,24 @@ export function DeviceEditor({
               </select>
             </label>
           )}
-          <label className="z-checkbox">
-            <input type="checkbox" name="critical" defaultChecked={device.critical} />
-            {l('התקן קריטי', 'Critical device')}
-          </label>
+          <div className="z-extra-fields">
+            <label className="z-checkbox">
+              <input type="checkbox" name="critical" defaultChecked={device.critical} />
+              {l('התקן קריטי', 'Critical device')}
+            </label>
+            <label className="z-checkbox">
+              <input type="checkbox" name="pinned" defaultChecked={device.pinned} />
+              {l('נעיצה','Pin to top')}
+            </label>
+            <input name="notes" maxLength={255} defaultValue={device.notes || ''} aria-label={l('הערות','Notes')} placeholder={l('הערות','Notes')}/>
+          </div>
         </div>
         <DeviceIconPicker {...{ device, l }} group={destination} />
         <div className="z-between z-save-row">
           <button className="z-primary" disabled={busy || (category === ':new:' && !destination)}>
             {l('שמירה', 'Save')}
           </button>
+          <button type="button" disabled={busy} onClick={clone}>{l('הוספת התקן דומה','Add similar device')}</button>
           <button type="button" disabled={busy} onClick={pause}>
             {device.paused ? l('חדש ניטור', 'Resume monitoring') : l('השהה ניטור', 'Pause monitoring')}
           </button>
@@ -897,7 +907,7 @@ export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBu
       for (const id of ids) {
         try {
           await post('/engine/hosts/' + id + '/update', {
-            [field === 'group' ? 'category' : field]: ['critical', 'paused'].includes(field)
+            [field === 'group' ? 'category' : field]: ['critical', 'paused','pinned'].includes(field)
               ? value === 'yes'
               : value.trim(),
           });
@@ -995,9 +1005,10 @@ export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBu
           <option value="model">{l('דגם', 'Model')}</option>
           <option value="location">{l('מיקום', 'Location')}</option>
           <option value="critical">{l('חשיבות קריטית', 'Critical priority')}</option>
+          <option value="pinned">{l('נעיצה','Pin to top')}</option>
           <option value="paused">{l('השהיית ניטור', 'Pause monitoring')}</option>
         </select>
-        {['paused', 'critical'].includes(field) ? (
+        {['paused', 'critical','pinned'].includes(field) ? (
           <select
             required
             disabled={busy}

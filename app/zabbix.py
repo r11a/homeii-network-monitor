@@ -96,6 +96,28 @@ def interval_seconds(delay) -> int:
     return max(1, int(match[1]) * {'': 1, 's': 1, 'm': 60, 'h': 3600, 'd': 86400}[match[2]])
 
 
+LABEL_FIELDS = {'icon': 32, 'manufacturer': 128, 'model': 128, 'notes': 255}
+
+
+def device_labels(payload):
+    labels = {}
+    for key, limit in LABEL_FIELDS.items():
+        if key not in payload:
+            continue
+        value = payload[key]
+        if not isinstance(value, str) or len(value) > limit or '\x00' in value:
+            raise EngineError('invalid_request')
+        if key == 'icon' and not re.fullmatch(r'[a-z0-9-]*', value):
+            raise EngineError('invalid_request')
+        labels['homeii.' + key] = value.strip()
+    for key in ('pinned', 'paused'):
+        if key in payload and not isinstance(payload[key], bool):
+            raise EngineError('invalid_request')
+    if 'pinned' in payload:
+        labels['homeii.pinned'] = '1' if payload['pinned'] else ''
+    return labels
+
+
 def host_key(ip):
     return 'homeii-' + uuid.uuid5(uuid.NAMESPACE_URL, 'homeii:ip:' + ip).hex
 
@@ -263,6 +285,7 @@ class Engine:
                                   [g['name'] for g in host.get('hostgroups', [])],
                         'category_override': bool(tags.get('homeii.category')),
                         'icon': tags.get('homeii.icon', ''),
+                        'notes': tags.get('homeii.notes', ''), 'pinned': tags.get('homeii.pinned') == '1',
                         'manual_identity': {k: tags['homeii.' + k] for k in ('manufacturer', 'model')
                                             if tags.get('homeii.' + k)},
                         'managed': bool(re.fullmatch(r'homeii-[a-f0-9]{32}', host.get('host', ''))),
@@ -344,9 +367,9 @@ class Engine:
                    (state == 'affected' and d['id'] in affected)) and
                    (group is None or group in (d['groups'] or [''])) and
                    (not needle or needle in ' '.join([d['name'], d['ip'], d['location'], *d['groups'],
-                    *(d.get(key, '') for key in ('hostname','reported_name','manufacturer','model','vendor','mac'))]).casefold())]
+                    *(d.get(key, '') for key in ('hostname','reported_name','manufacturer','model','vendor','mac','notes'))]).casefold())]
         rank = {'offline': 0, 'unknown': 1, 'maintenance': 2, 'paused': 3, 'online': 4}
-        devices.sort(key=lambda d: (not d['critical'], rank[d['status']], d['name'].casefold(), d['id']))
+        devices.sort(key=lambda d: (not d.get('pinned'), not d['critical'], rank[d['status']], d['name'].casefold(), d['id']))
         page = max(1, int(page)); limit = max(1, min(100, int(limit)))
         return {**{k: v for k, v in snapshot.items() if k != 'devices'}, 'devices': devices[(page-1)*limit:page*limit],
                 'total': len(devices), 'page': page, 'limit': limit}
@@ -429,6 +452,7 @@ class Engine:
         identity = identity or {}
         name = (str(payload.get('name') or '').strip() or identity.get('suggested_name') or ip)[:128]
         identity_tags = [{'tag': 'homeii.' + key, 'value': identity[key]} for key in ('mac','hostname') if identity.get(key)]
+        identity_tags.extend({'tag':k, 'value':v} for k,v in device_labels(payload).items() if v)
         if identity.get('video_protocol') and identity.get('mac') and not identity.get('video_conflict'):
             metadata = {'source':identity['video_protocol'], 'type':identity.get('device_type'),
                         'model':identity.get('model'), 'manufacturer':identity.get('manufacturer'),
@@ -448,6 +472,7 @@ class Engine:
             templates = client.call('template.get', {'filter': {'host': ['ICMP Ping']}, 'output': ['templateid']})
             if not templates: raise EngineError('icmp_template_missing')
             result = client.call('host.create', {'host': host_key(ip), 'name': name,
+                'status': 1 if payload.get('paused') else 0,
                 'interfaces': [{'type': 1, 'main': 1, 'useip': 1, 'ip': ip, 'dns': '', 'port': '10050'}],
                 'groups': [{'groupid': groupid}], 'templates': [{'templateid': templates[0]['templateid']}],
                 'tags': identity_tags + [{'tag': 'homeii.priority', 'value': 'critical' if payload.get('critical') is True else 'normal'},
@@ -472,9 +497,7 @@ class Engine:
                 if device['managed'] and len(device['groups']) <= 1 and not device.get('category_override'):
                     payload = {**payload, 'group':group}
                     del payload['category']
-            if 'icon' in payload and (not isinstance(payload['icon'], str) or
-                                      not re.fullmatch(r'[a-z0-9-]{0,32}', payload['icon'])):
-                raise EngineError('invalid_request')
+            labels = device_labels(payload)
             client = self.client()
             hosts = client.call('host.get', {'hostids': [hostid], 'output': ['hostid'], 'selectTags': 'extend',
                 'selectInterfaces': ['interfaceid','ip','useip','type']})
@@ -500,10 +523,10 @@ class Engine:
                 update['interfaces'] = [{'interfaceid': i['interfaceid'], **({'ip': ip} if
                     i.get('useip') == '1' and i['ip'] == device['ip'] else {})} for i in interfaces]
             moved = 'ip' in payload and ip != device['ip']
-            identity_fields = ('manufacturer', 'model')
-            if moved or any(key in payload for key in ('location','critical','parent','icon','category', *identity_fields)):
-                edited = {'homeii.location','homeii.priority','homeii.parent','homeii.icon','homeii.category'}
-                edited.update('homeii.' + key for key in identity_fields)
+            if moved or labels or any(key in payload for key in ('location','critical','parent','category')):
+                edited = {'homeii.location','homeii.priority','homeii.parent','homeii.category', *labels}
+                if moved and not verified_mac:
+                    edited.update(('homeii.manufacturer','homeii.model'))
                 # selectTags=extend includes read-only fields. Leave automatic tags under discovery control.
                 original = [{'tag': t['tag'], 'value': t['value']} for t in hosts[0].get('tags', [])
                             if str(t.get('automatic', '0')) == '0']
@@ -514,14 +537,10 @@ class Engine:
                     if verified_mac:
                         original.append({'tag':'homeii.mac','value':verified_mac})
                 tags = {t['tag']: t['value'] for t in original if t['tag'] in edited}
-                for key in identity_fields:
-                    if key in payload:
-                        if not isinstance(payload[key], str) or len(payload[key]) > 128:
-                            raise EngineError('invalid_request')
-                        tags['homeii.' + key] = ' '.join(payload[key].split())
-                    elif moved and not verified_mac:
-                        tags.pop('homeii.' + key, None)
-                if 'icon' in payload: tags['homeii.icon'] = payload['icon']
+                if moved and not verified_mac:
+                    tags.pop('homeii.manufacturer', None)
+                    tags.pop('homeii.model', None)
+                tags.update(labels)
                 if 'category' in payload: tags['homeii.category'] = group
                 if 'location' in payload: tags['homeii.location'] = str(payload['location'])[:255]
                 if 'critical' in payload: tags['homeii.priority'] = 'critical' if payload['critical'] is True else 'normal'
@@ -572,6 +591,20 @@ class Engine:
         if not host or not host['itemid'] or host['paused']: raise EngineError('check_unavailable')
         self.client().call('task.create', {'type': 6, 'request': {'itemid': host['itemid']}})
         return {'ok': True, 'queued': True}
+
+    def check_group(self, group):
+        if not isinstance(group, str):
+            raise EngineError('invalid_request')
+        snapshot = self.snapshot(force=True)
+        if snapshot['stale']:
+            raise EngineError(snapshot['error'])
+        members = [d for d in snapshot['devices'] if group in (d['groups'] or [''])]
+        tasks = [{'type':6, 'request':{'itemid':d['itemid']}} for d in members
+                 if d.get('itemid') and not d.get('paused') and not d.get('maintenance')]
+        if not tasks:
+            raise EngineError('check_unavailable')
+        self.client().call('task.create', tasks)
+        return {'queued':len(tasks), 'skipped':len(members)-len(tasks)}
 
     def discover(self, network):
         try:

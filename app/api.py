@@ -806,12 +806,13 @@ def csv_int(value: Any, default: int = 0) -> int:
         return default
 
 
-def uptime_kuma_import_plan(payload: Any) -> dict[str, Any]:
+def uptime_kuma_import_plan(payload: Any, existing_inventory=None) -> dict[str, Any]:
     """Build a safe, deduplicated device import plan from a Kuma backup."""
     if not isinstance(payload, dict) or not isinstance(payload.get("monitorList"), list):
         raise ValueError("invalid_uptime_kuma_backup")
 
-    existing_inventory = get_devices(True, True, True)
+    if existing_inventory is None:
+        existing_inventory = get_devices(True, True, True)
     existing_ips = {str(device.get("ip") or "").strip() for device in existing_inventory}
     existing_names = {
         normalized_device_name(device.get("name") or device.get("hostname") or "")
@@ -841,7 +842,7 @@ def uptime_kuma_import_plan(payload: Any) -> dict[str, Any]:
             continue
 
         kuma_tags: list[dict[str, str]] = []
-        for raw_tag in monitor.get("tags") or []:
+        for raw_tag in monitor["tags"] if isinstance(monitor.get("tags"), list) else []:
             if not isinstance(raw_tag, dict):
                 continue
             name = str(raw_tag.get("name") or "").strip()[:80]

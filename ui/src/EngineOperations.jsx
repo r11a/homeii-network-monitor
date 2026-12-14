@@ -5,6 +5,7 @@ import { Dial, Hardware, Pager, Status } from './NetworkViews';
 import { api } from './api';
 import { Tools, UserManagement } from './App';
 import { AuditLog } from './Operations';
+import { exportInventory } from './inventoryFiles';
 import { translator } from './i18n';
 
 export default function EngineOperations({ tab, language, user, l, stateName, stale, groups, devices }) {
@@ -62,38 +63,6 @@ export default function EngineOperations({ tab, language, user, l, stateName, st
     return <Tools data={{ devices: devices.map((d) => ({ ...d, display_name: d.name })) }} t={t} />;
   if (tab === 'users') return <UserManagement t={t} currentUser={user} />;
   if (tab === 'audit') return <AuditLog t={t} language={language} />;
-  const exportCsv = () => {
-    const escape = (v) =>
-      '"' +
-      String(v ?? '')
-        .replaceAll('"', '""')
-        .replace(/^[=+@-]/, "'$&") +
-      '"';
-    const values = [
-      ['Name', 'IP', 'Status', 'Groups', 'Location', 'Critical', 'Latency ms', 'Loss %'],
-      ...rows.map((d) => [
-        d.name,
-        d.ip,
-        d.status,
-        d.groups.join(', '),
-        d.location,
-        d.critical,
-        d.latency_ms,
-        d.loss_percent,
-      ]),
-    ];
-    const url = URL.createObjectURL(
-      new Blob(['\uFEFF' + values.map((r) => r.map(escape).join(',')).join('\r\n')], {
-        type: 'text/csv;charset=utf-8',
-      })
-    );
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'homeii-zabbix-inventory.csv';
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
   const filtered = rows.filter(
     (d) =>
       (!group || (d.groups.length ? d.groups : ['']).includes(group.slice(1))) &&
@@ -129,7 +98,7 @@ export default function EngineOperations({ tab, language, user, l, stateName, st
     <div className="z-stack">
       <div className="z-between">
         <h1>{l('סטטיסטיקות', 'Reports and statistics')}</h1>
-        <button disabled={busy || stale || !!error || !rows.length} onClick={exportCsv}>
+        <button disabled={busy || stale || !!error || !rows.length} onClick={() => exportInventory(rows)}>
           <Download size={16} />
           {l('ייצוא מלאי', 'Export inventory')} CSV
         </button>

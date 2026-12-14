@@ -55,6 +55,18 @@ class Guard(Sources):
     def profile(self, host, data, snapshot):
         if snapshot.get('stale') or not any(d['id'] == host for d in snapshot['devices']):
             raise EngineError('host_not_found')
+        settings = self.validate_profile(data)
+        with closing(self.core.db()) as db, db:
+            db.execute(
+                'INSERT OR REPLACE INTO guard_profiles VALUES(?,?,?)',
+                (self.source, host, json.dumps(settings)),
+            )
+        return settings
+
+    @staticmethod
+    def validate_profile(data):
+        if not isinstance(data, dict):
+            invalid()
         kind = short(data.get('kind'))
         limits = data.get('limits', {})
         if kind not in PROFILES or not isinstance(limits, dict):
@@ -63,13 +75,7 @@ class Guard(Sources):
             if key not in FIELDS or FIELDS[key]['rule'] == 'event' or FIELDS[key]['unit'] == 'bool':
                 invalid()
             validate(key, value)
-        settings = {'kind': kind, 'limits': limits, 'firmware': short(data.get('firmware', ''))}
-        with closing(self.core.db()) as db, db:
-            db.execute(
-                'INSERT OR REPLACE INTO guard_profiles VALUES(?,?,?)',
-                (self.source, host, json.dumps(settings)),
-            )
-        return settings
+        return {'kind': kind, 'limits': limits, 'firmware': short(data.get('firmware', ''))}
 
     def pending_moves(self):
         with closing(self.core.db()) as db:

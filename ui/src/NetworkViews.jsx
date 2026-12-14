@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   List,
   Network,
+  Pin,
   Search,
   ShieldCheck,
   TriangleAlert,
@@ -571,6 +572,8 @@ export function Devices({
   loading,
   open,
   changeIcon,
+  checkGroup,
+  busy,
   time,
   l,
   labels,
@@ -625,6 +628,11 @@ export function Devices({
           <h2>
             {group == null ? l('כל ההתקנים', 'All devices') : groupName(group)} <small>{loading ? '…' : total}</small>
           </h2>
+          {group != null && checkGroup && (
+            <button disabled={busy || loading || stale} onClick={checkGroup}>
+              {l('בדיקת קטגוריה', 'Check category')}
+            </button>
+          )}
           {group != null && changeIcon && (
             <button onClick={changeIcon}>{l('אייקון הקטגוריה', 'Category icon')}</button>
           )}
@@ -694,7 +702,7 @@ export function Devices({
               <div className="z-unit-main">
                 <div className="z-copy">
                   <strong dir="auto">
-                    {d.name}
+                    {d.pinned && <Pin size={13} aria-label={l('נעוץ','Pinned')} />} {d.name}
                     {d.critical && ' !'}
                   </strong>
                   <bdi dir="ltr">{d.ip}</bdi>

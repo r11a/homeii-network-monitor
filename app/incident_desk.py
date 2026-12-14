@@ -83,13 +83,17 @@ class IncidentDesk:
         key = 'desk.' + self.source
         if value is None:
             return {**DEFAULT_RULES, **json.loads(self.core.get_setting(key, '{}'))}
-        if (set(value) != set(DEFAULT_RULES) or type(value['enabled']) is not bool or
+        self.validate_rules(value)
+        self.core.set_setting(key, json.dumps(value))
+        return value
+
+    @staticmethod
+    def validate_rules(value):
+        if (not isinstance(value, dict) or set(value) != set(DEFAULT_RULES) or type(value['enabled']) is not bool or
                 type(value['recovery']) is not bool or type(value['minutes']) is not int or
                 not 1 <= value['minutes'] <= 1440 or type(value['severity']) is not int or
                 not 0 <= value['severity'] <= 5):
             raise EngineError('invalid_request')
-        self.core.set_setting(key, json.dumps(value))
-        return value
 
     @staticmethod
     def record(conn, source, key, stamp, action, actor='', detail='', notify=False):

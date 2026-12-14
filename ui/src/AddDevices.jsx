@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, CircleCheck, Info, Keyboard, Plus, Radar, RefreshCw } from 'lucide-react';
 import { api } from './api';
+import { IconChoice } from './EquipmentArt';
+import { download, inventoryCsv } from './inventoryFiles';
 import { Hardware, IdentityFacts, Pager, Switcher } from './NetworkViews';
 
 function useAddressIdentity(ip) {
@@ -453,6 +455,7 @@ export default function AddDevices({
   group,
   groups,
   source,
+  template,
   post,
   refresh,
   openDevice,
@@ -468,13 +471,14 @@ export default function AddDevices({
   const [csv, setCsv] = useState(null);
   const [csvError, setCsvError] = useState('');
   const [keep, setKeep] = useState(true);
-  const [manual, setManual] = useState({ ip: '', name: '' });
+  const [manual, setManual] = useState({ ip: '', name: '', icon:template?.icon || '',
+    manufacturer:template?.manual_identity?.manufacturer || '', model:template?.manual_identity?.model || '' });
   const preview = useAddressIdentity(mode === 'manual' ? manual.ip.trim() : '');
   const [selected, setSelected] = useState([]);
-  const [category, setCategory] = useState(group && group !== 'HOMEii' ? group : ':auto:');
+  const [category, setCategory] = useState(template?.groups?.[0] || (group && group !== 'HOMEii' ? group : ':auto:'));
   const [custom, setCustom] = useState('');
-  const [location, setLocation] = useState('');
-  const [critical, setCritical] = useState(false);
+  const [location, setLocation] = useState(template?.location || '');
+  const [critical, setCritical] = useState(!!template?.critical);
   const [progress, setProgress] = useState(0);
   const [completed, setCompleted] = useState([]);
   const [done, setDone] = useState(false);
@@ -488,7 +492,7 @@ export default function AddDevices({
     []
   );
 
-  const categories = [...new Set([group, ...groups.map((g) => g.name), 'HOMEii'].filter(Boolean))];
+  const categories = [...new Set([template?.groups?.[0], group, ...groups.map((g) => g.name), 'HOMEii'].filter(Boolean))];
   const target = category || custom.trim();
   const destination = (row) => (category === ':auto:' ? row?.suggested_group || 'HOMEii' : target);
   const imported = mode === 'imported';
@@ -526,6 +530,9 @@ export default function AddDevices({
           const saved = await post('/engine/hosts', {
             ip,
             name: row.name.trim(),
+            ...(!review ? Object.fromEntries(['icon','manufacturer','model','notes','pinned']
+              .filter(key=>manual[key]).map(key=>[key,manual[key]])) : imported && keep ? row.labels : {}),
+            ...(imported && row.labels?.paused ? {paused:true} : {}),
             ...(identity?.mac ? { observed_mac: identity.mac } : {}),
             ...(identity?.video_protocol
               ? {
@@ -546,7 +553,7 @@ export default function AddDevices({
           if (
             e.status === 401 ||
             e.status === 403 ||
-            !['duplicate_address', 'invalid_ip', 'engine_request_rejected'].includes(e.message)
+            !['duplicate_address', 'duplicate_device_name', 'invalid_ip', 'engine_request_rejected'].includes(e.message)
           )
             break;
         }
@@ -595,6 +602,7 @@ export default function AddDevices({
               setCompleted([]);
               setManual({ ip: '', name: '' });
               setCritical(false);
+              setLocation('');
               setDone(false);
               changeMode(imported ? 'csv' : review ? 'discovery' : 'manual');
             }}
@@ -620,29 +628,30 @@ export default function AddDevices({
             ['manual', l('הוספה ידנית', 'Manual'), Keyboard],
             ['discovery', l('התגלו ברשת', 'Discovered'), Radar],
             ['video', 'ONVIF / SADP'],
-            ['csv', 'CSV'],
+            ['csv', l('ייבוא', 'Import')],
           ]}
         />
       )}
       {mode === 'csv' ? (
         <div className="z-stack">
           <label>
-            {l('קובץ CSV עם עמודת IP, עד 500 התקנים', 'CSV with an IP column, up to 500 devices')}
+            {l('CSV מגרסה 7 או 8 · Uptime Kuma JSON · עד 500 התקנים', 'Version 7 or 8 CSV · Uptime Kuma JSON · Up to 500 devices')}
             <input
               type="file"
-              accept=".csv,text/csv"
+              accept=".csv,.json,text/csv,application/json"
               onChange={async (e) => {
                 const file = e.target.files[0];
                 setCsvError('');
                 setCsv(null);
                 if (!file) return;
-                if (file.size > 512000) {
+                const kuma = /\.json$/i.test(file.name || '');
+                if (file.size > (kuma ? 2000000 : 512000)) {
                   setCsvError('invalid_csv');
                   return;
                 }
                 setBusy(true);
                 try {
-                  const result = await post('/engine/import-preview', { csv: await file.text() });
+                  const result = await post('/engine/import-preview', { [kuma?'kuma':'csv']: await file.text() });
                   setCsv(result);
                   setSelected(result.rows.map((row) => ({ ...row, name: row.name || row.suggested_name || '' })));
                 } catch (err) {
@@ -654,7 +663,11 @@ export default function AddDevices({
               disabled={busy}
             />
           </label>
-          <small dir="ltr">IP,Name,Group,Location,Critical</small>
+          <div className="z-between">
+            <small>{l('ב־CSV נדרשת רק כתובת IP. מ־Kuma יועברו כתובות IP לניטור זמינות.', 'Only IP is required in CSV. Kuma IP monitors import as reachability checks.')}</small>
+            <button onClick={()=>download('homeii-template.csv',inventoryCsv([]),'text/csv;charset=utf-8')}>{l('תבנית CSV','CSV template')}</button>
+          </div>
+          {csv?.summary && <small>{l('רשומות שלא נוספו','Records excluded')} · {csv.summary.monitors-csv.summary.new_devices}</small>}
           {csvError && (
             <p role="alert" className="z-form-error">
               {explain(csvError)}
@@ -668,7 +681,7 @@ export default function AddDevices({
               {!!csv.rejected.length && (
                 <details>
                   <summary>
-                    {csv.rejected.length} {l('שורות דולגו', 'rows skipped')}
+                    {csv.rejected.length} {l('שורות שדולגו', 'rows skipped')}
                   </summary>
                   <div className="z-candidates">
                     {csv.rejected.map((r) => (
@@ -723,6 +736,7 @@ export default function AddDevices({
                         }
                       />
                     </label>
+                    {imported && d.labels?.paused && <small>{l('יתווסף במצב מושהה', 'Will start paused')}</small>}
                     {(d.manufacturer || d.model) && (
                       <small dir="auto">{[d.manufacturer, d.model].filter(Boolean).join(' · ')}</small>
                     )}
@@ -779,6 +793,7 @@ export default function AddDevices({
                   }}
                 />
               </label>
+              {template && <small>{l('לפי הגדרות', 'Using settings from')} · <bdi>{template.name}</bdi></small>}
               {failures[manual.ip] && (
                 <p className="z-form-error" role="alert">
                   {explain(failures[manual.ip])}
@@ -847,6 +862,25 @@ export default function AddDevices({
                 onChange={(e) => setCustom(e.target.value)}
               />
             </label>
+          )}
+          {!review && (
+            <details className="z-add-extras">
+              <summary>{l('אייקון, יצרן ופרטים נוספים','Icon, manufacturer and details')}</summary>
+              <div className="z-pair">
+                <IconChoice l={l} value={manual.icon || ''} onChange={icon=>setManual({...manual,icon})} disabled={busy}/>
+                {['manufacturer','model','notes'].map(key=>(
+                  <label key={key}>
+                    {{manufacturer:l('יצרן','Manufacturer'),model:l('דגם','Model'),notes:l('הערות','Notes')}[key]}
+                    <input disabled={busy} maxLength={key==='notes'?255:128} value={manual[key]||''}
+                      placeholder={preview?.[key] || ''} onChange={e=>setManual({...manual,[key]:e.target.value})} />
+                  </label>
+                ))}
+                <label className="z-checkbox">
+                  <input type="checkbox" disabled={busy} checked={!!manual.pinned} onChange={e=>setManual({...manual,pinned:e.target.checked})}/>
+                  {l('נעיצה בראש הרשימה','Pin to top')}
+                </label>
+              </div>
+            </details>
           )}
           {!(imported && keep) && (
             <details>
