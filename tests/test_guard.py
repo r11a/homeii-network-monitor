@@ -145,6 +145,172 @@ def test_local_listener_handles_port_conflict_and_ignores_other_subnets(monkeypa
     sock.__exit__.assert_called_once()
 
 
+def test_manual_video_discovery_is_local_correlated_and_persists_only_matched_hardware(stack, monkeypatch):
+    import ipaddress
+    import socket
+    from unittest.mock import MagicMock
+    from app import video_signals as signals
+
+    c = stack.client
+    path = '/api/engine/discovery/video'
+    stack.host.update(registered_mac='02:00:00:00:01:22', ip='192.168.10.22', critical=False, icon='dome')
+    stack.engine.discoveries = lambda **kw: {'rules': [], 'devices': []}
+    stack.snap['devices'].append(
+        dict(stack.host, id='43', registered_mac='', ip='192.168.10.10', name='Lobby')
+    )
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [{'mac': '02:00:00:00:01:10', 'ip': '192.168.10.10'}])
+    link = ipaddress.IPv4Interface('192.168.10.1/24')
+    monkeypatch.setattr(
+        signals, 'interfaces', lambda **kw: [link, link, ipaddress.IPv4Interface('203.0.113.1/24')]
+    )
+    monkeypatch.setattr(signals.uuid, 'uuid4', MagicMock(side_effect=['first', 'second']))
+    onvif, sadp = MagicMock(), MagicMock()
+    onvif.__enter__.return_value = onvif
+    sadp.__enter__.return_value = sadp
+    hello = b'<Hello><Scopes>onvif://www.onvif.org/type/video_encoder</Scopes></Hello>'
+    stack.engine.video.accept(hello, 'ONVIF', '192.168.10.80', int(time.time()))
+    reply = b"""<Envelope><Header><RelatesTo>urn:uuid:first</RelatesTo></Header><Body>
+    <ProbeMatches><ProbeMatch><Types>tds:Device</Types><Scopes>onvif://www.onvif.org/type/video_encoder
+    onvif://www.onvif.org/hardware/P3265-LVE onvif://www.onvif.org/manufacturer/AXIS
+    onvif://www.onvif.org/name/West</Scopes></ProbeMatch></ProbeMatches></Body></Envelope>"""
+    recorder = b"""<ProbeMatch><Uuid>SECOND</Uuid><MAC>02-00-00-00-01-22</MAC>
+    <IPv4Address>192.168.10.22</IPv4Address><DeviceDescription>DS-7608NI-K2</DeviceDescription>
+    <DeviceSN>private</DeviceSN></ProbeMatch>"""
+    onvif.recvfrom.side_effect = [
+        (reply, ('192.168.11.7', 1)),
+        (reply.replace(b'first', b'old'), ('192.168.10.7', 1)),
+        (reply, ('192.168.10.10', 1)),
+        (reply, ('192.168.10.10', 1)),
+        (reply, ('192.168.10.30', 1)),
+    ]
+    sadp.recvfrom.return_value = (recorder, ('192.168.10.22', 1))
+    sock = MagicMock(side_effect=[onvif, sadp])
+    selector = MagicMock(side_effect=[([onvif, sadp], [], [])] + [([onvif], [], [])] * 4 + [([], [], [])])
+    stack.actor['role'] = 'user'
+    assert c.post(path, json={}).status_code == 403
+    stack.actor['role'] = 'admin'
+    with monkeypatch.context() as m:
+        m.setattr(signals.socket, 'socket', sock)
+        m.setattr(signals.select, 'select', selector)
+        report, sent = stack.engine.video.discover()
+    assert sent == {'ONVIF': 1, 'SADP': 1} and len(report) == 3
+    for device, port in [(onvif, 3702), (sadp, 37020)]:
+        device.sendto.assert_called_once()
+        packet, address = device.sendto.call_args.args
+        assert address == (signals.MULTICAST, port)
+        assert b'Probe' in packet
+        device.setsockopt.assert_any_call(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+        device.__exit__.assert_called_once()
+    assert b'inquiry' in sadp.sendto.call_args.args[0]
+    assert c.post(path, json={}).status_code == 429
+    monkeypatch.setattr(stack.engine.video, 'discover', lambda: (report, sent))
+    response = c.post(path, json={})
+    assert response.status_code == 200 and 'private' not in response.text
+    assert response.json()['updated'] == 2 and response.json()['new'] == 1
+    assert c.post(path, json={}).json()['updated'] == 0
+    stack.engine.video = signals.VideoSignals()
+    stored = c.get('/api/engine/devices').json()['devices']
+    items = {d['id']: d for d in stored}
+    assert items['42']['manufacturer'] == 'Hikvision' and items['42']['manufacturer_inferred']
+    assert items['42']['model'] == 'DS-7608NI-K2' and items['42']['device_type'] == 'recorder'
+    assert items['42']['icon'] == 'dome' and items['42']['groups'] == ['Cameras']
+    assert items['43']['manufacturer'] == 'AXIS' and items['43']['model'] == 'P3265-LVE'
+    assert items['43']['name'] == 'Lobby' and items['43']['reported_name'] == 'West'
+    saved = next(stack.engine.directory.glob('video-*.json')).read_text(encoding='utf8')
+    assert 'private' not in saved and len(json.loads(saved)) == 2
+
+
+def test_manual_video_discovery_does_not_bind_conflicting_addresses(stack, monkeypatch):
+    path = '/api/engine/discovery/video'
+    mac = '02:00:00:00:01:12'
+    report = {
+        'protocol': 'SADP',
+        'ip': stack.host['ip'],
+        'mac': mac,
+        'manufacturer': 'Hikvision',
+        'model': 'DS-7608NI-K2',
+        'type': 'recorder',
+        'name': 'NVR',
+    }
+    records = {report['ip']: report}
+    monkeypatch.setattr(stack.engine.video, 'discover', lambda: (records, {'ONVIF': 0, 'SADP': 1}))
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [])
+
+    def check():
+        result = stack.client.post(path, json={}).json()
+        assert result['updated'] == 0 and result['review'] > 0
+        assert not list(stack.engine.directory.glob('video-*.json'))
+        return result['devices'][0]['state']
+
+    assert check() == 'review'
+    stack.host['registered_mac'] = '02:00:00:00:01:13'
+    assert check() == 'conflict'
+    stack.host.update(registered_mac=mac, equipment={'model': 'Different'})
+    assert check() == 'conflict'
+    stack.host['equipment'] = {}
+    stack.snap['devices'].append(dict(stack.host, id='99', ip='192.0.2.99'))
+    assert check() == 'review'
+    stack.snap['devices'].pop()
+    records['192.0.2.99'] = dict(report, ip='192.0.2.99')
+    assert check() == 'conflict'
+    stack.snap['stale'] = True
+    assert stack.client.post(path, json={}).status_code == 502
+
+
+def test_video_discovery_merges_dual_reports_and_preserves_manual_metadata(stack, monkeypatch):
+    import copy
+    from app.video_inventory import load
+    from app.video_signals import VideoSignals
+
+    path = '/api/engine/discovery/video'
+    mac = '02:00:00:00:01:12'
+    stack.host.update(registered_mac=mac, groups=['Front'], name='My camera')
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [])
+    uploaded = {'mac': mac, 'name': 'Installer label', 'model': 'DS-2CD1234', 'firmware': '1.0'}
+    assert (
+        stack.client.post(
+            '/api/engine/video-inventory',
+            json={'source': 'onvif', 'text': json.dumps(uploaded), 'commit': True},
+        ).status_code
+        == 200
+    )
+    sadp = {
+        'ip': stack.host['ip'],
+        'mac': mac,
+        'type': 'camera',
+        'name': 'Camera',
+        'model': 'DS-2CD1234',
+        'manufacturer': 'Hikvision',
+        'inferred_maker': True,
+        'stamp': 50,
+        'protocol': 'SADP',
+    }
+    onvif = dict(sadp, mac='', protocol='ONVIF', inferred_maker=False)
+    merged = VideoSignals.merge([sadp, onvif, sadp])
+    (row,) = merged.values()
+    assert row['protocol'] == 'SADP + ONVIF' and not row['inferred_maker']
+    monkeypatch.setattr(stack.engine.video, 'discover', lambda: (merged, {'ONVIF': 1, 'SADP': 1}))
+    reply = stack.client.post(path, json={}).json()
+    assert reply['updated'] == 1 and len(reply['devices']) == 1
+    record = load(stack.engine, guard(stack).source)[mac]
+    assert record['name'] == 'Installer label' and record['firmware'] == '1.0' and record['type'] == 'camera'
+    assert not record['manufacturer_inferred']
+    before = copy.deepcopy(record)
+    merged.update(VideoSignals.merge([onvif, dict(sadp, model='Different')]))
+    assert stack.client.post(path, json={}).json()['review'] == 1
+    assert before == load(stack.engine, guard(stack).source)[mac]
+
+
+def test_manual_video_discovery_reports_no_interfaces_and_no_replies(stack, monkeypatch):
+    from app import video_signals
+
+    path = '/api/engine/discovery/video'
+    monkeypatch.setattr(video_signals, 'interfaces', lambda **kw: [])
+    assert stack.client.post(path, json={}).json()['error'] == 'video_discovery_unavailable'
+    monkeypatch.setattr(stack.engine.video, 'discover', lambda: ({}, {'ONVIF': 1, 'SADP': 0}))
+    assert stack.client.post(path, json={}).json()['devices'] == []
+
+
 def test_video_announcements_are_merged_with_discovery(stack, monkeypatch):
     from app.video_signals import TTL
 

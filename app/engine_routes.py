@@ -17,7 +17,7 @@ from .config import APP_VERSION
 from .device_identity import discovery_identity, neighbors, targets, default_group, equipment_links
 from .device_metrics import metrics, setup_metrics
 from .incident_desk import IncidentDesk
-from .video_inventory import compare_inventory, enrich_video, inventory, load, reference_rows
+from .video_inventory import compare_inventory, complete_video, enrich_video, inventory, load, reference_rows
 from .zabbix import Engine, EngineError
 
 _engines = {}
@@ -342,6 +342,30 @@ def register_engine_routes(app, core, require_role):
         if not data:
             data = {'accept': True, 'owner': actor['username']}
         return await run_in_threadpool(desk.change, eventid, actor['username'], data)
+
+    @app.post('/api/engine/discovery/video')
+    def discover_video(request: Request):
+        require_role(request, 'admin')
+        engine = current()
+        source = desk.source
+        if not core.zabbix_enabled() or engine.snapshot()['stale']:
+            raise EngineError('engine_unavailable')
+        # Do not block monitoring, editing or the passive listeners during the response window.
+        result = engine.video.discover()
+        if result is None:
+            return JSONResponse({'error':'video_discovery_busy'}, status_code=429)
+        replies, sent = result
+        if not any(sent.values()):
+            raise EngineError('video_discovery_unavailable')
+        with engine.lock:
+            if desk.source != source:
+                raise EngineError('identity_changed')
+            snapshot = engine.snapshot(force=True)
+            if snapshot['stale']:
+                raise EngineError('engine_unavailable')
+            devices = discovery_identity(snapshot,core,engine.identities.current())['devices']
+            report = complete_video(engine,source,devices,replies)
+        return JSONResponse({**report,'sent':sent}, headers={'Cache-Control':'no-store'})
 
     @app.get('/api/engine/discovery')
     def discoveries(request: Request, summary: bool = False, video: bool = False):

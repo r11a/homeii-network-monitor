@@ -48,6 +48,14 @@ const errors = {
     'נדרש CSV לפי התבנית עם 5 עמודות מלאות ועד 500 כתובות MAC ייחודיות.',
     'Use the CSV template with all five fields filled and up to 500 unique MAC addresses.',
   ],
+  video_discovery_busy: [
+    'גילוי כבר הופעל. אפשר לנסות שוב כעבור 15 שניות.',
+    'Discovery was just started. Retry after 15 seconds.',
+  ],
+  video_discovery_unavailable: [
+    'לא ניתן לשלוח בקשת גילוי. בדקו שלתוסף יש חיבור לרשת המקומית של הציוד.',
+    'Unable to send discovery. Check the add-on connection to the equipment LAN.',
+  ],
   snmp_privacy_required: [
     'לממשק חדש נדרשים שם משתמש ושני סודות בני 8 תווים לפחות.',
     'New interfaces require a username and two passphrases of at least 8 characters.',

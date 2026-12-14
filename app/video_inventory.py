@@ -1,5 +1,6 @@
 """Read approved equipment exports locally. Store only allowlisted metadata keyed by MAC."""
 
+from collections import Counter
 import csv
 import io
 import ipaddress
@@ -247,19 +248,119 @@ def inventory(engine, scope, data, approved_only=False):
                 value['manufacturer_inferred'] = inferred
             catalog[mac] = value
             rows.append({'mac': mac, **value, 'kind': reported_kind(value.get('type')) or video_type(value)})
+        if data.get('commit') is True:
+            save_catalog(engine, scope, catalog)
+            return {'saved': len(rows)}
         if len(catalog) > 5000:
             raise EngineError('invalid_video_inventory')
-        if data.get('commit') is True:
-            engine.directory.mkdir(parents=True, exist_ok=True)
-            path = engine.directory / ('video-' + scope + '.json')
-            temp = path.with_suffix('.tmp')
-            with os.fdopen(
-                os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf8'
-            ) as f:
-                json.dump(catalog, f, ensure_ascii=False)
-            os.replace(temp, path)
-            return {'saved': len(rows)}
         return {'rows': rows}
+
+
+def save_catalog(engine, scope, catalog):
+    """Replace the site's MAC index atomically while holding the engine lock."""
+    if len(catalog) > 5000:
+        raise EngineError('invalid_video_inventory')
+    engine.directory.mkdir(parents=True, exist_ok=True)
+    path = engine.directory / ('video-' + scope + '.json')
+    temp = path.with_suffix('.tmp')
+    with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf8') as f:
+        json.dump(catalog, f, ensure_ascii=False)
+    os.replace(temp, path)
+
+
+def complete_video(engine, scope, devices, replies):
+    """Apply only fresh, unambiguous findings to an already registered IP and MAC pair."""
+    catalog = load(engine, scope)
+    by_ip = {d['ip']: d for d in devices}
+    ip_counts = Counter(d['ip'] for d in devices)
+    mac_counts = Counter(d['mac'] for d in devices if d.get('mac'))
+    reply_macs = Counter(r['mac'] for r in replies.values() if r.get('mac'))
+    cache, _ = engine.video.snapshot()
+    rows = []
+    for ip, report in replies.items():
+        host = by_ip.get(ip)
+        row = {
+            k: report.get(k, '')
+            for k in ('ip', 'protocol', 'type', 'manufacturer', 'model', 'inferred_maker')
+        }
+        row.update(
+            state='review',
+            id=host['id'] if host else '',
+            name=host['name'] if host else report.get('name', ''),
+        )
+        rows.append(row)
+        claimed = report.get('mac')
+        if (
+            report.get('conflict')
+            or cache.get(ip, {}).get('conflict')
+            or (claimed and reply_macs[claimed] > 1)
+        ):
+            row['state'] = 'conflict'
+            continue
+        if not host:
+            if not claimed or not mac_counts[claimed]:
+                row['state'] = 'new'
+            continue
+        mac = host.get('mac')
+        if host.get('identity_changed') or host.get('video_conflict') or (claimed and mac and claimed != mac):
+            row['state'] = 'conflict'
+            continue
+        if (
+            not mac
+            or ip_counts[ip] != 1
+            or mac_counts[mac] != 1
+            or (not claimed and (host.get('identity') != 'local_neighbor' or reply_macs[mac]))
+        ):
+            continue
+        # Compare with persisted evidence without projecting this round's transient fields onto the host.
+        existing = enrich_video(dict(host), catalog)
+        if (
+            existing.get('video_conflict')
+            or any(
+                existing.get(k) and report.get(k) and existing[k].casefold() != report[k].casefold()
+                for k in ('manufacturer', 'model')
+            )
+            or (reported_kind(existing.get('type')) and reported_kind(existing['type']) != report['type'])
+        ):
+            row['state'] = 'conflict'
+            continue
+        old = catalog.get(mac, {})
+        if not row['manufacturer'] and existing.get('manufacturer'):
+            row.update(
+                manufacturer=existing['manufacturer'],
+                inferred_maker=bool(existing.get('manufacturer_inferred')),
+            )
+        if not row['model']:
+            row['model'] = existing.get('model', '')
+        additions = {
+            k: report[k]
+            for k in ('manufacturer', 'model', 'type', 'name')
+            if report.get(k) and not old.get(k) and not existing.get('reported_name' if k == 'name' else k)
+        }
+        if (
+            old.get('manufacturer_inferred')
+            and report.get('manufacturer')
+            and not report.get('inferred_maker')
+        ):
+            additions['manufacturer'] = report['manufacturer']
+        row['state'] = 'matched'
+        if additions:
+            providers = {**old.get('providers', {}), **{k: report['protocol'] for k in additions}}
+            record = {'history': [], **old, **additions, 'stamp': int(time.time()), 'providers': providers}
+            if 'manufacturer' in additions:
+                record['manufacturer_inferred'] = bool(report.get('inferred_maker'))
+            catalog[mac] = record
+            row.update(state='updated', fields=list(additions))
+    totals = Counter(r['state'] for r in rows)
+    if totals['updated']:
+        save_catalog(engine, scope, catalog)
+    return {
+        'devices': rows,
+        'updated': totals['updated'],
+        'new': totals['new'],
+        'matched': totals['matched'],
+        'review': totals['review'] + totals['conflict'],
+    }
 
 
 def enrich_video(d, catalog, signals=None):

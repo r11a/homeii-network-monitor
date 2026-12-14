@@ -475,6 +475,45 @@ it('opens video listeners directly, separates existing addresses and switches to
 });
 
 
+it('actively discovers only on request and separates fresh replies from older video announcements',async()=>{
+  const original=api.getMockImplementation();
+  const calls=[];
+  let finish;
+  api.mockImplementation(async(path,opts)=>{
+    if(path==='/engine/discovery?video=true') return {
+      video_listeners:{ONVIF:{listening:true,count:3},SADP:{listening:true,count:1}},
+      devices:['Front','Old'].map((name,i)=>({name,ip:'192.0.2.'+(11+i),video_protocol:'ONVIF'}))
+    };
+    if(path==='/engine/discovery/video') {
+      calls.push(opts);
+      return new Promise(resolve=>{finish=resolve;});
+    }
+    return original(path,opts);
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'ONVIF / SADP'}));
+  const dialog=within(screen.getByRole('dialog'));
+  expect(await dialog.findByText('Old')).toBeTruthy();
+  expect(calls).toHaveLength(0);
+  fireEvent.click(dialog.getByRole('button',{name:'Active discovery'}));
+  expect(dialog.getByText('Waiting for device replies…')).toBeTruthy();
+  expect(dialog.getByRole('button',{name:'Searching…'}).closest('fieldset').disabled).toBe(true);
+  expect(calls).toEqual([{method:'POST',body:'{}'}]);
+  finish({sent:{ONVIF:1,SADP:1},new:1,updated:1,review:0,devices:[
+    {ip:'192.0.2.11',protocol:'ONVIF',state:'new'},
+    {id:'42',ip:'192.0.2.4',name:'Lobby',protocol:'SADP',manufacturer:'Hikvision',model:'DS-7608NI',state:'updated'}
+  ]});
+  expect(await dialog.findByText(/Found 2 · New 1 · Updated 1/)).toBeTruthy();
+  expect(await dialog.findByText('Front')).toBeTruthy();
+  expect(dialog.queryByText('Old')).toBeNull();
+  fireEvent.click(dialog.getByText(/Monitored and review/));
+  expect(dialog.getByText(/DS-7608NI/)).toBeTruthy();
+  fireEvent.click(dialog.getByText('All reports'));
+  expect(dialog.getByText('Old')).toBeTruthy();
+  expect(calls).toHaveLength(1);
+});
+
+
 it('drills into an exact category and switches the graph window with the device still selected', async () => {
   const original = api.getMockImplementation();
   api.mockImplementation(async (path, options) => {

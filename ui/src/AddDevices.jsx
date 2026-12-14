@@ -25,15 +25,63 @@ function useAddressIdentity(ip) {
   return result?.ip === ip ? result : null;
 }
 
-function DiscoveryPicker({ l, time, explain, configure, review, selected, setSelected, video, openDevice, manual }) {
+function DiscoveryPicker({
+  l,
+  time,
+  explain,
+  configure,
+  review,
+  selected,
+  setSelected,
+  video,
+  openDevice,
+  manual,
+  post,
+  setBusy,
+  refreshInventory,
+}) {
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [reload, setReload] = useState(0);
   const [details, setDetails] = useState('');
-  const size = 6;
+  const size = video ? 4 : 6;
   const [known, showKnown] = useState(false);
+  const [scan, setScan] = useState(null);
+  const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState('');
+  const [knownPage, setKnownPage] = useState(1);
+  async function discover() {
+    if (scanning) return;
+    setScanning(true);
+    setBusy(true);
+    setScanError('');
+    try {
+      const report = await post('/engine/discovery/video');
+      setScan(report);
+      setKnownPage(1);
+      showKnown(!report.new && report.devices.length > 0);
+      setSelected([]);
+      setSearch('');
+      setReload((n) => n + 1);
+      refreshInventory();
+    } catch (e) {
+      setScanError(e.message);
+    } finally {
+      setScanning(false);
+      setBusy(false);
+    }
+  }
+  const knownRows = scan ? scan.devices.filter((row) => row.state !== 'new') : result?.video_monitored || [];
+  const recent = scan ? new Set(scan.devices.filter((row) => row.state === 'new').map((row) => row.ip)) : null;
+  const candidates = (result?.devices || []).filter((d) => !recent || recent.has(d.ip));
+  const states = {
+    updated: l('הושלמו פרטים', 'Updated'),
+    matched: l('מזוהה', 'Matched'),
+    review: l('נדרש אימות כתובת', 'Verify address'),
+    conflict: l('סתירה בזיהוי', 'Identity conflict'),
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -73,10 +121,10 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [reload, setSelected, video]);
+  }, [reload, setSelected, video, size]);
 
   const query = search.trim().toLowerCase();
-  const matching = (result?.devices || []).filter((d) =>
+  const matching = candidates.filter((d) =>
     [
       d.name,
       d.reported_name,
@@ -115,21 +163,55 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
   }
 
   return (
-    <div className="z-picker">
+    <fieldset className="z-picker" disabled={scanning}>
       <div className="z-between">
-        <strong>
-          {result
-            ? l(`${result.devices.length} התקנים ממתינים`, `${result.devices.length} awaiting approval`)
-            : l('תוצאות הגילוי', 'Discovery results')}
+        {video && (
+          <button className="z-primary z-discover" onClick={discover}>
+            <Radar size={17} />
+            {scanning ? l('מחפש…', 'Searching…') : l('גילוי פעיל', 'Active discovery')}
+          </button>
+        )}
+        <strong role="status">
+          {video && scanning
+            ? l('ממתין לתשובות מהציוד…', 'Waiting for device replies…')
+            : scan
+              ? l(
+                  `נמצאו ${scan.devices.length} · חדשים ${scan.new} · עודכנו ${scan.updated} · ללא שינוי ${scan.matched} · לבדיקה ${scan.review}`,
+                  `Found ${scan.devices.length} · New ${scan.new} · Updated ${scan.updated} · Unchanged ${scan.matched} · Review ${scan.review}`
+                )
+              : result
+                ? l(`${result.devices.length} התקנים ממתינים`, `${result.devices.length} awaiting approval`)
+                : l('תוצאות הגילוי', 'Discovery results')}
         </strong>
-        <button
-          aria-label={l('רענון תוצאות', 'Refresh results')}
-          disabled={!result && !error}
-          onClick={() => setReload((n) => n + 1)}
-        >
-          <RefreshCw size={16} />
-        </button>
+        {scan && (
+          <button
+            className="z-all-video"
+            onClick={() => {
+              setScan(null);
+              showKnown(false);
+              setSelected([]);
+              setPage(1);
+              setSearch('');
+            }}
+          >
+            {l('כל הדיווחים', 'All reports')}
+          </button>
+        )}
+        {!scan && (
+          <button
+            aria-label={l('רענון תוצאות', 'Refresh results')}
+            disabled={!result && !error}
+            onClick={() => setReload((n) => n + 1)}
+          >
+            <RefreshCw size={16} />
+          </button>
+        )}
       </div>
+      {scanError && (
+        <small role="alert" className="z-form-error">
+          {explain(scanError)}
+        </small>
+      )}
       {error && (
         <p role="alert" className="z-form-error">
           {explain(error)}
@@ -144,41 +226,84 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
               <div className="z-copy" key={protocol}>
                 <strong>{protocol}</strong>
                 <small>
-                  {!state?.listening ? l('האזנה לא זמינה', 'Listener unavailable') : l('האזנה פעילה', 'Listening')} ·{' '}
-                  {state?.count || 0} {l('דיווחים לפי כתובת', 'reporting addresses')}
+                  {scan ? (
+                    !scan.sent[protocol] ? (
+                      l('שליחה לא זמינה', 'Send unavailable')
+                    ) : (
+                      l('ענו בגילוי', 'Replies') +
+                      ' · ' +
+                      scan.devices.filter((d) => d.protocol.includes(protocol)).length
+                    )
+                  ) : (
+                    <>
+                      {!state?.listening
+                        ? l('האזנה לא זמינה', 'Listener unavailable')
+                        : l('האזנה פעילה', 'Listening')}{' '}
+                      · {state?.count || 0} {l('דיווחים לפי כתובת', 'reporting addresses')}
+                    </>
+                  )}
                 </small>
               </div>
             );
           })}
           <small>
-            {l(
-              'קליטה מקומית של דיווחים מ־30 הדקות האחרונות. רענון כל 15 שניות. התקן שאינו משדר אפשר להוסיף לפי כתובת IP.',
-              'Local announcements from the last 30 minutes. Refreshes every 15 seconds. Add silent devices by IP.'
-            )}
+            {scan
+              ? l(
+                  'פרטים נשמרים רק בהתאמת MAC ייחודית. ≈ יצרן משוער.',
+                  'Only unique MAC matches are saved. ≈ Inferred manufacturer.'
+                )
+              : l(
+                  'גילוי פעיל מבקש דיווח מקומי ומשלים פרטים חסרים בהתקנים מנוטרים. הרשימה כוללת דיווחים מחצי השעה האחרונה.',
+                  'Active discovery requests local replies and fills missing inventory fields. The list covers the last 30 minutes.'
+                )}
           </small>
-          {result.video_monitored?.length > 0 && (
-            <button onClick={() => showKnown(!known)}>
+          {knownRows.length > 0 && (
+            <button
+              onClick={() => {
+                showKnown(!known);
+                setKnownPage(1);
+              }}
+            >
               {known
                 ? l('חזרה להתקנים חדשים', 'Back to new devices')
-                : l('כתובות שכבר מנוטרות', 'Monitored addresses') + ' · ' + result.video_monitored.length}
+                : (scan
+                    ? l('מנוטרים ולבדיקה', 'Monitored and review')
+                    : l('כתובות שכבר מנוטרות', 'Monitored addresses')) +
+                  ' · ' +
+                  knownRows.length}
             </button>
           )}
         </div>
       )}
       {video && known && (
-        <div className="z-candidates">
-          {result?.video_monitored?.map((d) => (
-            <button key={d.id} onClick={() => openDevice(d, 'identity')}>
-              <bdi>{d.name}</bdi>
-              <bdi>{d.ip}</bdi>
-              {d.protocol}
-              {d.conflict && l(' · סתירה', ' · Conflict')}
-            </button>
-          ))}
-          {!result?.video_monitored?.length && (
-            <button onClick={() => showKnown(false)}>{l('חזרה להתקנים חדשים', 'Back to new devices')}</button>
-          )}
-        </div>
+        <>
+          <div className="z-candidates z-known-video">
+            {knownRows.slice((knownPage - 1) * size, knownPage * size).map((d) => (
+              <button key={d.ip} disabled={!d.id} onClick={() => openDevice({ groups: [], ...d }, 'identity')}>
+                <span className="z-copy">
+                  <strong>
+                    <bdi>{d.name || d.ip}</bdi> · {states[d.state] || d.protocol}
+                  </strong>
+                  <small dir="ltr">
+                    {[
+                      d.ip,
+                      d.model,
+                      d.manufacturer && (d.inferred_maker ? '≈ ' : '') + d.manufacturer,
+                      d.state && d.protocol,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </small>
+                  {d.conflict && <small>{l('סתירה בזיהוי', 'Identity conflict')}</small>}
+                </span>
+              </button>
+            ))}
+            {!knownRows.length && (
+              <button onClick={() => showKnown(false)}>{l('חזרה להתקנים חדשים', 'Back to new devices')}</button>
+            )}
+          </div>
+          <Pager page={knownPage} size={size} total={knownRows.length} onChange={setKnownPage} l={l} />
+        </>
       )}
       {!video && result?.video_listeners && (
         <details>
@@ -199,10 +324,22 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
         <small role="alert">{l('גילוי Zabbix אינו זמין', 'Zabbix discovery unavailable')}</small>
       )}
       {result?.truncated && <p>{l('המנוע החזיר רשימה חלקית.', 'The engine returned a partial list.')}</p>}
-      {!known && result?.devices.length === 0 && (
+      {!known && result && candidates.length === 0 && (
         <div className="z-added">
           <Hardware name={video ? 'camera' : 'wifi'} />
-          <h3>{l('אין התקנים חדשים כרגע', 'No new devices yet')}</h3>
+          <h3>
+            {scan && !scan.devices.length
+              ? l('לא התקבלו תשובות לגילוי', 'No discovery replies')
+              : l('אין התקנים חדשים כרגע', 'No new devices yet')}
+          </h3>
+          {scan && !scan.devices.length && (
+            <small>
+              {l(
+                'בדקו שהציוד מחובר לאותה רשת מקומית ושהגילוי מופעל בו.',
+                'Check that the equipment is on the same LAN and discovery is enabled.'
+              )}
+            </small>
+          )}
           {video ? (
             <button className="z-primary" onClick={manual}>
               {l('הוספה ידנית לפי IP', 'Add manually by IP')}
@@ -212,7 +349,7 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
           )}
         </div>
       )}
-      {!known && result?.devices.length > 0 && (
+      {!known && candidates.length > 0 && (
         <>
           <input
             type="search"
@@ -307,7 +444,7 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
           </button>
         </>
       )}
-    </div>
+    </fieldset>
   );
 }
 
@@ -472,11 +609,13 @@ export default function AddDevices({
 
   return (
     <>
-      {!review && !busy && (
+      {!review && (!busy || mode === 'video') && (
         <Switcher
           label={l('שיטת הוספה', 'Add method')}
           value={mode}
-          onChange={changeMode}
+          onChange={(next) => {
+            if (!busy) changeMode(next);
+          }}
           items={[
             ['manual', l('הוספה ידנית', 'Manual'), Keyboard],
             ['discovery', l('התגלו ברשת', 'Discovered'), Radar],
@@ -551,7 +690,8 @@ export default function AddDevices({
           key={mode}
           video={mode === 'video'}
           manual={() => changeMode('manual')}
-          {...{ l, time, explain, configure, selected, setSelected, openDevice }}
+          {...{ l, time, explain, configure, selected, setSelected, openDevice, post, setBusy }}
+          refreshInventory={refresh}
           review={() => {
             setPicker(mode);
             changeMode('review');
