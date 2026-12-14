@@ -17,6 +17,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHand
 import uuid
 
 from .device_identity import RegistryHints
+from .video_signals import VideoSignals
 
 
 class EngineError(Exception):
@@ -138,6 +139,7 @@ class Engine:
         self.attempted = 0.0
         self.histories = {}
         self.identities = RegistryHints()
+        self.video = VideoSignals()
 
     @property
     def config_path(self): return self.directory / 'zabbix-connection.json'
@@ -231,6 +233,13 @@ class Engine:
                         'equipment': host.get('inventory') or {},
                         'hostname': interface.get('dns') or tags.get('homeii.hostname', ''),
                         'registered_mac': tags.get('homeii.mac', ''),
+                        'saved_video': {
+                            'protocol':tags['homeii.video.source'], 'mac':tags.get('homeii.mac',''),
+                            'manufacturer':tags.get('homeii.video.manufacturer',''),
+                            'inferred_maker':tags.get('homeii.video.inferred')=='1',
+                            'type':tags.get('homeii.video.type',''), 'model':tags.get('homeii.video.model',''),
+                            'stamp':0
+                        } if tags.get('homeii.video.source') else None,
                         'ip': interface.get('ip', '') if interface.get('useip', '1') == '1' else interface.get('dns', ''),
                         'groups': [g['name'] for g in host.get('hostgroups', [])],
                         'managed': bool(re.fullmatch(r'homeii-[a-f0-9]{32}', host.get('host', ''))),
@@ -396,11 +405,20 @@ class Engine:
         identity = identity or {}
         name = (str(payload.get('name') or '').strip() or identity.get('suggested_name') or ip)[:128]
         identity_tags = [{'tag': 'homeii.' + key, 'value': identity[key]} for key in ('mac','hostname') if identity.get(key)]
+        if identity.get('video_protocol') and identity.get('mac') and not identity.get('video_conflict'):
+            metadata = {'source':identity['video_protocol'], 'type':identity.get('device_type'),
+                        'model':identity.get('model'), 'manufacturer':identity.get('manufacturer'),
+                        'inferred':'1' if identity.get('manufacturer_inferred') else ''}
+            identity_tags.extend({'tag':'homeii.video.'+k, 'value':v} for k,v in metadata.items() if v)
         group = str(payload.get('group') or identity.get('suggested_group') or 'HOMEii').strip()[:128]
         with self.lock:
             snapshot = self.snapshot(force=True)
             if snapshot['stale']: raise EngineError(snapshot['error'])
             if any(d['ip'] == ip for d in snapshot['devices']): raise EngineError('duplicate_address')
+            if identity.get('video_protocol') and identity.get('mac') and any(
+                d.get('registered_mac') == identity['mac'] for d in snapshot['devices']
+            ):
+                raise EngineError('identity_changed')
             client = self.client()
             groupid = host_group(client, group)
             templates = client.call('template.get', {'filter': {'host': ['ICMP Ping']}, 'output': ['templateid']})
@@ -449,6 +467,8 @@ class Engine:
                 edited = {'homeii.location','homeii.priority','homeii.parent'}
                 original = hosts[0].get('tags', [])
                 if moved:
+                    if not verified_mac:
+                        original = [t for t in original if not t['tag'].startswith('homeii.video.')]
                     original = [t for t in original if t['tag'] not in ('homeii.mac', 'homeii.hostname')]
                     if verified_mac:
                         original.append({'tag':'homeii.mac','value':verified_mac})

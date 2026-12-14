@@ -89,6 +89,7 @@ def ha_dashboard(directory, core=None, identity_sync=False):
     for d in snapshot['devices']:
         d.pop('equipment', None)
         d.pop('registered_mac', None)
+        d.pop('saved_video', None)
     return {**delivery, 'service_fields': SOURCES['ha'], 'status': {**snapshot['counts'], 'version': APP_VERSION, 'monitoring_stale': False, 'engine': 'zabbix',
                        'last_update': snapshot['updated_at'], 'open_alerts': len(snapshot['events'])},
             'devices': [{**d, 'device_id': 'zabbix-' + d['id'], 'display_name': d['name'],
@@ -159,10 +160,12 @@ def register_engine_routes(app, core, require_role):
             result['browser_feed']=[e for e in result['browser_feed'] if not e['id'].startswith('guard-')]
         return result
 
-    def enrich(snapshot):
+    def enrich(snapshot, signals=None):
         result = discovery_identity(snapshot, core, current().identities.current())
         catalog = load(current(), desk.source)
-        result['devices'] = [enrich_video(d,catalog) for d in result['devices']]
+        if signals is None:
+            signals = current().video.snapshot()[0]
+        result['devices'] = [enrich_video(d,catalog,signals) for d in result['devices']]
         return result
 
     @app.post('/api/engine/video-inventory')
@@ -176,7 +179,7 @@ def register_engine_routes(app, core, require_role):
             address = str(ipaddress.ip_address(str(ip).strip()))
         except ValueError:
             raise EngineError('invalid_ip') from None
-        item = enrich_video(current().identities.lookup([address], core)[0],load(current(),desk.source))
+        item = enrich_video(current().identities.lookup([address], core)[0],load(current(),desk.source),current().video.snapshot()[0])
         if require_role(request,'admin','user','viewer','control')['role'] != 'admin':
             item.pop('serial', None)
         return item
@@ -236,7 +239,8 @@ def register_engine_routes(app, core, require_role):
         result = preview_csv(data.get('csv'), await run_in_threadpool(current().snapshot))
         found = await run_in_threadpool(current().identities.lookup, [r['ip'] for r in result['rows']], core)
         catalog = await run_in_threadpool(load,current(),desk.source)
-        found = [enrich_video(d,catalog) for d in found]
+        signals = current().video.snapshot()[0]
+        found = [enrich_video(d,catalog,signals) for d in found]
         result['rows'] = [{**row, 'suggested_name': d['suggested_name'], 'suggested_group':d['suggested_group'], 'model': d['model'],
                            'manufacturer': d['manufacturer'], 'mac': d['mac']} for row, d in zip(result['rows'], found)]
         return result
@@ -256,6 +260,11 @@ def register_engine_routes(app, core, require_role):
     async def create_host(request: Request):
         data = await body(request)
         identity = await run_in_threadpool(identify, request, data.get('ip', ''))
+        if 'expected_video' in data and (
+            not identity.get('video_protocol') or identity.get('video_conflict') or
+            data['expected_video'] != {k: identity.get(k, '') for k in ('model','manufacturer','device_type')}
+        ):
+            raise EngineError('identity_changed')
         if data.get('observed_mac') and identity['mac'] != data['observed_mac']:
             raise EngineError('identity_changed')
         return await run_in_threadpool(current().add_host, data, identity)
@@ -298,17 +307,31 @@ def register_engine_routes(app, core, require_role):
 
     @app.get('/api/engine/discovery')
     def discoveries(request: Request, summary: bool = False):
-        found = current().discoveries()
+        signals, state = current().video.snapshot()
+        try:
+            found = current().discoveries()
+        except EngineError:
+            if not signals:
+                raise
+            found = {'devices':[], 'rules':[], 'network_discovery_unavailable':True}
+        found = {**found, 'video_listeners':state}
         catalog=load(current(),desk.source)
-        if catalog:
+        if catalog or signals:
             active=current().snapshot()
+            if active.get('stale') and signals:
+                raise EngineError('engine_unavailable')
             existing={d['ip'] for d in [*active['devices'],*found['devices']]}
             if not active.get('stale'):
-                extra=[{'ip':ip,'name':ip,'last_seen':0} for ip,row in neighbors(core).items()
-                       if ip not in existing and row['mac'] in catalog]
+                candidates = {ip for ip,row in neighbors(core).items() if row['mac'] in catalog}
+                candidates.update(ip for ip,row in signals.items() if not row.get('conflict'))
+                extra=[{'ip':ip,'name':ip,'last_seen':signals.get(ip,{}).get('stamp',0)}
+                       for ip in sorted(candidates - existing)]
                 found={**found,'devices':[*found['devices'],*extra]}
-        if not summary or catalog or any(d['name'] != d['ip'] for d in found['devices']):
-            found = enrich(found)
+        if not summary or catalog or signals or any(d['name'] != d['ip'] for d in found['devices']):
+            found = enrich(found,signals)
+            if signals:
+                known = {d['ip'] for d in active['devices']}
+                found['devices'] = [d for d in found['devices'] if d['ip'] not in known]
             current().identities.remember_names(found['devices'])
         else:
             current().identities.remember_names([])

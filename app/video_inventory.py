@@ -196,10 +196,44 @@ def inventory(engine, scope, data, approved_only=False):
         return {'rows': rows}
 
 
-def enrich_video(d, catalog):
-    if d.get('identity_changed') or not d.get('mac'):
+def enrich_video(d, catalog, signals=None):
+    saved = d.pop('saved_video', None)
+    signal = (signals or {}).get(d.get('ip'))
+    if (
+        saved
+        and d.get('mac')
+        and (not signal or (not signal.get('mac') and d.get('identity') != 'local_neighbor'))
+    ):
+        signal = saved
+    if d.get('identity_changed') or (not d.get('mac') and not signal):
         return d
-    item = catalog.get(d['mac'], {})
+    item = catalog.get(d.get('mac') or (signal or {}).get('mac'), {})
+    if signal:
+        if signal.get('conflict') or any(
+            signal.get(k) and v and signal[k].casefold() != v.casefold()
+            for k in ('mac', 'model', 'manufacturer')
+            for v in (d.get(k), item.get(k))
+        ):
+            return {**d, 'video_conflict': True}
+        # An address-only announcement can suggest a new candidate, never re-identify a monitored host.
+        if 'id' not in d or (
+            d.get('mac') and (signal.get('mac') == d['mac'] or d.get('identity') == 'local_neighbor')
+        ):
+            protocol = signal['protocol']
+            d['video_protocol'] = protocol
+            d['video_seen'] = signal['stamp']
+            if not d.get('mac') and signal.get('mac'):
+                d['mac'] = signal['mac']
+                d['identity'] = 'reported_mac'
+            for key in ('manufacturer', 'model', 'type'):
+                if signal.get(key) and not d.get(key) and not item.get(key):
+                    d[key] = signal[key]
+                    d['field_sources'][key] = protocol
+                    if key == 'manufacturer' and signal.get('inferred_maker'):
+                        d['manufacturer_inferred'] = True
+            if signal.get('name') and not d.get('suggested_name') and not item.get('name'):
+                d['suggested_name'] = d['reported_name'] = signal['name']
+                d['field_sources']['reported_name'] = protocol
     if any(
         item.get(k) and d.get(k) and item[k].casefold() != d[k].casefold()
         for k in ('manufacturer', 'model', 'serial')
@@ -227,7 +261,11 @@ def enrich_video(d, catalog):
         d['suggested_name'] = item['name']
         d['reported_name'] = item['name']
         d['field_sources']['reported_name'] = providers['name']
-    kind = video_type(d)
+    kind = (
+        d['type']
+        if d.get('video_protocol') and d.get('type') in ('camera', 'recorder', 'intercom')
+        else video_type(d)
+    )
     if kind:
         d.update(
             device_type=kind,
@@ -246,4 +284,6 @@ def enrich_video(d, catalog):
             inventory_stamp=item['stamp'],
             video_sources=sorted(set(providers.values())),
         )
+    if d.get('video_protocol'):
+        d['video_sources'] = list(dict.fromkeys([*d.get('video_sources', []), d['video_protocol']]))
     return d

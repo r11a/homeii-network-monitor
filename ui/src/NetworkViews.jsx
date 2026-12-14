@@ -98,7 +98,12 @@ export function IdentityFacts({ device, l, admin = false }) {
   const fields = [
     ['reported_name', l('שם מדווח', 'Reported name')],
     ['hostname', l('שם מארח', 'Hostname')],
-    ['manufacturer', l('יצרן המכשיר', 'Device manufacturer')],
+    [
+      'manufacturer',
+      device.manufacturer_inferred
+        ? l('יצרן משוער לפי הדגם', 'Manufacturer inferred from model')
+        : l('יצרן המכשיר', 'Device manufacturer'),
+    ],
     ['model', l('דגם', 'Model')],
     ['serial', l('מספר סידורי', 'Serial number')],
     ['firmware', l('קושחה', 'Firmware')],

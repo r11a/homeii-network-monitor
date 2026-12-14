@@ -114,6 +114,82 @@ def test_move_from_enrollment_and_return_keeps_history(stack, monkeypatch):
     assert g.dashboard(stack.snap)['findings'][0]['new_ip'] == '192.0.2.60'
 
 
+def test_local_listener_handles_port_conflict_and_ignores_other_subnets(monkeypatch):
+    import ipaddress
+    import threading
+    from unittest.mock import MagicMock
+    from app import video_signals as signals
+
+    inbox = signals.VideoSignals()
+    stop = threading.Event()
+    link = ipaddress.IPv4Interface('192.168.10.1/24')
+    monkeypatch.setattr(signals, 'interfaces', lambda: [link])
+    packet = b'<Hello><Scopes>onvif://www.onvif.org/type/video_encoder</Scopes></Hello>'
+    sock = MagicMock()
+    sock.__enter__.return_value = sock
+    sock.recvfrom.side_effect = [(packet, ('192.168.11.4', 1)), (packet, ('192.168.10.4', 1))]
+    monkeypatch.setattr(signals.socket, 'socket', MagicMock(side_effect=[sock, OSError()]))
+
+    def ready(*args):
+        if sock.recvfrom.call_count == 1:
+            assert inbox.active == {'ONVIF'}
+            stop.set()
+        return [sock], [], []
+
+    monkeypatch.setattr(signals.select, 'select', ready)
+    inbox.run(stop)
+    assert list(inbox.snapshot()[0]) == ['192.168.10.4']
+    assert not inbox.active
+    sock.sendto.assert_not_called()
+    sock.__exit__.assert_called_once()
+
+
+def test_video_announcements_are_merged_with_discovery(stack, monkeypatch):
+    from app.video_signals import TTL
+
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [])
+    stack.engine.discoveries = lambda **kw: {
+        'rules': [],
+        'devices': [{'ip': '192.0.2.7', 'name': '192.0.2.7'}],
+    }
+    video = stack.engine.video
+    now = int(time.time())
+    hello = b"""<Envelope><Hello><Types>dn:NetworkVideoTransmitter</Types>
+    <Scopes>onvif://www.onvif.org/hardware/P3265-LVE onvif://www.onvif.org/name/Front%20Door
+    onvif://www.onvif.org/manufacturer/AXIS</Scopes><XAddrs>http://user:secret@example.test/</XAddrs>
+    </Hello></Envelope>"""
+    sadp = b"""<ProbeMatch><MAC>02-00-00-00-00-12</MAC><IPv4Address>192.0.2.12</IPv4Address>
+    <DeviceDescription>DS-7608NI-K2</DeviceDescription><DeviceSN>secret</DeviceSN></ProbeMatch>"""
+    video.accept(hello, 'ONVIF', '192.0.2.7', now)
+    video.accept(hello, 'ONVIF', stack.host['ip'], now)
+    video.accept(sadp, 'SADP', '192.0.2.12', now)
+    video.accept(sadp, 'SADP', '192.0.2.13', now)
+    video.accept(hello, 'ONVIF', '192.0.2.14', now - TTL)
+    video.accept(b'<!DOCTYPE a>' + hello, 'ONVIF', '192.0.2.15', now)
+    video.accept(hello * 250, 'ONVIF', '192.0.2.16', now)
+    path = '/api/engine/discovery'
+    result = stack.client.get(path).json()
+    assert 'secret' not in str(result)
+    assert result['video_listeners']['ONVIF']['count'] == 2
+    assert result['video_listeners']['SADP']['count'] == 1
+    camera, recorder = result['devices']
+    assert camera['suggested_name'] == 'Front Door' and camera['suggested_group'] == 'מצלמות'
+    assert camera['model'] == 'P3265-LVE' and camera['manufacturer'] == 'AXIS'
+    assert recorder['manufacturer_inferred'] and recorder['manufacturer'] == 'Hikvision'
+    assert recorder['suggested_group'] == 'מקליטים'
+    assert (
+        stack.client.post(
+            '/api/engine/hosts', json={'ip': recorder['ip'], 'expected_video': {'model': 'different'}}
+        ).json()['error']
+        == 'identity_changed'
+    )
+    assert stack.client.get(path + '?summary=true').json()['pending'] == 2
+    assert stack.client.get('/api/engine/identity?ip=192.0.2.12').json()['device_type'] == 'recorder'
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [{'ip': '192.0.2.12', 'mac': '02:00:00:00:00:19'}])
+    assert stack.client.get('/api/engine/identity?ip=192.0.2.12').json()['video_conflict']
+    assert stack.client.get('/api/engine/identity-review').json()['rows'][0]['changes'] == {}
+
+
 def test_equipment_updates_require_approved_inventory(stack, monkeypatch):
     c = stack.client
     mac = '00:11:22:33:44:55'

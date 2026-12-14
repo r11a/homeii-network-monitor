@@ -36,27 +36,58 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
 
   useEffect(() => {
     let cancelled = false;
+    let timer;
     setError('');
     setResult(null);
-    api('/engine/discovery')
-      .then((data) => {
-        if (cancelled) return;
-        const pending = new Map(data.devices.map((d) => [d.ip, d]));
-        setSelected((previous) => previous.filter((d) => pending.has(d.ip) && d.mac === pending.get(d.ip).mac));
-        setResult(data);
-        setPage(1);
-      })
-      .catch((e) => {
-        if (!cancelled) setError(e.message);
-      });
+    setPage(1);
+    const refresh = () =>
+      api('/engine/discovery')
+        .then((data) => {
+          if (cancelled) return;
+          const pending = new Map(data.devices.map((d) => [d.ip, d]));
+          setSelected((previous) =>
+            previous.filter((d) => {
+              const latest = pending.get(d.ip);
+              return (
+                latest &&
+                d.mac === latest.mac &&
+                (!d.video_protocol ||
+                  (!latest.video_conflict && latest.model === d.model && latest.device_type === d.device_type))
+              );
+            })
+          );
+          setError('');
+          setResult(data);
+          setPage((n) => Math.min(n, Math.max(1, Math.ceil(data.devices.length / size))));
+        })
+        .catch((e) => {
+          if (!cancelled) setError(e.message);
+        })
+        .finally(() => {
+          if (!cancelled) timer = setTimeout(refresh, 15000);
+        });
+    refresh();
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [reload, setSelected]);
 
   const query = search.trim().toLowerCase();
   const matching = (result?.devices || []).filter((d) =>
-    [d.name, d.reported_name, d.hostname, d.manufacturer, d.model, d.ip, d.vendor, d.mac, d.device_type]
+    [
+      d.name,
+      d.reported_name,
+      d.hostname,
+      d.manufacturer,
+      d.model,
+      d.ip,
+      d.vendor,
+      d.mac,
+      d.device_type,
+      d.suggested_group,
+      d.video_protocol,
+    ]
       .join(' ')
       .toLowerCase()
       .includes(query)
@@ -103,6 +134,24 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
         </p>
       )}
       {!result && !error && <p role="status">{l('טוען התקנים…', 'Loading devices…')}</p>}
+      {result?.video_listeners && (
+        <details>
+          <summary>
+            {Object.entries(result.video_listeners)
+              .map(([key, state]) => key + ' · ' + (state.listening ? state.count : l('לא זמין', 'Unavailable')))
+              .join('  /  ')}
+          </summary>
+          <small>
+            {l(
+              'האזנה מקומית בלבד. המספרים כוללים גם ציוד מנוטר שדיווח ב־30 הדקות האחרונות. ציוד שלא משדר לרשת עשוי לא להופיע. הרשימה מתעדכנת כל 15 שניות.',
+              'Local listening only. Counts include monitored devices heard in the last 30 minutes. Silent devices may be absent. Refreshes every 15 seconds.'
+            )}
+          </small>
+        </details>
+      )}
+      {result?.network_discovery_unavailable && (
+        <small role="alert">{l('גילוי Zabbix אינו זמין', 'Zabbix discovery unavailable')}</small>
+      )}
       {result?.truncated && <p>{l('המנוע החזיר רשימה חלקית.', 'The engine returned a partial list.')}</p>}
       {result?.devices.length === 0 && (
         <div className="z-added">
@@ -147,8 +196,10 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
                     <small dir="ltr">
                       {[
                         (d.suggested_name || d.name !== d.ip) && d.ip,
-                        d.manufacturer || (!d.model && d.vendor),
+                        d.manufacturer_inferred ? d.manufacturer + ' ≈' : d.manufacturer || (!d.model && d.vendor),
                         d.model,
+                        d.video_protocol,
+                        d.video_protocol && d.suggested_group,
                       ]
                         .filter(Boolean)
                         .join(' · ')}
@@ -169,7 +220,10 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
                     {l('יצרן כרטיס הרשת', 'Network adapter vendor')}: {d.vendor || l('לא ידוע', 'Unknown')}
                   </small>
                   <small>
-                    {l('סוג משוער לפי השם', 'Type inferred from name')}: {d.device_type || l('לא ידוע', 'Unknown')}
+                    {d.video_protocol
+                      ? l('סוג לפי דיווח הציוד', 'Type from equipment report')
+                      : l('סוג משוער לפי השם', 'Type inferred from name')}
+                    : {d.device_type || l('לא ידוע', 'Unknown')}
                   </small>
                   <small>
                     {l('נראה לאחרונה', 'Last seen')}: {time(d.last_seen)}
@@ -282,6 +336,15 @@ export default function AddDevices({
             ip,
             name: row.name.trim(),
             ...(identity?.mac ? { observed_mac: identity.mac } : {}),
+            ...(identity?.video_protocol
+              ? {
+                  expected_video: {
+                    model: identity.model || '',
+                    manufacturer: identity.manufacturer || '',
+                    device_type: identity.device_type || '',
+                  },
+                }
+              : {}),
             group: !review && category === ':auto:' && !preview ? '' : groupName,
             location: imported && keep ? row.location : location.trim(),
             critical: imported && keep ? row.critical : critical,

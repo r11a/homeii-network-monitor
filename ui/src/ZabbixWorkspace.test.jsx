@@ -188,6 +188,23 @@ it('finds a discovered model and preselects its reported name for review', async
   expect(screen.getByText('Acme · Touch 5')).toBeTruthy();
 });
 
+it('shows listener status and carries the recorder category through discovery review', async () => {
+  const original = api.getMockImplementation();
+  api.mockImplementation(async (path, options) => path === '/engine/discovery'
+    ? {video_listeners:{SADP:{listening:true,count:1},ONVIF:{listening:false,count:0}},
+       devices:[{ip:'192.0.2.22',name:'192.0.2.22',suggested_name:'Lobby recorder',model:'DS-7608NI-K2',
+         video_protocol:'SADP',device_type:'recorder',suggested_group:'מקליטים'}]}
+    : original(path, options));
+  render(<ZabbixWorkspace />);
+  fireEvent.click(await screen.findByRole('button', {name:'Setup'}));
+  fireEvent.click(await screen.findByRole('button', {name:'Show discovered devices'}));
+  expect(await screen.findByText(/SADP · 1.*ONVIF · Unavailable/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Search discovered devices'), {target:{value:'SADP'}});
+  fireEvent.click(screen.getByText('Lobby recorder'));
+  fireEvent.click(screen.getByRole('button',{name:'Continue (1)'}));
+  expect(await screen.findByText('מקליטים')).toBeTruthy();
+});
+
 it('shows identification details and labels device type as inferred', async () => {
   const original = api.getMockImplementation();
   api.mockImplementation(async (path, options) => path === '/engine/discovery'

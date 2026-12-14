@@ -64,6 +64,15 @@ class EngineTests(unittest.TestCase):
         self.assertNotIn('equipment', device)
         self.assertIn('model', next(c[0]['params']['selectInventory'] for c in self.calls if c[0]['method']=='host.get'))
 
+    def test_video_enrollment_keeps_reported_metadata_and_custom_name(self):
+        identity = {'mac':'02:00:00:00:00:09', 'video_protocol':'ONVIF', 'device_type':'camera',
+                    'manufacturer':'AXIS','model':'P3265-LVE','suggested_group':'מצלמות'}
+        result = self.engine.add_host({'ip':'192.0.2.9','name':'Custom'}, identity)
+        self.assertEqual(result['groups'], ['מצלמות'])
+        self.assertEqual(result['name'], 'Custom')
+        request = next(c[0]['params'] for c in self.calls if c[0]['method'] == 'host.create')
+        self.assertIn({'tag':'homeii.video.model', 'value':'P3265-LVE'}, request['tags'])
+
     def test_enrollment_records_observed_identity_separately_from_manual_label(self):
         identity = {'mac':'02:00:00:00:00:09', 'hostname':'front.local', 'suggested_name':'Front'}
         identity['suggested_group'] = 'Cameras'
