@@ -56,6 +56,64 @@ def guard(stack):
     return Guard(IncidentDesk(core, stack.engine))
 
 
+def test_address_move_is_remembered_deduplicated_and_rechecked(stack, monkeypatch):
+    g = guard(stack)
+    mac = '00:11:22:33:44:55'
+    row = {'ip': stack.host['ip'], 'mac': mac, 'vendor': 'Lab'}
+    g.desk.rules({'enabled': True, 'minutes': 10, 'recovery': True, 'severity': 4})
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [row])
+    g.observe(stack.snap)
+    row['ip'] = '192.0.2.90'
+    stack.host['status'] = 'offline'
+    for _ in range(2):
+        guard(stack).observe(stack.snap, discovered=[row])
+    (event,) = g.dashboard(stack.snap)['findings']
+    assert (
+        event['code'] == 'ip_changed' and event['new_ip'] == row['ip'] and event['old_ip'] == stack.host['ip']
+    )
+    path = '/api/engine/guard/' + str(event['id']) + '/move'
+    (notice,) = g.desk.enrich(stack.snap, for_ha=True)['notifications']
+    assert notice['old_ip'] == stack.host['ip'] and notice['new_ip'] == row['ip']
+    assert g.pending_moves()['count'] == 1
+    stack.actor['role'] = 'user'
+    assert stack.client.post(path, json={}).status_code == 403
+    stack.actor['role'] = 'admin'
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [row, dict(row, ip='192.0.2.99')])
+    assert stack.client.post(path, json={}).status_code == 400
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [row])
+    updates = []
+    stack.engine.update_host = lambda host, body, **kw: updates.append((host, body, kw))
+    assert stack.client.post(path, json={}).status_code == 200
+    assert updates == [('42', {'ip': row['ip']}, {'verified_mac': mac})]
+    assert not g.dashboard(stack.snap)['findings']
+
+
+def test_address_move_requires_unique_unmonitored_destination(stack, monkeypatch):
+    g = guard(stack)
+    stack.host['registered_mac'] = '00:11:22:33:44:55'
+    row = {'mac': stack.host['registered_mac'], 'ip': '192.0.2.90'}
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [row])
+    stack.snap['devices'].append(dict(stack.host, id='52', ip=row['ip'], registered_mac=''))
+    g.observe(stack.snap)
+    assert not g.dashboard(stack.snap)['findings']
+
+
+def test_move_from_enrollment_and_return_keeps_history(stack, monkeypatch):
+    g = guard(stack)
+    stack.host['registered_mac'] = '00:11:22:33:44:55'
+    row = {'mac': stack.host['registered_mac'], 'ip': '192.0.2.50'}
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [row])
+    g.observe(stack.snap)
+    assert g.pending_moves()['count'] == 1
+    row['ip'] = stack.host['ip']
+    g.observe(stack.snap)
+    assert g.pending_moves()['count'] == 0
+    assert g.dashboard(stack.snap)['closed'][0]['new_ip'] == '192.0.2.50'
+    row['ip'] = '192.0.2.60'
+    g.observe(stack.snap)
+    assert g.dashboard(stack.snap)['findings'][0]['new_ip'] == '192.0.2.60'
+
+
 def point(stamp, **values):
     return {'ip': '192.0.2.2', 'stamp': stamp, 'values': values}
 

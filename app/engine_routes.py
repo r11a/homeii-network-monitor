@@ -134,6 +134,8 @@ def register_engine_routes(app, core, require_role):
         result=desk.enrich(current().inventory(search[:200], state, page, limit, group, focus, enrich=enrich))
         if can_review(require_role(request,'admin','user','viewer','control')):
             result['guard_count']=guard_for(core).count()
+            if result['guard_count']:
+                result['moves']=guard_for(core).pending_moves()
         else:
             result['browser_feed']=[e for e in result['browser_feed'] if not e['id'].startswith('guard-')]
         return result

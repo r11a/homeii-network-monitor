@@ -18,6 +18,30 @@ beforeEach(() => {
   });
 });
 
+it('surfaces a changed address and requires confirmation before updating monitoring',async()=>{
+  const original=api.getMockImplementation();
+  const change={id:4,host:'42',severity:4,code:'ip_changed',name:'Camera · 192.0.2.4 → 192.0.2.8',origin:'ARP',mac:'00:11:22:33:44:55',old_ip:'192.0.2.4',new_ip:'192.0.2.8'};
+  guardData();
+  const base=api.getMockImplementation();
+  api.mockImplementation(async(path,options)=>{
+    const data=await base(path,options);
+    if(path.startsWith('/engine/devices'))data.moves={count:1,name:change.name};
+    if(path==='/engine/guard'){
+      data.findings=[change];
+      data.fields.ip_changed={rule:'event',label:['שינוי כתובת IP','IP address changed'],help:['אימות','Verify lease']};
+    }
+    return data;
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByText(/192.0.2.8/));
+  fireEvent.click(await screen.findByText('IP address changed'));
+  fireEvent.click(screen.getByText('Update monitoring address'));
+  expect(api.mock.calls.some(([url])=>url.endsWith('/move'))).toBe(false);
+  fireEvent.click(screen.getByText('Confirm address change'));
+  await waitFor(()=>expect(api.mock.calls.some(([url])=>url==='/engine/guard/4/move')).toBe(true));
+  api.mockImplementation(original);
+});
+
 function guardData(){
   const fallback = api.getMockImplementation();
   api.mockImplementation(async(path,options) => path === '/engine/guard' ? {

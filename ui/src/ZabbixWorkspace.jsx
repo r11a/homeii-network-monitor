@@ -163,6 +163,7 @@ export default function ZabbixWorkspace() {
   }, [profileKey]);
   const [config, setConfig] = useState(null);
   const [tab, setTab] = useState('control');
+  const [showMoves, setShowMoves] = useState(false);
   const [snapshot, setSnapshot] = useState(null);
   const [discovery, setDiscovery] = useState(null);
   const [search, setSearch] = useState('');
@@ -418,6 +419,7 @@ export default function ZabbixWorkspace() {
       paused: l('מושהים', 'Paused'),
     })[key] || stateName(key);
   function navigate(key, category = null, state = '') {
+    setShowMoves(false);
     setTab(key);
     setGroup(category);
     setFilter(state);
@@ -609,6 +611,7 @@ export default function ZabbixWorkspace() {
           />
         ) : tab === 'guard' && config?.configured ? (
           <GuardCenter
+            showMoves={showMoves}
             {...{
               l,
               language,
@@ -661,6 +664,21 @@ export default function ZabbixWorkspace() {
                   </div>
                 )}
               </div>
+              {!wall && canAcknowledge && !stale && tab === 'control' && snapshot?.moves?.count > 0 && (
+                <button
+                  className="z-pending"
+                  onClick={() => {
+                    navigate('guard');
+                    setShowMoves(true);
+                  }}
+                >
+                  <Radar size={18} />
+                  <strong>
+                    {l('שינוי כתובת IP', 'IP address changed')} · {snapshot.moves.count}
+                  </strong>
+                  <bdi dir="ltr">{snapshot.moves.name}</bdi>
+                </button>
+              )}
               {!wall && admin && !stale && tab !== 'events' && discovery?.pending > 0 && (
                 <button className="z-pending" onClick={() => add('discovery')}>
                   <Radar size={18} />

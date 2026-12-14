@@ -404,7 +404,7 @@ class Engine:
             self.attempted = 0
             return {'id': result['hostids'][0], 'name': name, 'ip': ip, 'groups': [group]}
 
-    def update_host(self, hostid, payload):
+    def update_host(self, hostid, payload, *, verified_mac=None):
         with self.lock:
             snapshot = self.snapshot(force=True)
             if snapshot['stale']: raise EngineError(snapshot['error'])
@@ -441,6 +441,8 @@ class Engine:
                 original = hosts[0].get('tags', [])
                 if moved:
                     original = [t for t in original if t['tag'] not in ('homeii.mac', 'homeii.hostname')]
+                    if verified_mac:
+                        original.append({'tag':'homeii.mac','value':verified_mac})
                 tags = {t['tag']: t['value'] for t in original if t['tag'] in edited}
                 if 'location' in payload: tags['homeii.location'] = str(payload['location'])[:255]
                 if 'critical' in payload: tags['homeii.priority'] = 'critical' if payload['critical'] is True else 'normal'

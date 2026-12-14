@@ -150,7 +150,18 @@ class IncidentDesk:
             WHERE source=? AND (notify=1 OR ?=0) AND action IN ('open','escalate','recovered')
               AND (action!='recovered' OR ?=1) AND stamp>=? ORDER BY seq DESC LIMIT ?""",
             (source, int(for_ha),int(rules['recovery']),int(time.time())-(86400 if for_ha else 300),500 if for_ha else 100))
-        return list(reversed([dict(r) for r in rows]))
+        feed = list(reversed([dict(r) for r in rows]))
+        if for_ha:
+            ids = {r['id'][6:] for r in feed if r['id'].startswith('guard-')}
+            if ids:
+                params = ','.join('?' for _ in ids)
+                moves = {'guard-'+str(r['case_id']): r for r in conn.execute(
+                    f'SELECT case_id,old_ip,new_ip FROM guard_moves WHERE case_id IN ({params})', tuple(ids))}
+                for item in feed:
+                    if item['id'] in moves:
+                        row = moves[item['id']]
+                        item.update(code='ip_changed', old_ip=row['old_ip'], new_ip=row['new_ip'])
+        return feed
 
     def people(self, actor):
         with closing(self.core.db()) as conn:

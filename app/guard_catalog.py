@@ -397,6 +397,16 @@ FIELDS = {
         'Review discovery and verify the device owner.',
         2,
     ),
+    'ip_changed': field(
+        'שינוי כתובת IP',
+        'IP address changed',
+        '',
+        'event',
+        1,
+        'אמתו מול טבלת הלקוחות בנתב. עדכון הכתובת משנה את יעד הניטור בלבד. בדקו גם מיפויי חיישנים.',
+        'Verify the router lease first. Updating monitoring only changes the monitored target. Check sensor mappings too.',
+        4,
+    ),
     'identity_changed': field(
         'שינוי כתובת חומרה',
         'MAC changed',

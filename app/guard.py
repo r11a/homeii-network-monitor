@@ -8,7 +8,7 @@ import math
 import statistics
 import time
 
-from .device_identity import discovery_identity
+from .device_identity import mac_address, neighbors, resolve
 from .guard_catalog import FIELDS, PROFILES, LEARN, POLICY, SOURCES, classify
 from .guard_sites import Sources, init_sites, invalid, short
 from .zabbix import EngineError
@@ -37,6 +37,10 @@ class Guard(Sources):
                   severity INTEGER, owner TEXT DEFAULT '', closed INTEGER, escalated INTEGER DEFAULT 0);
                 CREATE UNIQUE INDEX IF NOT EXISTS guard_active ON guard_cases(source,host,code,origin) WHERE closed IS NULL;
                 CREATE INDEX IF NOT EXISTS guard_archive ON guard_cases(source,closed);
+                CREATE TABLE IF NOT EXISTS guard_bindings(
+                  source TEXT, host TEXT, ip TEXT, mac TEXT, destination TEXT, PRIMARY KEY(source,host));
+                CREATE TABLE IF NOT EXISTS guard_moves(
+                  case_id INTEGER PRIMARY KEY, old_ip TEXT, new_ip TEXT, mac TEXT);
                 CREATE TABLE IF NOT EXISTS guard_seen(
                   source TEXT, ip TEXT, stamp INTEGER, PRIMARY KEY(source,ip));
             """)
@@ -63,6 +67,15 @@ class Guard(Sources):
                 (self.source, host, json.dumps(settings)),
             )
         return settings
+
+    def pending_moves(self):
+        with closing(self.core.db()) as db:
+            rows = db.execute(
+                """SELECT name FROM guard_cases WHERE source=? AND code='ip_changed'
+                AND closed IS NULL ORDER BY opened DESC""",
+                (self.source,),
+            ).fetchall()
+        return {'count': len(rows), 'name': rows[0]['name'] if rows else ''}
 
     def count(self):
         with closing(self.core.db()) as db:
@@ -341,11 +354,91 @@ class Guard(Sources):
             )
             return {'points': [list(r) for r in rows]}
 
+    def _addresses(self, db, source, known, rows, now, rules):
+        # Passive, unique local observations only. Never infer a move from a name or vendor.
+        by_mac = {r['mac']: ip for ip, r in rows.items()}
+        occupied = {d['ip'] for d in known.values()}
+        bindings = {}
+        for host, d in known.items():
+            if not d.get('managed') or d['status'] in ('paused', 'maintenance'):
+                continue
+            old = db.execute(
+                'SELECT * FROM guard_bindings WHERE source=? AND host=? AND ip=?', (source, host, d['ip'])
+            ).fetchone()
+            mac = mac_address(d.get('registered_mac')) or mac_address(
+                (d.get('equipment') or {}).get('macaddress_a')
+            )
+            if not mac:
+                mac = (
+                    old['mac']
+                    if old
+                    else (rows.get(d['ip'], {}).get('mac') if d['status'] == 'online' else '')
+                )
+            if mac:
+                bindings.setdefault(mac, []).append((d, old))
+        moved = set()
+        for mac, entries in bindings.items():
+            if len(entries) != 1:
+                continue
+            d, old = entries[0]
+            host, ip = d['id'], d['ip']
+            previous = old['destination'] if old and old['mac'] == mac else ''
+            target = by_mac.get(mac)
+            if target and target != ip and target in occupied:
+                continue
+            dest = ('' if target == ip else target) if target else previous
+            if target and dest:
+                moved.add(dest)
+            if not old or old['mac'] != mac or dest != previous:
+                db.execute(
+                    'INSERT OR REPLACE INTO guard_bindings VALUES(?,?,?,?,?)', (source, host, ip, mac, dest)
+                )
+                self._flag(db, source, rules, host, d['name'], 'ip_changed', 'ARP', now, False)
+                if dest:
+                    label = d['name'] + ' · ' + ip + ' → ' + dest
+                    self._flag(db, source, rules, host, label, 'ip_changed', 'ARP', now, True)
+                    db.execute(
+                        """INSERT INTO guard_moves SELECT id,?,?,? FROM guard_cases
+                        WHERE source=? AND host=? AND code='ip_changed' AND closed IS NULL""",
+                        (ip, dest, mac, source, host),
+                    )
+        return moved
+
+    def move(self, case, actor):
+        with self.engine.lock:
+            snap = self.engine.snapshot(force=True)
+            with closing(self.core.db()) as db:
+                event = db.execute(
+                    """SELECT host,old_ip,new_ip,mac FROM guard_cases
+                    JOIN guard_moves ON id=case_id WHERE source=? AND id=? AND closed IS NULL""",
+                    (self.source, case),
+                ).fetchone()
+            if not event or snap.get('stale'):
+                raise EngineError('identity_changed')
+            d = next((d for d in snap['devices'] if d['id'] == event['host']), None)
+            target, mac = event['new_ip'], event['mac']
+            if (
+                not d
+                or not d['managed']
+                or d['ip'] != event['old_ip']
+                or d['status'] in ('paused', 'maintenance')
+                or mac_address(d.get('registered_mac')) not in ('', mac)
+                or neighbors(self.core).get(target, {}).get('mac') != mac
+                or any(item['ip'] == target for item in snap['devices'])
+            ):
+                raise EngineError('identity_changed')
+            payload = {'ip': target}
+            if d['name'] == d['ip']:
+                payload['name'] = target
+            self.engine.update_host(d['id'], payload, verified_mac=mac)
+            return self.review(case, actor, {'action': 'close', 'note': 'IP ' + d['ip'] + ' → ' + target})
+
     def observe(self, snapshot, now=None, discovered=None):
         if snapshot.get('stale'):
             return
         now, source, rules = now or int(time.time()), self.source, self.desk.rules()
         known = {d['id']: d for d in snapshot['devices']}
+        rows = neighbors(self.core)
         with closing(self.core.db()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('DELETE FROM guard_history WHERE hour<?', (now // 3600 - 720,))
@@ -371,7 +464,9 @@ class Guard(Sources):
                         now,
                         True,
                     )
-            for d in known.values():
+            moved = self._addresses(db, source, known, rows, now, rules)
+            for device in known.values():
+                d = resolve(device, self.core, rows, {})
                 if d.get('identity_changed') and d.get('mac'):
                     fingerprint = d['mac']
                     last = db.execute(
@@ -388,6 +483,8 @@ class Guard(Sources):
                         )
             for item in discovered or []:
                 ip = item['ip']
+                if ip in moved:
+                    continue
                 seen = db.execute(
                     'SELECT stamp FROM guard_seen WHERE source=? AND ip=?', (source, ip)
                 ).fetchone()
@@ -441,7 +538,8 @@ class Guard(Sources):
                     dict(r)
                     for r in db.execute(
                         f"""SELECT id,host,name,code,origin,opened,updated,value,
-                    threshold AS 'limit',baseline,severity,owner,closed,escalated FROM guard_cases
+                    threshold AS 'limit',baseline,severity,owner,closed,escalated,old_ip,new_ip,mac FROM guard_cases
+                    LEFT JOIN guard_moves ON id=case_id
                     WHERE source=? AND closed {condition} ORDER BY {sort}""",
                         (source,),
                     )
@@ -559,7 +657,7 @@ class Guard(Sources):
                                 discovery = self.engine.discoveries()['devices']
                             except EngineError:
                                 logging.warning('Discovery results unavailable')
-                        self.observe(discovery_identity(snapshot, self.core), now, discovery)
+                        self.observe(snapshot, now, discovery)
                         # Reuse the measured ping, never infer internet service from it.
                         samples = [
                             {

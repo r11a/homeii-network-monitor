@@ -79,6 +79,11 @@ def register_guard(app, core, require_role):
         data = await body(request)
         return await run_in_threadpool(lambda: g.profile(host, data, g.engine.snapshot()))
 
+    @app.post('/api/engine/guard/{case}/move')
+    def move(case: int, request: Request):
+        actor = require_role(request, 'admin')
+        return guard().move(case, actor['username'])
+
     @app.post('/api/engine/guard/{case}/acknowledge')
     async def acknowledge(case: int, request: Request):
         user = require_role(request, 'admin', 'user')

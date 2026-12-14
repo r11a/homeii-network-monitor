@@ -110,6 +110,63 @@ function Scores({ data, l, onSelect, selection, canAcknowledge }) {
   );
 }
 
+function AddressChange({ e, l, admin, closed, busy, act, post }) {
+  const [confirm, ask] = useState(false);
+  const [copy, status] = useState('');
+  return (
+    <div className="z-stack">
+      <div className="z-toolbar">
+        <strong>
+          {l('כתובת קודמת', 'Previous IP')} · <bdi>{e.old_ip}</bdi>
+        </strong>
+        <strong>
+          {l('כתובת חדשה', 'New IP')} · <bdi>{e.new_ip}</bdi>
+        </strong>
+        <small dir="ltr">MAC · {e.mac}</small>
+      </div>
+      {!closed && (
+        <div className="z-toolbar">
+          <button
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText('MAC: ' + e.mac + '\nIP: ' + e.new_ip);
+                status(l('הפרטים הועתקו', 'Copied'));
+              } catch {
+                status(l('העתיקו ידנית את כתובת ה־MAC והכתובת החדשה', 'Copy the MAC and new IP manually'));
+              }
+            }}
+          >
+            {l('העתקת פרטים לקיבוע בנתב', 'Copy DHCP reservation details')}
+          </button>
+          {copy && <small role="status">{copy}</small>}
+          {admin && !confirm && (
+            <button onClick={() => ask(true)}>{l('עדכון כתובת הניטור', 'Update monitoring address')}</button>
+          )}
+          {admin && confirm && (
+            <>
+              <button
+                className="z-primary"
+                disabled={busy}
+                onClick={() =>
+                  act(
+                    () => post('/engine/guard/' + e.id + '/move', {}),
+                    l('כתובת הניטור עודכנה', 'Monitoring address updated')
+                  )
+                }
+              >
+                {l('אישור שינוי כתובת', 'Confirm address change')}
+              </button>
+              <button disabled={busy} onClick={() => ask(false)}>
+                {l('ביטול', 'Cancel')}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Finding({ e, data, l, time, act, post, busy, openDevice, add, admin, closed }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState('');
@@ -200,6 +257,7 @@ function Finding({ e, data, l, time, act, post, busy, openDevice, add, admin, cl
               ? l('בדקו שהמקור מחובר וממשיך לדווח.', 'Verify the connection and reporting interval.')
               : f && l(...f.help)}
           </p>
+          {e.code === 'ip_changed' && <AddressChange {...{ e, l, admin, closed, busy, act, post }} />}
           {prefix === 'anomaly' && (
             <small>
               {l(
@@ -254,7 +312,7 @@ function Finding({ e, data, l, time, act, post, busy, openDevice, add, admin, cl
 function Cases(props) {
   const { data, l } = props;
   const [closed, toggle] = useState(false);
-  const [q, set] = useState('');
+  const [q, set] = useState(props.showMoves ? l('שינוי כתובת IP', 'IP address changed') : '');
   const [page, go] = useState(1);
   const rows = (closed ? data.closed : data.findings).filter((e) =>
     [e.name, e.origin, e.owner, e.code, ...(data.fields[e.code.split('.').at(-1)]?.label || [])]

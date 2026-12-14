@@ -1,5 +1,10 @@
 # Changelog
 
+## 8.0.0-beta.9 — IP address changes
+
+- Show previous and new IP addresses for a unique local MAC match on a managed device, preserve the event history and include both addresses in Home Assistant notifications.
+- Copy reservation details for the DHCP administrator or confirm a rechecked monitoring address change. No router settings are modified.
+
 ## 8.0.0-beta.8 — Automatic grouping and identity review
 
 - Assign each new device a category based on available device names and models. Explicit categories and CSV overrides take priority.
