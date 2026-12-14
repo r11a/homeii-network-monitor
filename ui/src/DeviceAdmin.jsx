@@ -361,6 +361,7 @@ export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBu
 }
 
 export function Telemetry({ device, l, admin, stale, post, explain }) {
+  const [protocol, setProtocol] = useState('3');
   const [metrics, setMetrics] = useState(null);
   const [reload, setReload] = useState(0);
   const [error, setError] = useState('');
@@ -390,6 +391,20 @@ export function Telemetry({ device, l, admin, stale, post, explain }) {
     temperature: l('טמפרטורה', 'Temperature'),
     in: l('תעבורה נכנסת', 'Inbound'),
     out: l('תעבורה יוצאת', 'Outbound'),
+    poe: l('ניצול PoE באחוזים', 'PoE used %'),
+    poe_w: l('הספק PoE בוואט', 'PoE watts'),
+    ports_down: l('פורטים נדרשים למטה', 'Required links down'),
+    port_errors: l('שגיאות בדקה', 'Errors per minute'),
+    load: l('עומס באחוזים', 'Load %'),
+    rssi: l('קליטה ב־dBm', 'Signal dBm'),
+    clients: l('לקוחות', 'Clients'),
+    disconnects: l('ניתוקים ב־5 דקות', 'Disconnects / 5 min'),
+    free_disk: l('אחסון פנוי באחוזים', 'Free storage %'),
+    battery: l('סוללה באחוזים', 'Battery %'),
+    fps: l('תמונות לשנייה', 'Frames per second'),
+    retention: l('ימי הקלטה', 'Days recorded'),
+    channels_down: l('ערוצים למטה', 'Channels down'),
+    jitter: l('שונות השהיה במ״ש', 'Jitter ms'),
   };
   const canSetup = admin && device.managed && !stale;
   if (stale || (!metrics?.length && !canSetup)) return null;
@@ -433,7 +448,14 @@ export function Telemetry({ device, l, admin, stale, post, explain }) {
                 setSaving(true);
                 setError('');
                 try {
-                  await post('/engine/hosts/' + device.id + '/metrics', { oids, community: form.get('community') });
+                  await post('/engine/hosts/' + device.id + '/metrics', {
+                    oids,
+                    version: Number(protocol),
+                    community: form.get('community'),
+                    username: form.get('username'),
+                    auth: form.get('auth'),
+                    privacy: form.get('privacy'),
+                  });
                   setReload((n) => n + 1);
                   setOpen(false);
                 } catch (err) {
@@ -450,19 +472,63 @@ export function Telemetry({ device, l, admin, stale, post, explain }) {
                 )}
               </small>
               <label>
-                {l('קהילה לקריאה בלבד לממשק SNMPv2c חדש', 'Read-only community for a new SNMPv2c interface')}
-                <input name="community" type="password" autoComplete="new-password" maxLength="128" />
+                {l('לממשק חדש בלבד', 'New interfaces only')}
+                <select value={protocol} onChange={(e) => setProtocol(e.target.value)}>
+                  <option value="3">SNMPv3 · SHA-256 / AES-128</option>
+                  <option value="2">SNMPv2c</option>
+                </select>
               </label>
-              <div className="z-pair">
-                {Object.entries(labels)
-                  .filter(([key]) => !metrics?.length || !metrics.some((m) => m.managed && m.field === key))
-                  .map(([key, label]) => (
-                    <label key={key}>
-                      {label}
-                      <input name={key} dir="ltr" maxLength="180" placeholder="OID" />
+              {protocol === '3' ? (
+                <>
+                  <label>
+                    {l('משתמש לקריאה בלבד', 'Read-only user')}
+                    <input name="username" autoComplete="off" />
+                  </label>
+                  <div className="z-pair">
+                    <label>
+                      {l('סיסמת אימות', 'Authentication passphrase')}
+                      <input type="password" name="auth" autoComplete="new-password" />
                     </label>
-                  ))}
-              </div>
+                    <label>
+                      {l('סיסמת הצפנה', 'Privacy passphrase')}
+                      <input type="password" name="privacy" autoComplete="new-password" />
+                    </label>
+                  </div>
+                </>
+              ) : (
+                <label>
+                  {l('קהילה לקריאה בלבד לממשק SNMPv2c חדש', 'Read-only community for a new SNMPv2c interface')}
+                  <input name="community" type="password" autoComplete="new-password" maxLength="128" />
+                </label>
+              )}
+              <details open>
+                <summary>{l('מדדי מערכת ותעבורה', 'System and traffic')}</summary>
+                <div className="z-pair">
+                  {Object.entries(labels)
+                    .slice(0, 5)
+                    .filter(([key]) => !metrics?.length || !metrics.some((m) => m.managed && m.field === key))
+                    .map(([key, label]) => (
+                      <label key={key}>
+                        {label}
+                        <input name={key} dir="ltr" maxLength="180" placeholder="OID" />
+                      </label>
+                    ))}
+                </div>
+              </details>
+              <details>
+                <summary>{l('מתג, הקלטה וציוד חכם', 'Switch, recorder and smart devices')}</summary>
+                <div className="z-pair">
+                  {Object.entries(labels)
+                    .slice(5)
+                    .filter(([key]) => !metrics?.some?.((m) => m.managed && m.field === key))
+                    .map(([key, label]) => (
+                      <label key={key}>
+                        {label}
+                        <input name={key} dir="ltr" placeholder="OID" maxLength="180" />
+                      </label>
+                    ))}
+                </div>
+              </details>
               {error && (
                 <p role="alert" className="z-form-error">
                   {explain(error)}

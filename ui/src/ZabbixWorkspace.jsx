@@ -1,4 +1,5 @@
 import EngineOperations from './EngineOperations';
+import GuardCenter, { DeviceServices } from './GuardCenter';
 import AddDevices from './AddDevices';
 import { BulkEditor, EditConnections, RemoveDevice, Telemetry } from './DeviceAdmin';
 import EngineSettings from './EngineSettings';
@@ -38,6 +39,11 @@ const labels = {
   maintenance: ['בתחזוקה', 'Maintenance'],
 };
 const errors = {
+  snmp_privacy_required: [
+    'לממשק חדש נדרשים שם משתמש ושני סודות בני 8 תווים לפחות.',
+    'New interfaces require a username and two passphrases of at least 8 characters.',
+  ],
+  source_conflict: ['מקור אחר כבר מדווח על המדד הזה.', 'This measurement already has an active source.'],
   identity_changed: [
     'כתובת ה־MAC השתנתה. רעננו את הזיהוי לפני ההוספה.',
     'MAC changed. Refresh identification before adding.',
@@ -440,6 +446,7 @@ export default function ZabbixWorkspace() {
     [LayoutGrid, 'control', l('חדר בקרה', 'Control room')],
     [Server, 'devices', l('התקנים', 'Devices')],
     [Bell, 'events', l('תקלות', 'Events')],
+    ...(config?.configured ? [[ShieldCheck, 'guard', l('אבטחה', 'Security')]] : []),
     [ChartNoAxesCombined, 'reports', l('סטטיסטיקות', 'Reports')],
     ...(admin
       ? [
@@ -474,6 +481,7 @@ export default function ZabbixWorkspace() {
                 <Icon size={17} />
                 <span>{name}</span>
                 {key === 'events' && !stale && counts.problems > 0 && <b>{counts.problems}</b>}
+                {key === 'guard' && !stale && snapshot?.guard_count > 0 && <b>{snapshot.guard_count}</b>}
               </button>
             ))}
           </nav>
@@ -598,6 +606,24 @@ export default function ZabbixWorkspace() {
               stale,
             }}
             user={auth.user}
+          />
+        ) : tab === 'guard' && config?.configured ? (
+          <GuardCenter
+            {...{
+              l,
+              language,
+              admin,
+              canAcknowledge,
+              time,
+              post,
+              act,
+              busy,
+              reload,
+              openDevice,
+              add,
+              navigate,
+              stale,
+            }}
           />
         ) : tab === 'reports' || (tab === 'tools' && admin) ? (
           <EngineOperations {...{ tab, language, l, stateName, stale, groups, devices }} user={auth.user} />
@@ -801,6 +827,12 @@ export default function ZabbixWorkspace() {
             </div>
           )}
           <DeviceMonitor device={selected} {...{ history, stale, l, language, stateName, time, events }} />
+          <DeviceServices
+            key={selected.id}
+            device={selected}
+            {...{ l, language, time, post, act, busy, reload, stale }}
+            admin={admin && !wall}
+          />
           <Telemetry device={selected} admin={admin && !wall} {...{ l, stale, post, explain }} />
           {operator && !wall && (
             <button

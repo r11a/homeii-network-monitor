@@ -75,6 +75,7 @@ def desk_for(core):
 
 
 def ha_dashboard(directory, core=None, identity_sync=False):
+    from .guard_catalog import SOURCES
     snapshot = engine(directory).snapshot()
     if snapshot['stale']:
         return JSONResponse({'error': 'monitoring_unavailable'}, status_code=503)
@@ -87,7 +88,7 @@ def ha_dashboard(directory, core=None, identity_sync=False):
     for d in snapshot['devices']:
         d.pop('equipment', None)
         d.pop('registered_mac', None)
-    return {**delivery, 'status': {**snapshot['counts'], 'version': APP_VERSION, 'monitoring_stale': False, 'engine': 'zabbix',
+    return {**delivery, 'service_fields': SOURCES['ha'], 'status': {**snapshot['counts'], 'version': APP_VERSION, 'monitoring_stale': False, 'engine': 'zabbix',
                        'last_update': snapshot['updated_at'], 'open_alerts': len(snapshot['events'])},
             'devices': [{**d, 'device_id': 'zabbix-' + d['id'], 'display_name': d['name'],
                          'category': ', '.join(d['groups']), 'last_seen': d['last_check'], 'approved': True,
@@ -127,9 +128,15 @@ def register_engine_routes(app, core, require_role):
         return {**result, 'active': True}
 
     @app.get('/api/engine/devices')
-    def devices(search: str = '', state: str = '', page: int = Query(1, ge=1), limit: int = Query(50, ge=1, le=100),
+    def devices(request: Request, search: str = '', state: str = '', page: int = Query(1, ge=1), limit: int = Query(50, ge=1, le=100),
                 group: str | None = None, focus: str = ''):
-        return desk.enrich(current().inventory(search[:200], state, page, limit, group, focus, enrich=enrich))
+        from .guard_routes import guard_for, can_review
+        result=desk.enrich(current().inventory(search[:200], state, page, limit, group, focus, enrich=enrich))
+        if can_review(require_role(request,'admin','user','viewer','control')):
+            result['guard_count']=guard_for(core).count()
+        else:
+            result['browser_feed']=[e for e in result['browser_feed'] if not e['id'].startswith('guard-')]
+        return result
 
     def enrich(snapshot):
         return discovery_identity(snapshot, core, current().identities.current())

@@ -1,5 +1,13 @@
 # Changelog
 
+## 8.0.0-beta.7 — Security and service monitoring
+
+- Added a role-aware security desk with coverage-aware network, video, smart home and policy scores. Drill into a device for service readings, thresholds, history and next steps.
+- Added persistent incidents, acknowledgement, escalation, recovery, data loss detection and explainable baselines learned over 14–30 days.
+- Added optional SNMPv3 authPriv, selected Home Assistant sensors, scoped source keys and an external relay for VMS, port telemetry, policy assessments, existing firewall and IDS logs, site summaries and independent health checks.
+- Added per-site readers, measured availability, reporting coverage and CSV export. One installation per customer keeps raw data local.
+- Update the optional HA integration separately for sensor publishing. New connectors require configuration. See the [installer guide](docs/SECURITY-CENTER.md).
+
 ## 8.0.0-beta.6 — Device identification and neutral themes
 
 - Review a reported name, device manufacturer and model during discovery, manual entry or CSV import when available. Search these fields in the inventory and inspect their sources on the device card. Existing operator names are preserved.

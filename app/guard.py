@@ -1,0 +1,615 @@
+"""Service health and defensive findings. Only timestamped, bounded observations are accepted."""
+
+from collections import defaultdict
+from contextlib import closing
+import json
+import logging
+import math
+import statistics
+import time
+
+from .device_identity import discovery_identity
+from .guard_catalog import FIELDS, PROFILES, LEARN, POLICY, SOURCES, classify
+from .guard_sites import Sources, init_sites, invalid, short
+from .zabbix import EngineError
+
+
+class Guard(Sources):
+    def __init__(self, desk):
+        self.desk, self.core, self.engine = desk, desk.core, desk.engine
+        with closing(self.core.db()) as db:
+            init_sites(db)
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS guard_profiles(
+                  source TEXT, host TEXT, settings TEXT, PRIMARY KEY(source,host));
+                CREATE TABLE IF NOT EXISTS guard_ports(
+                  source TEXT,host TEXT,stamp INTEGER,ports TEXT,PRIMARY KEY(source,host));
+                CREATE TABLE IF NOT EXISTS guard_latest(
+                  source TEXT, host TEXT, metric TEXT, origin TEXT, stamp INTEGER, reading REAL, hits INTEGER,
+                  PRIMARY KEY(source,host,metric));
+                CREATE TABLE IF NOT EXISTS guard_history(
+                  source TEXT, host TEXT, metric TEXT, hour INTEGER, sum REAL, n INTEGER,
+                  PRIMARY KEY(source,host,metric,hour));
+                CREATE INDEX IF NOT EXISTS guard_expiry ON guard_history(hour);
+                CREATE TABLE IF NOT EXISTS guard_cases(
+                  id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, host TEXT, name TEXT, code TEXT,
+                  origin TEXT, opened INTEGER, updated INTEGER, value REAL, threshold REAL, baseline REAL,
+                  severity INTEGER, owner TEXT DEFAULT '', closed INTEGER, escalated INTEGER DEFAULT 0);
+                CREATE UNIQUE INDEX IF NOT EXISTS guard_active ON guard_cases(source,host,code,origin) WHERE closed IS NULL;
+                CREATE INDEX IF NOT EXISTS guard_archive ON guard_cases(source,closed);
+                CREATE TABLE IF NOT EXISTS guard_seen(
+                  source TEXT, ip TEXT, stamp INTEGER, PRIMARY KEY(source,ip));
+            """)
+
+    @property
+    def source(self):
+        return self.desk.source
+
+    def profile(self, host, data, snapshot):
+        if snapshot.get('stale') or not any(d['id'] == host for d in snapshot['devices']):
+            raise EngineError('host_not_found')
+        kind = short(data.get('kind'))
+        limits = data.get('limits', {})
+        if kind not in PROFILES or not isinstance(limits, dict):
+            invalid()
+        for key, value in limits.items():
+            if key not in FIELDS or FIELDS[key]['rule'] == 'event' or FIELDS[key]['unit'] == 'bool':
+                invalid()
+            validate(key, value)
+        settings = {'kind': kind, 'limits': limits, 'firmware': short(data.get('firmware', ''))}
+        with closing(self.core.db()) as db, db:
+            db.execute(
+                'INSERT OR REPLACE INTO guard_profiles VALUES(?,?,?)',
+                (self.source, host, json.dumps(settings)),
+            )
+        return settings
+
+    def count(self):
+        with closing(self.core.db()) as db:
+            return db.execute(
+                'SELECT COUNT(*) FROM guard_cases WHERE source=? AND closed IS NULL', (self.source,)
+            ).fetchone()[0]
+
+    def review(self, key, actor, data):
+        action = data.get('action')
+        note = short(data.get('note', ''), 500)
+        if action not in ('accept', 'close', 'note') or (action != 'accept' and not note):
+            invalid()
+        now, source, rules = int(time.time()), self.source, self.desk.rules()
+        with closing(self.core.db()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute(
+                'SELECT * FROM guard_cases WHERE source=? AND id=? AND closed IS NULL', (source, key)
+            ).fetchone()
+            if not row:
+                raise EngineError('event_not_found')
+            if action == 'accept':
+                db.execute('UPDATE guard_cases SET owner=? WHERE id=?', (actor, key))
+                self.desk.record(db, source, 'guard-' + str(key), now, 'accepted', actor)
+            if note:
+                self.desk.record(db, source, 'guard-' + str(key), now, 'note', actor, note)
+            if action == 'close':
+                if row['code'] not in FIELDS or FIELDS[row['code']]['rule'] != 'event':
+                    raise EngineError('measurement_required')
+                self._close(db, row, now, rules)
+        return {'ok': True}
+
+    def _close(self, db, row, stamp, rules):
+        if db.execute(
+            'UPDATE guard_cases SET closed=? WHERE id=? AND closed IS NULL', (stamp, row['id'])
+        ).rowcount:
+            self.desk.record(
+                db,
+                row['source'],
+                'guard-' + str(row['id']),
+                stamp,
+                'recovered',
+                detail=message(row['code'], row['name']),
+                notify=rules['enabled'] and rules['recovery'] and row['severity'] >= rules['severity'],
+            )
+
+    def _flag(
+        self,
+        db,
+        source,
+        rules,
+        host,
+        name,
+        code,
+        origin,
+        stamp,
+        failed,
+        value=None,
+        limit=None,
+        baseline=None,
+    ):
+        existing = db.execute(
+            """SELECT * FROM guard_cases WHERE source=? AND host=? AND code=?
+                            AND origin=? AND closed IS NULL""",
+            (source, host, code, origin),
+        ).fetchone()
+        if existing and existing['updated'] > stamp:
+            return
+        if not failed:
+            if existing:
+                self._close(db, existing, stamp, rules)
+            return
+        if existing:
+            db.execute(
+                'UPDATE guard_cases SET updated=?,value=?,threshold=?,baseline=? WHERE id=?',
+                (stamp, value, limit, baseline, existing['id']),
+            )
+            return
+        severity = FIELDS[code]['severity'] if code in FIELDS else 3
+        key = db.execute(
+            """INSERT INTO guard_cases(source,host,name,code,origin,opened,updated,value,threshold,baseline,severity)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            (source, host, name, code, origin, stamp, stamp, value, limit, baseline, severity),
+        ).lastrowid
+        self.desk.record(
+            db,
+            source,
+            'guard-' + str(key),
+            stamp,
+            'open',
+            detail=message(code, name),
+            notify=rules['enabled'] and severity >= rules['severity'],
+        )
+
+    def ingest(self, origin, rows, snapshot, now=None, key=None):
+        if snapshot.get('stale'):
+            raise EngineError('engine_unavailable')
+        now, source, rules = now or int(time.time()), self.source, self.desk.rules()
+        allowed = FIELDS if origin == 'zabbix' else SOURCES.get(origin, [])
+        if not allowed or not isinstance(rows, list) or not 1 <= len(rows) <= 500:
+            invalid()
+        by_ip = {}
+        by_id = {d['id']: d for d in snapshot['devices']}
+        for d in snapshot['devices']:
+            by_ip[d['ip']] = d if d['ip'] not in by_ip else None
+        checked = []
+        port_sets = []
+        for row in rows:
+            if not isinstance(row, dict) or set(row) - {'ip', 'id', 'stamp', 'values', 'ports'}:
+                invalid()
+            stamp, values = row.get('stamp'), row.get('values', {})
+            if (
+                type(stamp) is not int
+                or not -30 <= now - stamp <= 300
+                or not isinstance(values, dict)
+                or not (values or row.get('ports'))
+            ):
+                invalid()
+            device = by_id.get(short(row['id'])) if 'id' in row else by_ip.get(short(row.get('ip')))
+            if not device or ('ip' in row and device['ip'] != row['ip']):
+                invalid()
+            if 'ports' in row:
+                ports = row['ports']
+                if origin != 'switch' or not isinstance(ports, list) or not 1 <= len(ports) <= 256:
+                    invalid()
+                seen = set()
+                for p in ports:
+                    if not isinstance(p, dict) or set(p) != {'port', 'required', 'up', 'watts', 'errors'}:
+                        invalid()
+                    name = short(p['port'], 32)
+                    if not name or name in seen or type(p['required']) is not bool:
+                        invalid()
+                    seen.add(name)
+                    for field, attr in [('video_ok', 'up'), ('poe_w', 'watts'), ('port_errors', 'errors')]:
+                        validate(field, p[attr])
+                port_sets.append((source, device['id'], stamp, json.dumps(ports)))
+                values = {
+                    **values,
+                    'ports_down': sum(1 for p in ports if p['required'] and not p['up']),
+                    'poe_w': sum(p['watts'] for p in ports),
+                    'port_errors': sum(p['errors'] for p in ports),
+                }
+            for metric, value in values.items():
+                if metric not in allowed:
+                    invalid()
+                validate(metric, value)
+                checked.append((stamp, device, metric, value))
+        if len(checked) > 4000:
+            invalid()
+        accepted = 0
+        with closing(self.core.db()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            if (
+                key
+                and not db.execute(
+                    'UPDATE guard_keys SET updated=? WHERE id=? AND kind=? AND source=? AND revoked=0',
+                    (now, key, origin, source),
+                ).rowcount
+            ):
+                raise PermissionError('permission_denied')
+            profiles = self._profiles(db, source)
+            db.executemany(
+                """INSERT INTO guard_ports VALUES(?,?,?,?) ON CONFLICT(source,host)
+                DO UPDATE SET ports=excluded.ports,stamp=excluded.stamp WHERE excluded.stamp>guard_ports.stamp""",
+                port_sets,
+            )
+            for stamp, device, metric, value in sorted(checked, key=lambda r: r[0]):
+                if device['status'] in ('maintenance', 'paused'):
+                    continue
+                host = device['id']
+                old = db.execute(
+                    'SELECT * FROM guard_latest WHERE source=? AND host=? AND metric=?',
+                    (source, host, metric),
+                ).fetchone()
+                if old and stamp <= old['stamp']:
+                    continue
+                field = FIELDS[metric]
+                if (
+                    old
+                    and old['origin'] != origin
+                    and now - old['stamp'] < field['ttl']
+                    and field['rule'] != 'event'
+                ):
+                    if origin == 'zabbix':
+                        continue
+                    raise EngineError('source_conflict')
+                if old and old['origin'] != origin and field['rule'] != 'event':
+                    db.execute(
+                        """UPDATE guard_cases SET origin=? WHERE source=? AND host=? AND origin=?
+                        AND closed IS NULL AND code IN (?,?,?)""",
+                        (
+                            origin,
+                            source,
+                            host,
+                            old['origin'],
+                            metric,
+                            'missing.' + metric,
+                            'anomaly.' + metric,
+                        ),
+                    )
+                limit = profiles.get(host, {}).get('limits', {}).get(metric, field['limit'])
+
+                def flag(code, fail, threshold=None, base=None):
+                    self._flag(
+                        db,
+                        source,
+                        rules,
+                        host,
+                        device['name'],
+                        code,
+                        origin,
+                        max(now, stamp) if code.startswith('missing.') else stamp,
+                        fail,
+                        value,
+                        threshold,
+                        base,
+                    )
+
+                if field['rule'] == 'event':
+                    if value >= limit:
+                        flag(metric, True, limit)
+                else:
+                    flag('missing.' + metric, False)
+                    if limit is not None:
+                        flag(metric, value < limit if field['rule'] == 'min' else value > limit, limit)
+                hits = 0
+                if metric in LEARN:
+                    today = stamp // 86400 * 24
+                    days = [
+                        r[0]
+                        for r in db.execute(
+                            """SELECT SUM(sum)/SUM(n) FROM guard_history
+                        WHERE source=? AND host=? AND metric=? AND hour>=? AND hour<? GROUP BY hour/24""",
+                            (source, host, metric, today - 720, today),
+                        )
+                    ]
+                    if len(days) >= 14:
+                        base = statistics.median(days)
+                        mad = statistics.median(abs(x - base) for x in days)
+                        threshold = max(base * 3, base + 6 * mad, base + LEARN[metric])
+                        if value > threshold:
+                            hits = 1 + (
+                                old['hits']
+                                if old and old['origin'] == origin and stamp - old['stamp'] <= 600
+                                else 0
+                            )
+                        if not hits or hits >= 2:
+                            flag('anomaly.' + metric, hits >= 2, threshold, base)
+                db.execute(
+                    'INSERT OR REPLACE INTO guard_latest VALUES(?,?,?,?,?,?,?)',
+                    (source, host, metric, origin, stamp, value, hits),
+                )
+                if field['rule'] != 'event':
+                    db.execute(
+                        """INSERT INTO guard_history VALUES(?,?,?,?,?,1)
+                        ON CONFLICT(source,host,metric,hour) DO UPDATE SET sum=sum+excluded.sum,n=n+1""",
+                        (source, host, metric, stamp // 3600, value),
+                    )
+                accepted += 1
+        return {'accepted': accepted}
+
+    @staticmethod
+    def _profiles(db, source):
+        return {
+            r['host']: json.loads(r['settings'])
+            for r in db.execute('SELECT host,settings FROM guard_profiles WHERE source=?', (source,))
+        }
+
+    def history(self, host, metric):
+        if metric not in FIELDS:
+            invalid()
+        with closing(self.core.db()) as db:
+            rows = db.execute(
+                """SELECT hour*3600, sum/n FROM guard_history WHERE source=? AND host=? AND metric=?
+                  AND hour>=? ORDER BY hour""",
+                (self.source, host, metric, int(time.time()) // 3600 - 720),
+            )
+            return {'points': [list(r) for r in rows]}
+
+    def observe(self, snapshot, now=None, discovered=None):
+        if snapshot.get('stale'):
+            return
+        now, source, rules = now or int(time.time()), self.source, self.desk.rules()
+        known = {d['id']: d for d in snapshot['devices']}
+        with closing(self.core.db()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('DELETE FROM guard_history WHERE hour<?', (now // 3600 - 720,))
+            for row in db.execute(
+                'SELECT * FROM guard_latest WHERE source=? AND stamp<?', (source, now - 600)
+            ):
+                field = FIELDS[row['metric']]
+                d = known.get(row['host'])
+                if (
+                    d
+                    and field['rule'] != 'event'
+                    and now - row['stamp'] > field['ttl']
+                    and d['status'] not in ('maintenance', 'paused', 'offline')
+                ):
+                    self._flag(
+                        db,
+                        source,
+                        rules,
+                        d['id'],
+                        d['name'],
+                        'missing.' + row['metric'],
+                        row['origin'],
+                        now,
+                        True,
+                    )
+            for d in known.values():
+                if d.get('identity_changed') and d.get('mac'):
+                    fingerprint = d['mac']
+                    last = db.execute(
+                        'SELECT stamp FROM guard_seen WHERE source=? AND ip=?',
+                        (source, d['id'] + '-' + fingerprint),
+                    ).fetchone()
+                    if not last:
+                        self._flag(
+                            db, source, rules, d['id'], d['name'], 'identity_changed', 'local', now, True
+                        )
+                        db.execute(
+                            'INSERT OR REPLACE INTO guard_seen VALUES(?,?,?)',
+                            (source, d['id'] + '-' + fingerprint, now),
+                        )
+            for item in discovered or []:
+                ip = item['ip']
+                seen = db.execute(
+                    'SELECT stamp FROM guard_seen WHERE source=? AND ip=?', (source, ip)
+                ).fetchone()
+                if not seen or now - seen[0] > 86400:
+                    self._flag(db, source, rules, '', ip, 'new_device', 'local', now, True)
+                db.execute('INSERT OR REPLACE INTO guard_seen VALUES(?,?,?)', (source, ip, now))
+            for event in db.execute(
+                """SELECT * FROM guard_cases WHERE source=? AND closed IS NULL AND
+                    owner='' AND escalated=0 AND opened<=? AND severity>=?""",
+                (source, now - rules['minutes'] * 60, rules['severity']),
+            ):
+                db.execute('UPDATE guard_cases SET escalated=1 WHERE id=?', (event['id'],))
+                self.desk.record(
+                    db,
+                    source,
+                    'guard-' + str(event['id']),
+                    now,
+                    'escalate',
+                    detail=message(event['code'], event['name']),
+                    notify=rules['enabled'],
+                )
+
+    def dashboard(self, snapshot, now=None, details=True):
+        now, source = now or int(time.time()), self.source
+        latest = defaultdict(dict)
+        with closing(self.core.db()) as db:
+            profiles = self._profiles(db, source)
+            ports = {
+                r['host']: json.loads(r['ports'])
+                for r in db.execute(
+                    'SELECT host,ports FROM guard_ports WHERE source=? AND stamp>=?', (source, now - 600)
+                )
+            }
+            for row in db.execute('SELECT * FROM guard_latest WHERE source=?', (source,)):
+                latest[row['host']][row['metric']] = row
+            days = {
+                (r[0], r[1]): r[2]
+                for r in db.execute(
+                    """SELECT host,metric,COUNT(DISTINCT hour/24)
+                    FROM guard_history WHERE source=? AND hour>=? AND hour<? GROUP BY host,metric""",
+                    (source, now // 86400 * 24 - 720, now // 86400 * 24),
+                )
+            }
+
+            def cases(closed):
+                if not details:
+                    return []
+                sort = 'closed DESC LIMIT 100' if closed else 'severity DESC, opened DESC'
+                condition = 'IS NOT NULL' if closed else 'IS NULL'
+                return [
+                    dict(r)
+                    for r in db.execute(
+                        f"""SELECT id,host,name,code,origin,opened,updated,value,
+                    threshold AS 'limit',baseline,severity,owner,closed,escalated FROM guard_cases
+                    WHERE source=? AND closed {condition} ORDER BY {sort}""",
+                        (source,),
+                    )
+                ]
+
+            active, closed = cases(False), cases(True)
+        scores = {k: {'total': 0, 'known': 0, 'ok': 0} for k in ('network', 'video', 'home', 'policy')}
+        devices = []
+        for d in snapshot['devices']:
+            host = d['id']
+            profile = profiles.get(host, {})
+            kind = profile.get('kind') or classify(d)
+            unavailable = snapshot.get('stale') or d['status'] in ('paused', 'maintenance')
+            status = (
+                None if unavailable or d['status'] not in ('online', 'offline') else d['status'] == 'online'
+            )
+            add(scores['network'], status)
+            checks = {}
+            group = 'video' if kind in ('camera', 'recorder') else 'home' if kind == 'iot' else None
+            for metric in dict.fromkeys([*PROFILES[kind], *POLICY, *latest[host]]):
+                field = FIELDS[metric]
+                if field['rule'] == 'event':
+                    continue
+                item = latest[host].get(metric)
+                limit = profile.get('limits', {}).get(metric, field['limit'])
+                fresh = item and not unavailable and 0 <= now - item['stamp'] <= field['ttl']
+                value = item['reading'] if fresh else None
+                passed = (
+                    None
+                    if value is None or limit is None
+                    else (value >= limit if field['rule'] == 'min' else value <= limit)
+                )
+                if metric in POLICY:
+                    add(scores['policy'], passed)
+                elif group and metric in PROFILES[kind] and limit is not None:
+                    add(scores[group], passed)
+                if details or metric not in POLICY:
+                    checks[metric] = {
+                        'value': value,
+                        'passed': passed,
+                        'limit': limit,
+                        'stamp': item['stamp'] if item else 0,
+                        'origin': item['origin'] if item else '',
+                        'days': days.get((host, metric), 0) if metric in LEARN else None,
+                    }
+            devices.append(
+                {
+                    'id': host,
+                    'ip': d['ip'],
+                    'name': d['name'],
+                    'kind': kind,
+                    'network': status,
+                    'parent': d.get('parent', ''),
+                    'firmware': profile.get('firmware', ''),
+                    'limits': profile.get('limits', {}),
+                    'checks': checks,
+                    'ports': ports.get(host, []) if not unavailable and details else [],
+                }
+            )
+        for score in scores.values():
+            score['value'] = round(100 * score['ok'] / score['known'], 1) if score['known'] else None
+        return {
+            'scores': scores,
+            'devices': devices,
+            'fields': FIELDS,
+            'profiles': PROFILES,
+            'sources': SOURCES,
+            'findings': active,
+            'closed': closed,
+            'stale': snapshot.get('stale', False),
+            'updated': now,
+        }
+
+    def poll(self, snapshot, now):
+        # Only existing Zabbix checks provisioned for this workspace. No discovery probes.
+        managed = [d['id'] for d in snapshot['devices'] if d.get('managed')]
+        keys = {'homeii.snmp.' + k: k for k, f in FIELDS.items() if f['rule'] != 'event'}
+        for i in range(0, len(managed), 400):
+            items = self.engine.client().call(
+                'item.get',
+                {
+                    'hostids': managed[i : i + 400],
+                    'output': ['hostid', 'key_', 'lastclock', 'lastvalue', 'state'],
+                    'filter': {'key_': list(keys), 'status': 0},
+                },
+            )
+            rows = []
+            for item in items:
+                if item.get('state') != '0' or item.get('key_') not in keys:
+                    continue
+                stamp = int(item['lastclock'])
+                metric = keys[item['key_']]
+                if 0 <= now - stamp <= 300:
+                    try:
+                        value = float(item['lastvalue'])
+                        validate(metric, value)
+                    except (TypeError, ValueError, EngineError):
+                        continue
+                    rows.append({'id': item['hostid'], 'stamp': stamp, 'values': {metric: value}})
+            for n in range(0, len(rows), 500):
+                self.ingest('zabbix', rows[n : n + 500], snapshot, now)
+
+    def run(self, stop):
+        next_discovery = 0
+        while not stop.is_set() and self.core.zabbix_enabled():
+            try:
+                if self.engine.public_config()['configured']:
+                    snapshot = self.engine.snapshot()
+                    if not snapshot.get('stale'):
+                        now = int(time.time())
+                        discovery = None
+                        if now >= next_discovery:
+                            next_discovery = now + 300
+                            try:
+                                discovery = self.engine.discoveries()['devices']
+                            except EngineError:
+                                logging.warning('Discovery results unavailable')
+                        self.observe(discovery_identity(snapshot, self.core), now, discovery)
+                        # Reuse the measured ping, never infer internet service from it.
+                        samples = [
+                            {
+                                'id': d['id'],
+                                'stamp': d['last_check'],
+                                'values': {'latency': d['latency_ms'], 'loss': d['loss_percent']},
+                            }
+                            for d in snapshot['devices']
+                            if d['status'] == 'online'
+                            and d.get('latency_ms') is not None
+                            and d.get('loss_percent') is not None
+                            and 0 <= now - d['last_check'] <= 300
+                        ]
+                        for start in range(0, len(samples), 500):
+                            self.ingest('zabbix', samples[start : start + 500], snapshot, now)
+                        self.poll(snapshot, now)
+            except Exception as exc:
+                logging.warning('HOMEii service monitor will retry (%s)', type(exc).__name__)
+            stop.wait(60)
+
+
+def message(code, name):
+    if code.startswith('missing.'):
+        return 'Data missing · ' + FIELDS[code.split('.')[1]]['label'][1] + ' · ' + name
+    if code.startswith('anomaly.'):
+        return 'Unusual ' + FIELDS[code.split('.')[1]]['label'][1] + ' · ' + name
+    return FIELDS[code]['label'][1] + ' · ' + name
+
+
+def validate(metric, value):
+    if type(value) not in (int, float) or not -1e15 <= value <= 1e15 or not math.isfinite(value):
+        invalid()
+    unit = FIELDS[metric]['unit']
+    if (
+        unit == 'bool'
+        and value not in (0, 1)
+        or unit == '%'
+        and not 0 <= value <= 100
+        or unit == 'dBm'
+        and not -150 <= value <= 0
+        or unit == '°C'
+        and not -100 <= value <= 350
+        or unit not in ('dBm', '°C')
+        and value < 0
+    ):
+        invalid()
+
+
+def add(score, passed):
+    score['total'] += 1
+    if passed is not None:
+        score['known'] += 1
+        score['ok'] += int(passed)

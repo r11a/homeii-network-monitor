@@ -1,0 +1,350 @@
+"""Offline acceptance checks for the security and service desk."""
+
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import api, core, engine_routes
+from app.incident_desk import IncidentDesk
+from app.zabbix import EngineError
+
+
+@pytest.fixture()
+def stack(tmp_path, monkeypatch):
+    for module in (core, api):
+        monkeypatch.setattr(module, 'BASE_DIR', tmp_path)
+        monkeypatch.setattr(module, 'zabbix_enabled', lambda: True)
+    monkeypatch.setattr(core, 'DB_PATH', tmp_path / 'test.db')
+    core.init_db()
+    engine = engine_routes.engine(tmp_path)
+    current = {
+        'id': '42',
+        'ip': '192.0.2.2',
+        'name': 'Camera 1',
+        'groups': ['Cameras'],
+        'status': 'online',
+        'last_check': int(time.time()),
+        'latency_ms': 5,
+        'parent': '',
+        'loss_percent': 0,
+        'managed': True,
+    }
+    snapshot = {
+        'devices': [current],
+        'events': [],
+        'stale': False,
+        'updated_at': int(time.time()),
+        'counts': {},
+    }
+    engine.snapshot = lambda **kw: snapshot
+    actor = {'username': 'operator', 'role': 'admin'}
+    monkeypatch.setattr(api, 'session_user', lambda _: actor)
+    monkeypatch.setattr(api, 'log_audit', lambda *a: None)
+    return SimpleNamespace(
+        engine=engine, actor=actor, snap=snapshot, host=current, client=TestClient(api.app)
+    )
+
+
+def guard(stack):
+    assert importlib.util.find_spec('app.guard'), 'Service checks are missing'
+    from app.guard import Guard
+
+    return Guard(IncidentDesk(core, stack.engine))
+
+
+def point(stamp, **values):
+    return {'ip': '192.0.2.2', 'stamp': stamp, 'values': values}
+
+
+def test_ping_does_not_prove_recording_or_compliance(stack):
+    g = guard(stack)
+    report = g.dashboard(stack.snap)
+    assert report['scores']['network']['value'] == 100
+    assert report['scores']['video']['value'] is None
+    assert report['scores']['policy']['known'] == 0
+    assert report['devices'][0]['kind'] == 'camera'
+    stack.snap['stale'] = True
+    assert g.dashboard(stack.snap)['scores']['network']['value'] is None
+
+
+def test_stale_recording_never_clears_a_failure_and_recovery_is_recorded(stack):
+    g = guard(stack)
+    now = int(time.time())
+    rows = [point(now, video_ok=1, recording_age=900)]
+    assert g.ingest('vms', rows, stack.snap, now)['accepted'] == 2
+    assert g.ingest('vms', rows, stack.snap, now)['accepted'] == 0
+    report = g.dashboard(stack.snap, now=now)
+    assert report['scores']['video']['value'] == 50
+    (case,) = report['findings']
+    assert case['code'] == 'recording_age'
+    g.review(case['id'], 'operator', {'action': 'accept', 'note': 'Checking storage'})
+    later = g.dashboard(stack.snap, now=now + 901)
+    assert later['scores']['video']['known'] == 0 and later['findings'][0]['owner'] == 'operator'
+    g.ingest('vms', [point(now + 902, recording_age=2)], stack.snap, now + 902)
+    fixed = g.dashboard(stack.snap, now=now + 902)
+    assert not fixed['findings'] and fixed['closed'][0]['id'] == case['id']
+    assert any(
+        r['detail'] == 'Checking storage' for r in g.desk.journal('guard-' + str(case['id']))['entries']
+    )
+
+
+def test_cold_start_and_two_consecutive_deviations(stack):
+    g = guard(stack)
+    now = int(time.time())
+    for n in range(14, 0, -1):
+        stamp = now - n * 86400
+        g.ingest('zeek', [point(stamp, out=100000)], stack.snap, stamp)
+    g.ingest('zeek', [point(now, out=800000)], stack.snap, now)
+    assert not g.dashboard(stack.snap, now=now)['findings']
+    g.ingest('zeek', [point(now + 60, out=820000)], stack.snap, now + 60)
+    (case,) = g.dashboard(stack.snap, now=now + 60)['findings']
+    assert case['code'] == 'anomaly.out' and case['baseline'] == 100000
+    assert case['value'] == 820000
+
+
+def test_wrong_scope_invalid_timestamp_and_unmonitored_ips_are_rejected_atomically(stack):
+    g = guard(stack)
+    now = int(time.time())
+    for bad in [
+        point(now, out=1),
+        point(now, video_ok=3),
+        point(now - 86400, video_ok=0),
+        point(now + 700, video_ok=0),
+        point(now, fps=float('nan')),
+        dict(point(now, video_ok=0), ip='192.0.2.77'),
+    ]:
+        with pytest.raises(EngineError):
+            g.ingest('vms', [point(now, recording_age=800), bad], stack.snap, now)
+    assert not g.dashboard(stack.snap)['findings']
+
+
+def test_per_source_tokens_and_role_boundaries(stack):
+    c = stack.client
+    path = '/api/engine/guard/keys'
+    data = {'kind': 'ids', 'label': 'sensor'}
+    stack.actor['role'] = 'viewer'
+    assert c.post(path, json=data).status_code == 403
+    assert c.post('/api/guard/receive', json={}).status_code == 403
+    stack.actor['role'] = 'admin'
+    result = c.post(path, json=data)
+    assert result.status_code == 200
+    key = result.json()
+    headers = {'Authorization': 'Bearer ' + key['token']}
+    payload = {'rows': [point(int(time.time()), ids_alert=1)]}
+    assert c.post('/api/guard/receive', json=payload, headers=headers).json()['accepted'] == 1
+    assert c.get('/api/guard/export', headers=headers).status_code == 403
+    stack.actor['role'] = 'viewer'
+    summary = c.get('/api/engine/guard').json()
+    assert not summary['findings'] and 'keys' not in summary
+    stack.actor['role'] = 'user'
+    stack.actor['can_manage_alerts'] = True
+    (case,) = c.get('/api/engine/guard').json()['findings']
+    url = '/api/engine/guard/' + str(case['id']) + '/acknowledge'
+    assert c.post(url, json={'action': 'accept'}).status_code == 200
+    stack.actor['can_manage_alerts'] = False
+    assert c.post(url, json={'action': 'close', 'note': 'ok'}).status_code == 403
+    stack.actor['role'] = 'admin'
+    assert c.post(path + '/' + key['id'] + '/revoke', json={}).status_code == 200
+    assert c.post('/api/guard/receive', json=payload, headers=headers).status_code == 403
+
+
+def test_remote_branch_visibility_and_sla_gaps(stack):
+    g = guard(stack)
+    now = int(time.time())
+    key = g.issue(
+        {'kind': 'site', 'label': 'Branch A', 'customer': 'Lab', 'readers': ['ops'], 'target': 99.8}
+    )
+    g.branch(key['id'], {'stamp': now, 'online': 3, 'offline': 1, 'unknown': 0, 'issues': 2, 'total': 4}, now)
+    assert not g.sites('guest', False, now)
+    (site,) = g.sites('ops', False, now)
+    assert site['availability'] == 75 and site['issues'] == 2 and site['coverage'] < 1
+    assert g.sites('admin', True, now + 1200)[0]['late']
+    with pytest.raises(EngineError):
+        g.branch(
+            key['id'], {'stamp': now, 'online': 8, 'offline': 1, 'unknown': 0, 'issues': 0, 'total': 4}, now
+        )
+
+
+def test_ha_discloses_allowed_measurements_for_setup(stack):
+    data = engine_routes.ha_dashboard(core.BASE_DIR, core)
+    assert 'battery' in data['service_fields']
+    assert 'policy_ok' not in data['service_fields']
+
+
+def test_profile_thresholds_and_source_loss(stack):
+    g = guard(stack)
+    now = int(time.time())
+    g.profile('42', {'kind': 'iot', 'firmware': '2.0', 'limits': {'battery': 30}}, stack.snap)
+    g.ingest('ha', [point(now, battery=25, automation_ok=1)], stack.snap, now)
+    view = g.dashboard(stack.snap, now=now)
+    assert view['devices'][0]['firmware'] == '2.0'
+    assert view['findings'][0]['code'] == 'battery'
+    assert view['scores']['home']['value'] == 50
+    g.observe(stack.snap, now + 1800)
+    assert any(e['code'].startswith('missing.') for e in g.dashboard(stack.snap, now=now + 1800)['findings'])
+
+
+def test_snmpv3_requires_privacy_and_uses_strong_authentication():
+    from app import device_metrics
+
+    assert hasattr(device_metrics, 'interface_details')
+    details = device_metrics.interface_details(
+        {'version': 3, 'username': 'ro', 'auth': 'test-password', 'privacy': 'other-password'}
+    )
+    assert (
+        details['version'],
+        details['securitylevel'],
+        details['authprotocol'],
+        details['privprotocol'],
+    ) == (3, 2, 3, 1)
+    with pytest.raises(EngineError):
+        device_metrics.interface_details({'version': 3, 'username': 'ro', 'auth': 'too-short'})
+
+
+def test_relay_limits_output_to_mapped_numeric_fields():
+    assert importlib.util.find_spec('deploy.homeii_relay')
+    from deploy.homeii_relay import convert
+
+    now = int(time.time())
+    ip = '192.0.2.10'
+    assert convert(
+        'suricata',
+        [{'timestamp': now, 'event_type': 'alert', 'src_ip': ip, 'payload': 'private'}],
+        {ip: ip},
+        now,
+    )[0]['values'] == {'ids_alert': 1}
+    assert convert('zeek', [{'ts': now, 'id.orig_h': ip, 'orig_bytes': 1200}], {ip: ip}, now, interval=60)[0][
+        'values'
+    ] == {'out': 160}
+    assert (
+        convert(
+            'suricata', [{'timestamp': now, 'event_type': 'alert', 'src_ip': '192.0.2.50'}], {ip: ip}, now
+        )
+        == []
+    )
+
+
+def test_snapshot_of_ports_counts_only_required_links(stack):
+    g = guard(stack)
+    now = int(time.time())
+    data = point(now, poe=30)
+    data['ports'] = [
+        {'port': '01', 'up': 0, 'required': True, 'watts': 0, 'errors': 0},
+        {'port': '02', 'up': 0, 'required': False, 'watts': 0, 'errors': 0},
+    ]
+    g.ingest('switch', [data], stack.snap, now)
+    view = g.dashboard(stack.snap)
+    assert len(view['devices'][0]['ports']) == 2
+    (case,) = view['findings']
+    assert case['code'] == 'ports_down' and case['value'] == 1
+    assert not g.dashboard(stack.snap, now=now + 1000)['devices'][0]['ports']
+
+
+def test_zabbix_items_produce_dashboard_metrics_without_manual_fetch(stack):
+    g = guard(stack)
+    now = int(time.time())
+    item = {'hostid': '42', 'key_': 'homeii.snmp.poe', 'state': '0', 'lastclock': str(now), 'lastvalue': '90'}
+    stack.engine.client = lambda: SimpleNamespace(
+        call=lambda method, params: [item] if item['key_'] in params['filter']['key_'] else []
+    )
+    g.poll(stack.snap, now)
+    assert g.history('42', 'poe')['points'][0][1] == 90
+    assert g.dashboard(stack.snap)['findings'][0]['code'] == 'poe'
+
+
+def test_relay_reads_assessed_kev_and_refuses_stale_measurements():
+    assert importlib.util.find_spec('deploy.homeii_relay')
+    from deploy.homeii_relay import convert, policy, watch
+
+    now = int(time.time())
+    assert policy(
+        {'vulnerabilities': [{'cveID': 'CVE-TEST'}]},
+        [{'ip': '192.0.2.1', 'confirmed': ['CVE-TEST'], 'stamp': now}],
+    )[0]['values'] == {'kev': 1}
+    assert not convert(
+        'metrics',
+        [{'device': 'a', 'stamp': now - 900, 'frames': 12}],
+        {'a': '192.0.2.1'},
+        now,
+        fields={'fps': 'frames'},
+    )
+    assert convert(
+        'metrics',
+        [{'device': 'a', 'stamp': now, 'frames': 12}],
+        {'a': '192.0.2.1'},
+        now,
+        fields={'fps': 'frames'},
+    )[0]['values'] == {'fps': 12}
+    state = {}
+    assert not watch(state, False, 2)
+    assert watch(state, False, 2) == 'offline'
+    assert not watch(state, False, 2)
+    assert watch(state, True, 2) == 'recovered'
+
+
+def test_ha_explicit_entity_mapping_never_sends_unselected_values():
+    path = Path(__file__).parents[1] / 'custom_components/homeii_network_monitor/telemetry.py'
+    assert path.exists()
+    spec = importlib.util.spec_from_file_location('telemetry', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    now = int(time.time())
+    states = {
+        'sensor.charge': SimpleNamespace(state='21'),
+        'sensor.other': SimpleNamespace(state='private'),
+        'binary_sensor.link': SimpleNamespace(state='on'),
+    }
+    mapping = mod.parse('192.0.2.2 battery sensor.charge\n192.0.2.2 video_ok binary_sensor.link')
+    assert mod.rows(mapping, states.get, now) == [point(now, battery=21, video_ok=1)]
+    with pytest.raises(ValueError):
+        mod.parse('192.0.2.2 video_ok camera.private')
+    states['binary_sensor.link'].state = 'unavailable'
+    assert mod.rows(mapping, states.get, now) == [point(now, battery=21)]
+    from datetime import datetime, timezone
+
+    states['sensor.charge'].last_reported = datetime.fromtimestamp(now - 700, timezone.utc)
+    assert not mod.rows(mapping, states.get, now)
+    states['sensor.charge'].last_reported = datetime.fromtimestamp(now - 5, timezone.utc)
+    assert mod.rows(mapping, states.get, now) == [point(now - 5, battery=21)]
+
+
+def test_reporting_source_handover_and_delayed_recovery(stack):
+    g = guard(stack)
+    now = int(time.time())
+    g.ingest('vms', [point(now, video_ok=0)], stack.snap, now)
+    g.observe(stack.snap, now + 900)
+    assert len(g.dashboard(stack.snap, now + 900)['findings']) == 2
+    g.ingest('ha', [point(now + 850, video_ok=1)], stack.snap, now + 910)
+    assert not g.dashboard(stack.snap, now + 910)['findings']
+
+
+def test_zabbix_conflict_does_not_block_unrelated_measurements(stack):
+    g = guard(stack)
+    now = int(time.time())
+    g.ingest('ha', [point(now, latency=20)], stack.snap, now)
+    accepted = g.ingest('zabbix', [point(now + 5, latency=15, loss=10)], stack.snap, now + 5)
+    assert accepted['accepted'] == 1
+    checks = g.dashboard(stack.snap, now + 5)['devices'][0]['checks']
+    assert checks['latency']['origin'] == 'ha' and checks['loss']['value'] == 10
+
+
+def test_relay_never_dates_unstamped_archives_as_live_and_revocation_hides_site(stack):
+    from deploy.homeii_relay import convert
+
+    now = int(time.time())
+    ip = '192.0.2.10'
+    assert not convert(
+        'syslog', [{'device': 'a', 'event': 'cfg'}], {'a': ip}, now, fields={'cfg': 'config_changed'}
+    )
+    g = guard(stack)
+    key = g.issue({'kind': 'site', 'label': 'Branch', 'readers': ['ops']})
+    g.revoke(key['id'])
+    assert not g.sites('ops', False)
+    with pytest.raises(EngineError):
+        g.branch(
+            key['id'], {'stamp': now, 'online': 1, 'offline': 0, 'unknown': 0, 'issues': 0, 'total': 1}, now
+        )

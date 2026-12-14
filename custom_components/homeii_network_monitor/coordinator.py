@@ -13,6 +13,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .api import HomeiiApiClient, HomeiiApiClientError
 from .const import DOMAIN
 from .identity import registry_matches
+from .telemetry import parse, rows
 
 
 class HomeiiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -22,6 +23,7 @@ class HomeiiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         client: HomeiiApiClient,
         scan_interval: int,
         entry_id: str,
+        settings=None,
     ) -> None:
         super().__init__(
             hass,
@@ -35,6 +37,8 @@ class HomeiiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._cursor = None
         self._last_targets = None
         self._last_identity_sync = 0
+        self._service_key=(settings or {}).get('service_key','')
+        self._mapping=parse((settings or {}).get('service_entities',''))
 
     async def _sync_identities(self, dashboard):
         targets = dashboard.get('identity_targets')
@@ -86,6 +90,14 @@ class HomeiiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._sync_identities(dashboard)
         except Exception as err:
             self.logger.warning("Device metadata will retry (%s)", type(err).__name__)
+        if self._service_key and self._mapping:
+            try:
+                known={d.get('ip') for d in dashboard.get('devices',[])}
+                readings=[r for r in rows(self._mapping,self.hass.states.get,int(time.time())) if r['ip'] in known]
+                if readings:
+                    await self.client.async_send_metrics(self._service_key,readings)
+            except Exception as err:
+                self.logger.warning("Service observations will retry (%s)",type(err).__name__)
         return {
             "status": dashboard.get("status", {}),
             "devices": dashboard.get("devices", []),

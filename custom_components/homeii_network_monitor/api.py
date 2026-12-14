@@ -48,6 +48,15 @@ class HomeiiApiClient:
         except (ClientError, asyncio.TimeoutError) as err:
             raise HomeiiApiClientError("Identity sync unavailable") from err
 
+    async def async_send_metrics(self, key, rows):
+        try:
+            async with self._session.post(f"{self._base_url}/api/guard/receive", json={'rows':rows},
+                    headers={'Authorization':'Bearer '+key},allow_redirects=False,timeout=5) as response:
+                if response.status!=200:
+                    raise HomeiiApiClientError('Service data rejected')
+        except (ClientError,asyncio.TimeoutError) as err:
+            raise HomeiiApiClientError('Service data unavailable') from err
+
     async def async_fetch_devices(self) -> dict[str, Any]:
         return await self._async_get_json("/api/devices")
 

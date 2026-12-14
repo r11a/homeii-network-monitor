@@ -68,6 +68,15 @@ assert request('/api/engine/rules', {'minutes':12, 'enabled':False, 'severity':1
 assert request('/api/engine/topology')['nodes'][0]['id'] == host['id']
 assert 'metrics' in request('/api/engine/hosts/'+host['id']+'/metrics')
 if not os.environ.get('REQUIRE_PERSISTED'):
+    request('/api/engine/guard/profile/'+host['id'], {'kind':'camera','firmware':'fixture'})
+    key = request('/api/engine/guard/keys', {'kind':'vms','label':'Offline fixture'})
+    sample = {'id':host['id'], 'stamp':int(time.time()), 'values':{'recording_age':1200}}
+    assert request('/api/guard/receive', {'rows':[sample]}, {'Authorization':'Bearer '+key['token']})['accepted'] == 1
+    request('/api/engine/guard/keys/'+key['id']+'/revoke', {})
+guard = request('/api/engine/guard')
+assert any(d['id']==host['id'] and d['kind']=='camera' and d['firmware']=='fixture' for d in guard['devices'])
+assert any(e['host']==host['id'] and e['code']=='recording_age' for e in guard['findings'])
+if not os.environ.get('REQUIRE_PERSISTED'):
     example = request('/api/engine/hosts', {'ip':'127.0.0.2', 'name':'Isolated CI fixture'})
     url = '/api/engine/hosts/' + example['id']
     request(url+'/update', {'ip':'127.0.0.3', 'parent':host['id'], 'group':'Lab'})

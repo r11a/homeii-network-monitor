@@ -18,6 +18,38 @@ beforeEach(() => {
   });
 });
 
+function guardData(){
+  const fallback = api.getMockImplementation();
+  api.mockImplementation(async(path,options) => path === '/engine/guard' ? {
+    scores:{network:{known:1,total:1,value:100},video:{known:0,total:2,value:null},home:{known:0,total:0,value:null},policy:{known:0,total:3,value:null}},
+    devices:[{id:'42',name:'Camera',kind:'camera',ip:'192.0.2.4',checks:{},days:1}],
+    findings:[{id:9,host:'42',name:'Camera',severity:4,code:'recording_age',value:700,limit:300,origin:'vms',opened:1}],
+    fields:{recording_age:{label:['הקלטה','Recording age'],unit:'s',help:['בדוק','Check recording storage']}},
+    profiles:{camera:['recording_age']},sources:{vms:['recording_age']},keys:[],sites:[],closed:[]
+  }:fallback(path,options));
+}
+
+it('shows unknown service coverage and evidence before an operator accepts an incident',async()=>{
+  guardData();
+  render(<ZabbixWorkspace />);
+  fireEvent.click(await screen.findByRole('button',{name:/Security/}));
+  expect(await screen.findByText('0 / 2')).toBeTruthy();
+  fireEvent.click(screen.getByText('Recording age'));
+  expect(await screen.findByText('Check recording storage')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Accept incident'}));
+  await waitFor(()=>expect(api.mock.calls.some(([url,options])=>url==='/engine/guard/9/acknowledge' && JSON.parse(options.body).action==='accept')).toBe(true));
+});
+
+it('keeps installer connections out of viewer mode',async()=>{
+  role='viewer'; guardData();
+  render(<ZabbixWorkspace />);
+  fireEvent.click(await screen.findByRole('button',{name:/Security/}));
+  await screen.findByText('0 / 2');
+  expect(screen.queryByText('Connect sources')).toBeNull();
+  expect(screen.getByRole('button',{name:/Policy/}).disabled).toBe(true);
+  expect(screen.queryByText('Accept incident')).toBeNull();
+});
+
 it('updates an open device dialog when a fresh snapshot reports an outage', async () => {
   render(<ZabbixWorkspace />);
   fireEvent.click(await screen.findByRole('button', { name: /Camera/ }));

@@ -3,6 +3,7 @@ import math
 import re
 import time
 from .zabbix import EngineError, interval_seconds
+from .guard_catalog import FIELDS as SERVICE_FIELDS
 
 FIELDS = {
     'cpu': ('CPU', '%', r'^system\.cpu\.util(?:\[.*\])?$'),
@@ -11,6 +12,11 @@ FIELDS = {
     'in': ('Inbound', 'bps', r'^net\.if\.in\['),
     'out': ('Outbound', 'bps', r'^net\.if\.out\[')
 }
+
+
+for _key in ('ports_down','poe','poe_w','port_errors','load','rssi','clients','disconnects','free_disk','battery','fps','retention','channels_down','jitter'):
+    _field=SERVICE_FIELDS[_key]
+    FIELDS[_key]=(_field['label'][1], _field['unit'], r'(?!)')
 
 
 def device(engine, hostid):
@@ -48,6 +54,21 @@ def metrics(engine, hostid):
     return {'metrics': result}
 
 
+def interface_details(payload):
+    if payload.get('version',2)==3:
+        user=payload.get('username')
+        secrets=[payload.get('auth'),payload.get('privacy')]
+        if (not isinstance(user,str) or not 1<=len(user.strip())<=64 or
+                any(not isinstance(v,str) or not 8<=len(v)<=128 for v in secrets)):
+            raise EngineError('snmp_privacy_required')
+        return {'version':3,'securityname':user.strip(),'securitylevel':2,'authprotocol':3,'privprotocol':1,
+                'authpassphrase':secrets[0],'privpassphrase':secrets[1]}
+    community=payload.get('community')
+    if payload.get('version',2)!=2 or not isinstance(community,str) or not 1<=len(community)<=128:
+        raise EngineError('community_required')
+    return {'version':2,'community':community}
+
+
 def setup_metrics(engine, hostid, payload):
     with engine.lock:
         host = device(engine, hostid)
@@ -69,11 +90,8 @@ def setup_metrics(engine, hostid, payload):
         if interfaces:
             interface = interfaces[0]['interfaceid']
         else:
-            community = payload.get('community')
-            if not isinstance(community, str) or not 1 <= len(community) <= 128:
-                raise EngineError('community_required')
             interface = client.call('hostinterface.create', {'hostid':hostid, 'main':1, 'type':2, 'useip':1,
-                'ip':host['ip'], 'port':'161', 'dns':'', 'details':{'version':2, 'community':community}})['interfaceids'][0]
+                'ip':host['ip'], 'port':'161', 'dns':'', 'details':interface_details(payload)})['interfaceids'][0]
         items = []
         for field, oid in oids.items():
             name, unit, _ = FIELDS[field]

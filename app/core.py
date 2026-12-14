@@ -3903,7 +3903,9 @@ def start_background_workers() -> None:
     if zabbix_enabled():
         from . import core
         from .engine_routes import desk_for
+        from .guard_routes import guard_for
         start_worker("incident_desk", desk_for(core).run, _shutdown_event)
+        start_worker("service_monitor", guard_for(core).run, _shutdown_event)
         return
     start_worker("monitor", monitor_loop)
     start_worker("critical_monitor", critical_monitor_loop)

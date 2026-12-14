@@ -6,6 +6,8 @@
         "description": "Connect to your HOMEii add-on. An identity key shares matching local device names, manufacturers and models with that server. Use a read-only key for status only.",
         "data": {
           "url": "Addon URL",
+          "service_key": "Optional HOMEii service key (ha)",
+          "service_entities": "Optional mappings, e.g. 192.0.2.10 battery sensor.panel_battery",
           "access_token": "HOMEii connection key (8.x)", "scan_interval": "Refresh interval (seconds)"
         }
       },
@@ -14,6 +16,8 @@
         "description": "An identity key shares matching local device names, manufacturers and models with your HOMEii server. Use a read-only key for status only.",
         "data": {
           "url": "Addon URL",
+          "service_key": "Optional HOMEii service key (ha)",
+          "service_entities": "Optional mappings, e.g. 192.0.2.10 battery sensor.panel_battery",
           "access_token": "HOMEii connection key (8.x)", "scan_interval": "Refresh interval (seconds)"
         }
       },
@@ -26,6 +30,7 @@
       }
     },
     "error": {
+      "invalid_service_mapping": "Enter the service key and one line per sensor with IP, metric and entity ID, separated by spaces.",
       "cannot_connect": "Failed to connect to the HOMEii API"
     },
     "abort": {

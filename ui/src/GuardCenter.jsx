@@ -1,0 +1,776 @@
+import { useEffect, useState } from 'react';
+import {
+  Activity,
+  Camera,
+  Check,
+  ChevronDown,
+  House,
+  ShieldCheck,
+  TriangleAlert,
+  Settings2,
+  Network,
+  Building2,
+  ListChecks,
+} from 'lucide-react';
+import { api } from './api';
+import { Pager, Switcher } from './NetworkViews';
+import Connections from './GuardConnections';
+import './guard.css';
+
+const kinds = {
+  camera: ['מצלמה', 'Camera'],
+  recorder: ['מקליט', 'Recorder'],
+  switch: ['מתג', 'Switch'],
+  wifi: ['רשת אלחוטית', 'Wi-Fi'],
+  iot: ['בית חכם', 'Smart home'],
+  server: ['שרת', 'Server'],
+  wan: ['קו אינטרנט', 'Internet'],
+  other: ['כללי', 'General'],
+};
+const bands = {
+  network: [Network, 'רשת', 'Network'],
+  video: [Camera, 'וידאו', 'Video'],
+  home: [House, 'בית חכם', 'Smart home'],
+  policy: [ShieldCheck, 'מדיניות', 'Policy'],
+};
+const names = (l, key) => (kinds[key] ? l(...kinds[key]) : key);
+const fmt = (n) =>
+  n == null ? '—' : new Intl.NumberFormat('en', { maximumFractionDigits: 2, notation: 'compact' }).format(n);
+function reading(v, field, l) {
+  if (v == null) return '—';
+  if (field?.unit === 'bool') return v ? l('כן', 'Yes') : l('לא', 'No');
+  return fmt(v) + ' ' + (field?.unit || '');
+}
+
+function useData(path, reload) {
+  const [data, set] = useState(null);
+  const [error, fail] = useState(false);
+  useEffect(() => {
+    if (!path) return;
+    let gone = false,
+      running = false;
+    const read = async () => {
+      if (running) return;
+      running = true;
+      try {
+        const result = await api(path);
+        if (!gone) {
+          set({ path, result });
+          fail(false);
+        }
+      } catch {
+        if (!gone) fail(true);
+      } finally {
+        running = false;
+      }
+    };
+    read();
+    const timer = setInterval(read, 30000);
+    return () => {
+      gone = true;
+      clearInterval(timer);
+    };
+  }, [path, reload]);
+  return [data?.path === path ? data.result : null, error];
+}
+
+function Scores({ data, l, onSelect, selection, canAcknowledge }) {
+  return (
+    <div className="g-scores">
+      {Object.entries(bands).map(([key, [Icon, he, en]]) => {
+        const s = data.scores[key],
+          v = s.value;
+        return (
+          <button
+            key={key}
+            className={'g-score g-' + key}
+            disabled={key === 'policy' && !canAcknowledge}
+            title={
+              key === 'policy' && !canAcknowledge
+                ? l('פירוט למורשי טיפול בלבד', 'Details for operators only')
+                : undefined
+            }
+            onClick={() => onSelect(key)}
+            aria-pressed={selection === key}
+          >
+            <span className="g-dial" style={{ '--arc': (v || 0) * 3.6 + 'deg' }}>
+              <Icon size={19} />
+            </span>
+            <span>
+              <small>{l(he, en)}</small>
+              <strong dir="ltr">{v == null ? '—' : v + '%'}</strong>
+            </span>
+            <bdi title={l('בדיקות עם מידע מתוך כלל הבדיקות', 'Checks with data out of all checks')} dir="ltr">
+              {s.known} / {s.total}
+            </bdi>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function Finding({ e, data, l, time, act, post, busy, openDevice, add, admin, closed }) {
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState('');
+  const [log, setLog] = useState([]);
+  const [revision, refresh] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    let gone = false;
+    api('/engine/journal?eventid=guard-' + e.id)
+      .then((v) => {
+        if (!gone) setLog(v.entries || []);
+      })
+      .catch(() => {
+        if (!gone) setLog(null);
+      });
+    return () => {
+      gone = true;
+    };
+  }, [open, revision, e.id]);
+  const [prefix, metric] = e.code.includes('.') ? e.code.split('.') : ['', e.code];
+  const f = data.fields[metric];
+  const title =
+    (prefix === 'anomaly'
+      ? l('חריגה · ', 'Unusual · ')
+      : prefix === 'missing'
+        ? l('אין דיווח · ', 'Missing · ')
+        : '') + (f ? l(...f.label) : metric);
+  const device = data.devices.find((d) => d.id === e.host);
+  const change = async (action) => {
+    if (
+      await act(
+        () => post('/engine/guard/' + e.id + '/acknowledge', { action, note: note.trim() }),
+        l('הטיפול עודכן', 'Incident updated')
+      )
+    ) {
+      setNote('');
+      refresh((n) => n + 1);
+    }
+  };
+  return (
+    <article className={'g-case ' + (closed ? 'g-closed' : e.severity >= 4 ? 'g-critical' : '')}>
+      <button className="g-row" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="g-symbol">{closed ? <Check size={18} /> : <TriangleAlert size={18} />}</span>
+        <span className="z-copy">
+          <strong>{title}</strong>
+          <small>
+            <bdi>{e.name}</bdi> · {e.origin}
+          </small>
+        </span>
+        <span className="z-copy">
+          <small>
+            {closed
+              ? l('הסתיים', 'Closed')
+              : e.owner || (e.escalated ? l('בהסלמה', 'Escalated') : l('ממתין לטיפול', 'Unassigned'))}
+          </small>
+          <small>{time(e.closed || e.opened)}</small>
+        </span>
+        <ChevronDown size={16} />
+      </button>
+      {open && (
+        <div className="g-expanded z-stack">
+          <div className="z-toolbar">
+            <small>
+              {l('חומרה', 'Severity')} {e.severity}/5
+            </small>
+            {e.value != null && (
+              <strong>
+                <bdi dir="ltr">{reading(e.value, f, l)}</bdi>
+              </strong>
+            )}
+            {e.baseline != null && (
+              <small>
+                {l('ערך רגיל', 'Baseline')} <bdi dir="ltr">{reading(e.baseline, f, l)}</bdi>
+              </small>
+            )}
+            {e.limit != null && f?.unit !== 'bool' && (
+              <small>
+                {l('סף', 'Threshold')} <bdi dir="ltr">{reading(e.limit, f, l)}</bdi>
+              </small>
+            )}
+            {device && <button onClick={() => openDevice(device)}>{l('כרטיס התקן', 'Open device')}</button>}
+            {e.code === 'new_device' && admin && (
+              <button onClick={() => add('discovery')}>{l('לגילוי', 'Review discovery')}</button>
+            )}
+          </div>
+          <p>
+            {prefix === 'missing'
+              ? l('בדקו שהמקור מחובר וממשיך לדווח.', 'Verify the connection and reporting interval.')
+              : f && l(...f.help)}
+          </p>
+          {prefix === 'anomaly' && (
+            <small>
+              {l(
+                'שתי מדידות רצופות עברו את הסף. נדרשת בדיקה לפני סיווג האירוע.',
+                'Two successive values exceeded the threshold. Verify the cause before classification.'
+              )}
+            </small>
+          )}
+          {log === null && <small>{l('היומן לא זמין', 'Journal unavailable')}</small>}
+          {log
+            ?.filter((r) => r.action === 'note')
+            .map((r, i) => (
+              <small key={i}>
+                <bdi>{r.actor}</bdi> · {time(r.stamp)} · {r.detail}
+              </small>
+            ))}
+          {!closed && (
+            <>
+              <input
+                aria-label={l('הערת טיפול', 'Operator note')}
+                placeholder={l('הערה למשמרת הבאה', 'Shift note')}
+                value={note}
+                maxLength={500}
+                onChange={(ev) => setNote(ev.target.value)}
+              />
+              <div className="z-toolbar">
+                <button className="z-primary" disabled={busy} onClick={() => change('accept')}>
+                  {e.owner ? l('העברה אליי', 'Take over') : l('קבל לטיפול', 'Accept incident')}
+                </button>
+                <button disabled={busy || !note.trim()} onClick={() => change('note')}>
+                  {l('שמירת הערה', 'Save note')}
+                </button>
+                {f?.rule === 'event' && (
+                  <button disabled={busy || !note.trim()} onClick={() => change('close')}>
+                    {l('סגירה עם הסבר', 'Close with note')}
+                  </button>
+                )}
+              </div>
+              <small>
+                {f?.rule === 'event'
+                  ? l('לסיום בדיקה יש לתעד מסקנה.', 'Document the outcome to close.')
+                  : l('ייסגר אוטומטית במדידה תקינה מהמקור.', 'Closes on a healthy reading from the source.')}
+              </small>
+            </>
+          )}
+        </div>
+      )}
+    </article>
+  );
+}
+
+function Cases(props) {
+  const { data, l } = props;
+  const [closed, toggle] = useState(false);
+  const [q, set] = useState('');
+  const [page, go] = useState(1);
+  const rows = (closed ? data.closed : data.findings).filter((e) =>
+    [e.name, e.origin, e.owner, e.code, ...(data.fields[e.code.split('.').at(-1)]?.label || [])]
+      .join(' ')
+      .toLowerCase()
+      .includes(q.trim().toLowerCase())
+  );
+  const current = Math.min(page, Math.max(1, Math.ceil(rows.length / 12)));
+  return (
+    <>
+      <div className="z-between">
+        <input
+          type="search"
+          aria-label={l('חיפוש אירוע', 'Find incident')}
+          placeholder={l('התקן, סוג או מטפל', 'Device, issue or owner')}
+          value={q}
+          onChange={(ev) => {
+            set(ev.target.value);
+            go(1);
+          }}
+        />
+        <button
+          onClick={() => {
+            toggle(!closed);
+            go(1);
+          }}
+        >
+          {closed ? l('אירועים פתוחים', 'Open cases') : l('היסטוריה', 'History')}
+        </button>
+      </div>
+      <div className="g-list">
+        {rows.slice((current - 1) * 12, current * 12).map((e) => (
+          <Finding key={e.id} {...props} e={e} closed={closed} />
+        ))}
+        {!rows.length && (
+          <div className="z-empty">
+            <ListChecks />
+            {q
+              ? l('אין התאמות', 'No matches')
+              : closed
+                ? l('אין אירועים סגורים', 'No closed cases')
+                : l('אין כרגע אירועים פתוחים במקורות המדווחים', 'No open cases from reporting sources')}
+          </div>
+        )}
+      </div>
+      {closed && <small>{l('מוצגים עד 100 האירועים האחרונים שנסגרו.', 'Up to 100 recently closed cases.')}</small>}
+      <Pager page={current} total={rows.length} size={12} l={l} onChange={go} />
+    </>
+  );
+}
+
+function Trend({ host, metric, l, field }) {
+  const [history, error] = useData('/engine/guard/history/' + host + '/' + metric, 0);
+  if (error || !history?.points?.length)
+    return (
+      <small>
+        {error ? l('המדידות אינן זמינות', 'Readings unavailable') : l('אין היסטוריה עדיין', 'No history yet')}
+      </small>
+    );
+  const values = history.points.map((p) => p[1]),
+    hi = Math.max(...values),
+    lo = Math.min(...values);
+  const last = history.points.at(-1)[0],
+    start = history.points[0][0];
+  const x = (t) => 4 + (392 * (t - start)) / Math.max(3600, last - start);
+  const y = (v) => (hi === lo ? 32 : 55 - (46 * (v - lo)) / (hi - lo));
+  return (
+    <div className="g-trend" dir="ltr">
+      <svg viewBox="0 0 400 64" role="img" aria-label={l('ממוצעים לשעה', 'Hourly means')}>
+        <path
+          d={history.points
+            .map(([t, v], i, p) => (i && t - p[i - 1][0] === 3600 ? 'L' : 'M') + x(t) + ' ' + y(v))
+            .join(' ')}
+          stroke="currentColor"
+          fill="none"
+          strokeWidth="1.6"
+        />
+        {history.points.map(([t, v]) => (
+          <circle key={t} cx={x(t)} cy={y(v)} r={values.length > 80 ? 1 : 2} fill="currentColor">
+            <title>
+              {new Date(t * 1000).toLocaleString()} · {reading(v, field, l)}
+            </title>
+          </circle>
+        ))}
+      </svg>
+      <small>
+        {new Date(start * 1000).toLocaleDateString()} – {new Date(last * 1000).toLocaleDateString()} · {fmt(lo)} –{' '}
+        {reading(hi, field, l)}
+      </small>
+    </div>
+  );
+}
+
+function Checks({ d, l, data, time, keys, admin, post, busy, act }) {
+  const [metric, pick] = useState('');
+  const [kind, choose] = useState(d.kind);
+  const fields = keys || Object.keys(d.checks);
+  return (
+    <div className="z-stack">
+      <div className="g-readings">
+        {fields.map((key) => {
+          const check = d.checks[key],
+            f = data.fields[key];
+          if (!f || !check) return null;
+          return (
+            <button
+              key={key}
+              className={check.passed === false ? 'g-fail' : ''}
+              aria-pressed={metric === key}
+              onClick={() => pick(metric === key ? '' : key)}
+            >
+              <small>{l(...f.label)}</small>
+              <strong>
+                <bdi>{reading(check.value, f, l)}</bdi>
+              </strong>
+              <small>
+                {check.value == null
+                  ? check.stamp
+                    ? l('דיווח ישן', 'Stale')
+                    : l('אין דיווח', 'No report')
+                  : check.origin}
+              </small>
+            </button>
+          );
+        })}
+      </div>
+      {metric && d.checks[metric] && (
+        <div className="z-copy">
+          <strong>{l(...data.fields[metric].label)}</strong>
+          <small>{l(...data.fields[metric].help)}</small>
+          <small>
+            {l('דיווח אחרון', 'Last report')} · {time(d.checks[metric].stamp)}
+          </small>
+          {d.checks[metric].days != null && (
+            <small>
+              {l('למידה לפי ממוצעים יומיים', 'Learning from daily means')} · {d.checks[metric].days} / 14{' '}
+              {l('ימים נדרשים בחלון של 30 יום', 'days required in a 30-day window')}
+            </small>
+          )}
+          {d.checks[metric].stamp > 0 && <Trend host={d.id} metric={metric} {...{ l }} field={data.fields[metric]} />}
+        </div>
+      )}
+      {d.ports?.length > 0 && (
+        <details>
+          <summary>
+            {l('פורטים פעילים והספק', 'Port states and power')} · {d.ports.length}
+          </summary>
+          <div className="g-readings">
+            {d.ports.map((p) => (
+              <div key={p.port} className={p.required && !p.up ? 'g-fail' : ''}>
+                <bdi>
+                  {p.port} · {p.up ? 'UP' : 'DOWN'}
+                </bdi>
+                <small>
+                  {p.watts} W · {p.errors} {l('שגיאות בדקה', 'errors/min')}
+                </small>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+      {d.firmware && (
+        <small>
+          {l('קושחה מדווחת על ידי המתקין', 'Installer supplied firmware')} · <bdi>{d.firmware}</bdi>
+        </small>
+      )}
+      {admin && (
+        <details>
+          <summary>{l('התאמת סוג וספי התראה', 'Profile and thresholds')}</summary>
+          <form
+            key={d.id + kind}
+            onSubmit={(ev) => {
+              ev.preventDefault();
+              const form = new FormData(ev.currentTarget);
+              const limits = {};
+              for (const [key, v] of form) if (key !== 'firmware' && v !== '') limits[key] = Number(v);
+              act(
+                () => post('/engine/guard/profile/' + d.id, { kind, firmware: form.get('firmware'), limits }),
+                l('הפרופיל נשמר', 'Profile saved')
+              );
+            }}
+          >
+            <label>
+              {l('פרופיל ניטור', 'Monitoring profile')}
+              <select value={kind} onChange={(ev) => choose(ev.target.value)}>
+                {Object.keys(data.profiles).map((k) => (
+                  <option value={k} key={k}>
+                    {names(l, k)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              {l('גרסת קושחה', 'Firmware version')}
+              <input dir="ltr" name="firmware" defaultValue={d.firmware || ''} maxLength={80} />
+            </label>
+            <small>
+              {l(
+                'שדה ריק משתמש בברירת המחדל. ספים נבדקים בדיווח הבא.',
+                'Leave blank for defaults. Thresholds apply on the next reading.'
+              )}
+            </small>
+            <div className="z-pair">
+              {[
+                ...new Set([
+                  ...(data.profiles[kind] || []),
+                  ...Object.keys(d.checks).filter((k) => d.checks[k].stamp),
+                ]),
+              ]
+                .filter((k) => data.fields[k]?.unit !== 'bool')
+                .map((k) => {
+                  const f = data.fields[k];
+                  return (
+                    <label key={k}>
+                      {l(...f.label)} · {f.rule === 'min' ? l('מינימום', 'Min') : l('מקסימום', 'Max')} {f.unit}
+                      <input
+                        name={k}
+                        dir="ltr"
+                        type="number"
+                        step="any"
+                        defaultValue={d.limits?.[k] ?? ''}
+                        placeholder={String(f.limit ?? '—')}
+                      />
+                    </label>
+                  );
+                })}
+            </div>
+            <button disabled={busy} className="z-primary">
+              {l('שמירת פרופיל', 'Save profile')}
+            </button>
+          </form>
+        </details>
+      )}
+    </div>
+  );
+}
+
+export function DeviceServices({ device, ...props }) {
+  const { l, reload, stale } = props;
+  const [open, set] = useState(false);
+  const [data, error] = useData(open ? '/engine/guard?host=' + device.id : '', reload);
+  const d = data?.devices?.[0];
+  return (
+    <details
+      onToggle={(ev) => {
+        if (ev.target === ev.currentTarget) set(ev.currentTarget.open);
+      }}
+    >
+      <summary>{l('מצב שירותים ואבטחה', 'Services and security')}</summary>
+      {open &&
+        (error || stale || data?.stale ? (
+          <small>{l('הדיווח אינו עדכני', 'Measurements unavailable')}</small>
+        ) : d ? (
+          <Checks {...props} d={d} data={data} />
+        ) : (
+          <small>{l('טוען…', 'Loading…')}</small>
+        ))}
+    </details>
+  );
+}
+
+function Services({ scope, ...props }) {
+  const { l, data, openDevice } = props;
+  const [query, set] = useState('');
+  const [selected, pick] = useState('');
+  const [page, go] = useState(1);
+  const checks = (d) =>
+    Object.keys(d.checks).filter((k) =>
+      scope === 'policy'
+        ? ['policy_ok', 'supported', 'patch_ok', 'kev'].includes(k)
+        : scope === 'video' || scope === 'home'
+          ? data.profiles[d.kind].includes(k)
+          : true
+    );
+  const rows = data.devices.filter(
+    (d) =>
+      (scope !== 'video' || ['camera', 'recorder'].includes(d.kind)) &&
+      (scope !== 'home' || d.kind === 'iot') &&
+      [d.name, d.ip, names(l, d.kind)].join(' ').toLowerCase().includes(query.toLowerCase())
+  );
+  const current = Math.min(page, Math.max(1, Math.ceil(rows.length / 12)));
+  return (
+    <>
+      <input
+        type="search"
+        value={query}
+        placeholder={l('שם, כתובת או סוג ציוד', 'Name, IP or device type')}
+        aria-label={l('חיפוש שירות', 'Search services')}
+        onChange={(e) => {
+          set(e.target.value);
+          go(1);
+        }}
+      />
+      <div className="g-list">
+        {rows.slice((current - 1) * 12, current * 12).map((d) => {
+          const keys = checks(d),
+            known = keys.filter((k) => d.checks[k].value != null).length;
+          const fail = scope === 'network' ? d.network === false : keys.some((k) => d.checks[k].passed === false);
+          const expanded = selected === d.id;
+          return (
+            <article key={d.id}>
+              <button className="g-row" aria-expanded={expanded} onClick={() => pick(expanded ? '' : d.id)}>
+                <span className={'g-symbol ' + (fail ? 'g-fail' : '')}>
+                  {fail ? <TriangleAlert size={17} /> : <Activity size={17} />}
+                </span>
+                <span className="z-copy">
+                  <strong dir="auto">{d.name}</strong>
+                  <small>
+                    <bdi>{d.ip}</bdi> · {names(l, d.kind)}
+                  </small>
+                </span>
+                <small>
+                  {scope === 'network' ? (
+                    d.network == null ? (
+                      '—'
+                    ) : d.network ? (
+                      l('זמין', 'Online')
+                    ) : (
+                      l('מנותק', 'Offline')
+                    )
+                  ) : (
+                    <bdi dir="ltr">
+                      {known} / {keys.length}
+                    </bdi>
+                  )}
+                </small>
+                <ChevronDown size={16} />
+              </button>
+              {expanded && (
+                <div className="g-expanded z-stack">
+                  <Checks {...props} d={d} keys={keys} />
+                  <button onClick={() => openDevice(d)}>{l('כרטיס התקן', 'Open device')}</button>
+                </div>
+              )}
+            </article>
+          );
+        })}
+        {!rows.length && (
+          <p className="z-empty">
+            {l(
+              'אין התקנים תואמים. ניתן לעדכן פרופיל בכרטיס התקן.',
+              'No matching devices. Assign a profile on a device card.'
+            )}
+          </p>
+        )}
+      </div>
+      <Pager page={current} size={12} total={rows.length} onChange={go} l={l} />
+    </>
+  );
+}
+
+function Sites({ data, l, time, days, setDays }) {
+  const download = () => {
+    const csv = [
+      ['Customer', 'Site', 'Days', 'Measured availability %', 'Coverage %', 'Target %', 'Last report UTC', 'Stale'],
+      ...data.sites.map((s) => [
+        s.customer,
+        s.label,
+        days,
+        s.availability ?? '',
+        s.coverage,
+        s.target,
+        s.updated ? new Date(s.updated * 1000).toISOString() : '',
+        s.late,
+      ]),
+    ];
+    const text = csv
+      .map((row) =>
+        row
+          .map(
+            (v) =>
+              '"' +
+              String(v)
+                .replace(/^\s*[=+@-]/, "'$&")
+                .replaceAll('"', '""') +
+              '"'
+          )
+          .join(',')
+      )
+      .join('\r\n');
+    const url = URL.createObjectURL(new Blob(['\uFEFF' + text], { type: 'text/csv;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.download = 'HOMEii-sites-' + days + '.csv';
+    a.href = url;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
+  return (
+    <>
+      <div className="z-between">
+        <Switcher
+          l={l}
+          label={l('תקופה', 'Period')}
+          items={[1, 7, 30].map((n) => [n, n + ' ' + l('ימים', 'days')])}
+          value={days}
+          onChange={setDays}
+        />
+        <button disabled={!data.sites.length} onClick={download}>
+          {l('ייצוא דוח', 'Export report')} · CSV
+        </button>
+      </div>
+      <p>
+        {l(
+          'הזמינות מחושבת לפי הדיווחים שהתקבלו. כיסוי חלקי אינו אישור עמידה ביעד.',
+          'Availability uses reported samples. Partial coverage cannot certify SLA compliance.'
+        )}
+      </p>
+      {!data.sites.length && (
+        <div className="z-empty">
+          {l(
+            'אין אתרים מקושרים לחשבון. המתקין יכול לצרף אתר בחיבורים.',
+            'No sites linked to your account. An installer can pair a site in Connections.'
+          )}
+        </div>
+      )}
+      {data.sites.map((s) => (
+        <article className="z-section z-stack" key={s.id}>
+          <div className="z-between">
+            <strong>{[s.customer, s.label].filter(Boolean).join(' · ')}</strong>
+            <span className={s.late ? 'z-late' : ''}>
+              {s.late ? l('אין דיווח עדכני', 'No current report') : time(s.updated)}
+            </span>
+          </div>
+          <div className="g-readings">
+            {[
+              [l('זמינות נמדדת', 'Measured uptime'), s.availability],
+              [l('יעד', 'Target'), s.target],
+              [l('כיסוי', 'Coverage'), s.coverage],
+              [l('אירועים', 'Issues'), s.late ? null : s.issues],
+            ].map(([k, v], i) => (
+              <div key={k}>
+                <small>{k}</small>
+                <strong>{v == null ? '—' : v + (i < 3 ? '%' : '')}</strong>
+              </div>
+            ))}
+          </div>
+          {s.availability != null && s.availability < s.target && (
+            <small className="z-late">
+              {l('הזמינות הנמדדת נמוכה מהיעד', 'Measured availability is below target')}
+            </small>
+          )}
+          <small>
+            {l('דיווח אחרון', 'Last report')} · {time(s.updated)} · {s.online ?? '—'} / {s.total ?? '—'}{' '}
+            {l('זמינים', 'online')}
+          </small>
+        </article>
+      ))}
+    </>
+  );
+}
+
+export default function GuardCenter(props) {
+  const { l, admin, canAcknowledge, reload, stale } = props;
+  const [tab, show] = useState(canAcknowledge ? 'queue' : 'services');
+  const [scope, select] = useState('');
+  const [days, setDays] = useState(30);
+  const [data, error] = useData('/engine/guard' + (days === 30 ? '' : '?days=' + days), reload);
+  const sections = [
+    ...(canAcknowledge ? [['queue', l('לטיפול', 'Queue'), ListChecks]] : []),
+    ['services', l('שירותים', 'Services'), Activity],
+    ['sites', l('אתרים', 'Sites'), Building2],
+    ...(admin ? [['sources', l('חיבור מקורות', 'Connect sources'), Settings2]] : []),
+  ];
+  if (!data?.scores)
+    return (
+      <div className="z-empty" role="status">
+        {error ? l('טעינת המרכז נכשלה', 'Could not load service status') : l('טוען…', 'Loading…')}
+      </div>
+    );
+  const outdated = stale || error || data.stale;
+  return (
+    <section className="g-center z-stack">
+      <div className="z-between">
+        <h1>{l('אבטחה ושירותים', 'Security & services')}</h1>
+        <small>
+          {l('עדכון אחרון', 'Last update')} · {props.time(data.updated)}
+        </small>
+      </div>
+      {outdated ? (
+        <div className="z-warning" role="alert">
+          {l('אין נתונים עדכניים. ציוני האתר הושהו.', 'Site scores suspended because data is stale.')}
+        </div>
+      ) : (
+        <>
+          <Scores
+            {...{ data, l }}
+            selection={scope}
+            canAcknowledge={canAcknowledge}
+            onSelect={(key) => {
+              select(key === scope ? '' : key);
+              show('services');
+            }}
+          />
+          <small className="g-help">
+            {l(
+              'הציון מתייחס לבדיקות שדיווחו בלבד. המספרים מציגים כיסוי. בחרו מדד לפירוט.',
+              'Scores use reported checks only. Counts show coverage. Select a score for details.'
+            )}
+          </small>
+        </>
+      )}
+      <div className="g-tabs">
+        <Switcher
+          label={l('תצוגת אבטחה', 'Security view')}
+          items={sections}
+          value={tab}
+          onChange={(key) => {
+            select('');
+            show(key);
+          }}
+        />
+      </div>
+      {tab === 'queue' && canAcknowledge && <Cases {...props} data={data} />}
+      {tab === 'services' && !outdated && <Services key={scope} {...props} scope={scope} data={data} />}
+      {tab === 'sites' && !error && <Sites {...props} {...{ data, days, setDays }} />}
+      {tab === 'sources' && admin && <Connections {...props} data={data} />}
+    </section>
+  );
+}

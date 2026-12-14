@@ -383,6 +383,19 @@ async def enforce_api_permissions(request: Request, call_next):
             return JSONResponse({"error": str(exc)}, status_code=code)
         return None
 
+    if path.startswith('/api/guard/'):
+        from app.guard_routes import guard_for
+        access = {'/api/guard/receive':'POST', '/api/guard/export':'GET'}
+        if not zabbix_enabled() or access.get(path) != request.method:
+            return JSONResponse({'error':'permission_denied'},status_code=403)
+        key = await run_in_threadpool(guard_for(_engine_core).authorize,
+            request.headers.get('authorization',''),path.endswith('/export'))
+        if not key:
+            return JSONResponse({'error':'permission_denied'},status_code=403)
+        request.state.guard_key = key
+        request.state.audit_actor = {'username':key['kind'],'role':'telemetry'}
+        return await call_next(request)
+
     if path == '/api/ha/identities':
         from app.engine_routes import valid_ha_token
         if (request.method != 'POST' or not zabbix_enabled() or
@@ -1908,5 +1921,7 @@ async def api_save_networks_post(request: Request):
 import app.core as _engine_core
 from app.engine_routes import register_engine_routes
 register_engine_routes(app, _engine_core, require_role)
+from app.guard_routes import register_guard
+register_guard(app, _engine_core, require_role)
 
 

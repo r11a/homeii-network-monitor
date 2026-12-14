@@ -9,6 +9,7 @@ from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import HomeiiApiClient, HomeiiApiClientError
+from .telemetry import parse
 from .const import CONF_DEVICE_ENTITIES, CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL, DEFAULT_URL, DOMAIN
 
 
@@ -20,11 +21,16 @@ class HomeiiNetworkMonitorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._pending_dashboard = None
 
     @staticmethod
-    def _schema(default_url: str, default_interval: int, token: str = '') -> vol.Schema:
+    def _schema(default_url: str, default_interval: int, token: str = '', previous=None) -> vol.Schema:
+        previous=previous or {}
         return vol.Schema(
             {
                 vol.Required(CONF_URL, default=default_url): str,
                 vol.Optional('access_token', default=token): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
+                vol.Optional('service_key',default=previous.get('service_key','')): selector.TextSelector(
+                    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
+                vol.Optional('service_entities',default=previous.get('service_entities','')): selector.TextSelector(
+                    selector.TextSelectorConfig(multiline=True)),
                 vol.Required(
                     CONF_SCAN_INTERVAL,
                     default=default_interval,
@@ -33,12 +39,25 @@ class HomeiiNetworkMonitorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
     async def _validate(self, user_input):
+        try:
+            mapping=parse(user_input.get('service_entities',''))
+            key=user_input.get('service_key','')
+            if bool(mapping)!=bool(key) or (key and not key.startswith('hm.')):
+                raise ValueError
+        except ValueError as err:
+            raise HomeiiApiClientError('invalid_service_mapping') from err
         client = HomeiiApiClient(
             user_input[CONF_URL],
             async_get_clientsession(self.hass),
             user_input.get('access_token', ''),
         )
-        return await client.async_fetch_dashboard()
+        dashboard = await client.async_fetch_dashboard()
+        if mapping:
+            known = {d.get('ip') for d in dashboard.get('devices', [])}
+            fields = dashboard.get('service_fields', [])
+            if any(ip not in known or metric not in fields for ip, metric in mapping):
+                raise HomeiiApiClientError('invalid_service_mapping')
+        return dashboard
 
     async def async_step_user(self, user_input=None):
         errors = {}
@@ -46,14 +65,16 @@ class HomeiiNetworkMonitorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             try:
                 dashboard = await self._validate(user_input)
-            except HomeiiApiClientError:
-                errors["base"] = "cannot_connect"
+            except HomeiiApiClientError as err:
+                errors["base"] = "invalid_service_mapping" if str(err)=="invalid_service_mapping" else "cannot_connect"
             else:
                 await self.async_set_unique_id(DOMAIN)
                 self._abort_if_unique_id_configured()
                 self._pending_data = {
                     CONF_URL: user_input[CONF_URL].rstrip("/"),
                     'access_token': user_input.get('access_token', ''),
+                    'service_key':user_input.get('service_key',''),
+                    'service_entities':user_input.get('service_entities',''),
                     CONF_SCAN_INTERVAL: user_input[CONF_SCAN_INTERVAL],
                 }
                 self._pending_dashboard = dashboard
@@ -94,14 +115,16 @@ class HomeiiNetworkMonitorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             try:
                 await self._validate(user_input)
-            except HomeiiApiClientError:
-                errors["base"] = "cannot_connect"
+            except HomeiiApiClientError as err:
+                errors["base"] = "invalid_service_mapping" if str(err)=="invalid_service_mapping" else "cannot_connect"
             else:
                 return self.async_update_reload_and_abort(
                     entry,
                     data_updates={
                         CONF_URL: user_input[CONF_URL].rstrip("/"),
                         'access_token': user_input.get('access_token', ''),
+                        'service_key':user_input.get('service_key',''),
+                        'service_entities':user_input.get('service_entities',''),
                         CONF_SCAN_INTERVAL: user_input[CONF_SCAN_INTERVAL],
                     },
                 )
@@ -111,6 +134,7 @@ class HomeiiNetworkMonitorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 entry.data.get(CONF_URL, DEFAULT_URL),
                 int(entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)),
                 entry.data.get('access_token', ''),
+                entry.data,
             ),
             errors=errors,
         )
