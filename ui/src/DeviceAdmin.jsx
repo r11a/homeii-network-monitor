@@ -11,6 +11,7 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
   const [page, go] = useState(1);
   const [error, fail] = useState('');
   const [saved, count] = useState(0);
+  const [scope, setScope] = useState('all');
   const matched = (d) => Object.keys(d.changes).length > 0;
   useEffect(() => {
     let canceled = false;
@@ -20,6 +21,7 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
         const priority = (d) => (matched(d) ? 0 : d.candidate ? 1 : 2);
         const rows = result.rows.sort((a, b) => priority(a) - priority(b));
         setData({ ...result, rows });
+        setScope('all');
         select(rows.filter(matched).map((d) => d.id));
       })
       .catch(() => {
@@ -37,22 +39,30 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
           : l('בודק את המלאי…', 'Checking inventory…')}
       </p>
     );
-  const rows = data.rows;
+  const incomplete = (d) =>
+    d.uncategorized || d.conflict || !d.manufacturer || d.inferred_maker || !d.model || !d.name || d.name === d.ip;
+  const filters = {
+    all: () => true,
+    gaps: incomplete,
+    conflict: (d) => d.conflict,
+    ready: matched,
+  };
+  const rows = data.rows.filter(filters[scope]);
   const current = Math.min(page, Math.max(1, Math.ceil(rows.length / 12)));
   const apply = async () => {
     setBusy(true);
     fail('');
-    const done = new Set();
+    const done = new Map();
     try {
       for (const { id, ip, mac, name, groups, changes, candidate } of rows) {
         if (!selected.includes(id)) continue;
         try {
-          await post('/engine/hosts/' + id + '/update', {
+          const edit = {
             ...changes,
             ...(!Object.keys(changes).length && candidate ? { group: candidate } : {}),
-            expected: { ip, mac, name, groups },
-          });
-          done.add(id);
+          };
+          await post('/engine/hosts/' + id + '/update', { ...edit, expected: { ip, mac, name, groups } });
+          done.set(id, edit);
           count((n) => n + 1);
         } catch (e) {
           fail(ip + ' · ' + explain(e.message));
@@ -60,7 +70,19 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
         }
       }
     } finally {
-      setData({ ...data, rows: rows.filter((d) => !done.has(d.id)) });
+      setData({
+        ...data,
+        rows: data.rows.map((d) => {
+          const edit = done.get(d.id);
+          if (!edit) return d;
+          return {
+            ...d,
+            name: edit.name || d.name,
+            changes: {},
+            ...(edit.group ? { groups: [edit.group], uncategorized: false, candidate: '' } : {}),
+          };
+        }),
+      });
       select(selected.filter((id) => !done.has(id)));
       setBusy(false);
       if (done.size) refresh();
@@ -76,9 +98,61 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
           reload((n) => n + 1);
         }}
       />
+      {!!data.rows.length && (
+        <>
+          <div className="z-pair">
+            {[
+              [l('קטגוריה משויכת', 'Categorized'), (d) => !d.uncategorized],
+              [l('שם תצוגה', 'Named'), (d) => d.name && d.name !== d.ip],
+              [l('יצרן מדווח', 'Reported maker'), (d) => d.manufacturer && !d.inferred_maker],
+              [l('דגם', 'Model'), (d) => d.model],
+            ].map(([label, present]) => {
+              const total = data.rows.length;
+              const n = data.rows.filter((d) => !d.conflict && present(d)).length;
+              return (
+                <div className="z-copy" key={label}>
+                  <small>
+                    {label} ·{' '}
+                    <bdi>
+                      {n}/{total}
+                    </bdi>
+                  </small>
+                  <progress
+                    aria-label={label}
+                    value={n}
+                    max={total}
+                    style={{ width: '100%', height: 6, accentColor: '#b38b71' }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+          <select
+            aria-label={l('סינון זיהויים', 'Filter identity review')}
+            value={scope}
+            disabled={busy}
+            onChange={(e) => {
+              setScope(e.target.value);
+              go(1);
+              select([]);
+            }}
+          >
+            {Object.entries({
+              all: l('כל המלאי', 'All inventory'),
+              gaps: l('מידע חסר', 'Missing information'),
+              conflict: l('סתירות בזיהוי', 'Identity conflicts'),
+              ready: l('הצעות לעדכון', 'Suggested updates'),
+            }).map(([key, label]) => (
+              <option key={key} value={key}>
+                {label} · {data.rows.filter(filters[key]).length}
+              </option>
+            ))}
+          </select>
+        </>
+      )}
       <small>
         {l(
-          'המערכת משלימה שמות שמוצגים ככתובת IP וקטגוריות ברירת מחדל. הצעה לפי יצרן בלבד דורשת בחירה ידנית.',
+          'ההצעות מיועדות לשמות שמוצגים ככתובת IP ולקבוצות ברירת מחדל כולל ״לזיהוי״. הצעה לפי יצרן בלבד דורשת בחירה ידנית.',
           'Only IP labels and default categories can change. Vendor hints require manual selection.'
         )}
       </small>
@@ -106,13 +180,16 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
       {error && <p role="alert">{error}</p>}
       {rows.slice((current - 1) * 12, current * 12).map((d) => {
         const hint = !matched(d) && d.candidate;
-        const state = d.identity_changed
-          ? l('כתובת חומרה השתנתה', 'Hardware address changed')
-          : matched(d)
-            ? l('זיהוי לפי שם או דגם', 'Name or model match')
-            : hint
-              ? l('הערכה לפי יצרן', 'Vendor estimate')
-              : l('ללא שינוי', 'Unchanged');
+        const state =
+          d.conflict && !d.identity_changed
+            ? l('סתירה בין מקורות', 'Sources disagree')
+            : d.identity_changed
+              ? l('כתובת חומרה השתנתה', 'Hardware address changed')
+              : matched(d)
+                ? l('זיהוי לפי שם או דגם', 'Name or model match')
+                : hint
+                  ? l('הערכה לפי יצרן', 'Vendor estimate')
+                  : l('ללא שינוי', 'Unchanged');
         return (
           <label className="z-checkbox z-bulk" key={d.id}>
             <input

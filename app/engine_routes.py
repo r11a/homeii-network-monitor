@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from .config import APP_VERSION
-from .device_identity import discovery_identity, neighbors, targets
+from .device_identity import discovery_identity, neighbors, targets, default_group
 from .device_metrics import metrics, setup_metrics
 from .incident_desk import IncidentDesk
 from .video_inventory import enrich_video, inventory, load
@@ -208,6 +208,13 @@ def register_engine_routes(app, core, require_role):
     async def change_rules(request: Request):
         return await run_in_threadpool(desk.rules, await body(request))
 
+    @app.get('/api/engine/service-metrics')
+    def service_metrics(request: Request):
+        from .guard_routes import can_review
+        if not can_review(require_role(request,'admin','user','control','viewer')):
+            return JSONResponse({'error':'permission_denied'},status_code=403)
+        return desk.service_metrics()
+
     @app.get('/api/engine/journal')
     def journal(request: Request, eventid: str = '', page: int = Query(1, ge=1, le=1000000)):
         actor = require_role(request, 'admin', 'user', 'control', 'viewer')
@@ -285,9 +292,9 @@ def register_engine_routes(app, core, require_role):
                 if not host or not host['managed']:
                     raise EngineError('host_not_found')
                 d = enrich({'devices':[host]})['devices'][0]
-                if (d['identity_changed'] or data['expected'] != {k:d[k] for k in ('ip','mac','name','groups')}
+                if (d['identity_changed'] or d.get('video_conflict') or data['expected'] != {k:d[k] for k in ('ip','mac','name','groups')}
                         or ('name' in data and d['name'] != d['ip'])
-                        or ('group' in data and d['groups'] not in ([], ['HOMEii']))):
+                        or ('group' in data and not default_group(d['groups']))):
                     raise EngineError('identity_changed')
                 return engine.update_host(hostid, {k:data[k] for k in ('name','group') if k in data})
         return await run_in_threadpool(apply_review)

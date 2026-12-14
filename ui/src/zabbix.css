@@ -124,6 +124,8 @@
   .z-case .z-stack { gap:10px; }
   .z-log { padding-inline-start:12px; border-inline-start:2px solid var(--z-wire); }
   .z-impact { margin-top:8px; font-size:13px; }
+  .z-diagnosis { display:block; padding-inline-start:10px; border-inline-start:2px solid #ba8b68; margin-block:8px; line-height:1.6; }
+  .z-diagnosis button { font-size:inherit; padding:3px 8px; margin-inline-start:6px; }
   .z-telemetry { display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(min(134px,100%),1fr)); }
   .z-telemetry>div { padding:12px; border-radius:16px; background:var(--z-panel); }
   .z-telemetry bdi { font-size:21px; }

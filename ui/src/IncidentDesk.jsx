@@ -91,6 +91,85 @@ export function IncidentRules({ l, post, act, busy }) {
   );
 }
 
+export function ShiftSummary({ events, l, stale, truncated, onFilter }) {
+  const [open, toggle] = useState(false);
+  const [report, set] = useState(null);
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    set(null);
+    api('/engine/service-metrics')
+      .then((result) => {
+        if (!cancelled) set(result);
+      })
+      .catch(() => {
+        if (!cancelled) set(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+  const active = events.filter((e) => !e.suppressed && !e.related_to);
+  const unattended = active.filter((e) => !e.owner).length;
+  const late = active.filter((e) => e.escalated && !e.acknowledged).length;
+  const measured = (value, n) => (n && Number.isFinite(value) ? duration(value, l) + ' · ' + n : '—');
+  return (
+    <details className="z-section" onToggle={(e) => toggle(e.currentTarget.open)}>
+      <summary>
+        {l('העברת משמרת', 'Shift handover')}
+        {!stale &&
+          !truncated &&
+          ' · ' + unattended + ' ' + l('ללא אחראי', 'unassigned') + ' · ' + late + ' ' + l('בהסלמה', 'escalated')}
+      </summary>
+      <div className="z-stack">
+        {stale || truncated ? (
+          <small>{l('תמונת התקלות חלקית או לא עדכנית', 'Partial or outdated incident data')}</small>
+        ) : (
+          <div className="z-linked">
+            <button onClick={() => onFilter('unassigned')}>
+              {l('ללא אחראי', 'Unassigned')} · {unattended}
+            </button>
+            <button onClick={() => onFilter('late')}>
+              {l('ממתינות אחרי הסלמה', 'Escalated and waiting')} · {late}
+            </button>
+          </div>
+        )}
+        {report === false ? (
+          <small role="alert">{l('מדדי הטיפול אינם זמינים', 'Service metrics unavailable')}</small>
+        ) : (
+          report && (
+            <>
+              <strong>
+                {l('תקלות רשת שנפתחו בשבעת הימים האחרונים', 'Network incidents opened in the last seven days')} ·{' '}
+                {report.total}
+              </strong>
+              <div className="z-pair">
+                <span>
+                  {l('זמן ממוצע לקבלה', 'Mean time to acknowledge')}
+                  <br />
+                  <b>{measured(report.response, report.acknowledged)}</b>
+                </span>
+                <span>
+                  {l('זמן ממוצע להתאוששות', 'Mean time to recover')}
+                  <br />
+                  <b>{measured(report.recovery, report.recovered)}</b>
+                </span>
+              </div>
+              <small>
+                {l(
+                  'לצד כל ממוצע מוצג מספר המקרים שנמדדו. הסלמות',
+                  'Each mean includes its sample count. Escalations'
+                )}{' '}
+                · {report.escalations}
+              </small>
+            </>
+          )
+        )}
+      </div>
+    </details>
+  );
+}
+
 export function IncidentDetails({ event, canEdit, stale, busy, save, onDevice, l, time }) {
   const [open, setOpen] = useState(false);
   const [log, setLog] = useState(null);
@@ -124,15 +203,45 @@ export function IncidentDetails({ event, canEdit, stale, busy, save, onDevice, l
   };
   return (
     <>
+      {!stale && !history && event.diagnosis && !event.related_to && (
+        <small className="z-diagnosis">
+          {event.diagnosis.location && <bdi>{event.diagnosis.location} · </bdi>}
+          {event.diagnosis.code === 'shared_path'
+            ? l(
+                'בדקו קודם את החשמל והקישור של ההתקן המשותף. פער זמנים מרבי',
+                'Check power and uplink on the shared device first. Maximum time difference'
+              ) +
+              ' · ' +
+              event.diagnosis.window +
+              l(' שנ׳', ' s')
+            : event.diagnosis.code === 'local_path'
+              ? l(
+                  'ההתקן שמעליו זמין. בדקו את החיבור המקומי ואת אספקת החשמל.',
+                  'Upstream device online. Check the local link and power.'
+                )
+              : l(
+                  'בדקו אם כתובת ההתקן השתנתה ואת מצב הקישור לרשת.',
+                  'Check for an address change and verify the network link.'
+                )}
+          {event.diagnosis.parent && (
+            <button disabled={busy} onClick={() => onDevice(event.diagnosis.parent)}>
+              {event.diagnosis.parent_name}
+            </button>
+          )}
+        </small>
+      )}
       {event.impact?.length > 0 && (
         <details className="z-impact">
           <summary>
             {l('מקור משוער', 'Possible source')} · {event.impact.length} {l('התקנים מושפעים', 'affected devices')}
+            {!!event.diagnosis?.critical_count &&
+              ' · ' + event.diagnosis.critical_count + ' ' + l('קריטיים', 'critical')}
           </summary>
           <div className="z-linked">
             {event.impact.map((d) => (
               <button key={d.id} onClick={() => onDevice(d.id)}>
                 {d.name}
+                {d.critical && l(' · קריטי', ' · Critical')}
               </button>
             ))}
           </div>

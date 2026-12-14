@@ -158,6 +158,12 @@ def test_review_preserves_labels_and_requires_reliable_type():
     assert check(dict(host, hostname='switch-1',managed=False))['changes'] == {}
     assert check(dict(host, hostname='switch-1',registered_mac=MAC))['changes'] == {}
     assert check(host, 'Samsung Electronics')['changes'] == {}
+    for label, group in [('doorbell-3','אינטרקום'),('U6-Pro','נקודות גישה'),('DS-7608NI-K2','מקליטים'),
+                         ('sonos-living-room','שמע'),('smart-ups','אל פסק'),('homeassistant','בקרים')]:
+        pending = dict(host, groups=['לזיהוי'],hostname=label)
+        assert check(pending)['changes']['group'] == group
+        assert check(dict(pending,groups=['לזיהוי','Custom']))['changes'] == {'name':label}
+        assert check(dict(pending,video_conflict=True))['changes'] == {}
 
 
 def test_review_endpoint_checks_permissions_and_prevents_stale_changes(tmp_path, monkeypatch):
@@ -170,7 +176,7 @@ def test_review_endpoint_checks_permissions_and_prevents_stale_changes(tmp_path,
     monkeypatch.setattr(api, 'session_user', lambda _: actor)
     client = TestClient(api.app)
     engine = engine_routes.engine(tmp_path)
-    host = dict(HOST, managed=True, name=IP, groups=['HOMEii'])
+    host = dict(HOST, managed=True, name=IP, groups=['לזיהוי'])
     engine.snapshot = lambda **kw: dict(stale=False, devices=[host])
     engine.discoveries = lambda include_known: {'devices':[{'ip':IP,'name':'cam-01'}] if include_known else []}
     endpoint = '/api/engine/identity-review'

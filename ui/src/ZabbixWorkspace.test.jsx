@@ -3,6 +3,8 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { api } from './api';
 import ZabbixWorkspace from './ZabbixWorkspace';
 import { Hardware, CategoryPicker } from './EquipmentArt';
+import { Incidents } from './NetworkViews';
+import { IdentityReview } from './DeviceAdmin';
 
 vi.mock('./api', () => ({ api: vi.fn() }));
 let configured, stale, role, deviceStatus;
@@ -66,6 +68,34 @@ it('previews equipment and requires an explicit import',async()=>{
   await waitFor(()=>expect(imports[1]).toMatchObject({source:'axis',commit:true}));
 });
 
+
+it('shows measured handover times and filters the pending escalation',async()=>{
+  api.mockResolvedValue({total:3,acknowledged:2,recovered:0,response:180,recovery:null,escalations:1});
+  const events=[
+    {id:'1',name:'Uplink',since:20,acknowledged:false,escalated:true,severity:4,diagnosis:{code:'shared_path',window:24,critical_count:1},impact:[{id:'3',name:'Lobby',critical:true}]},
+    {id:'2',name:'Spare',since:15,acknowledged:true,owner:'Admin',severity:2},
+  ];
+  render(<Incidents events={events} canAcknowledge l={(_,en)=>en} time={String}/>);
+  expect(screen.getByText(/Maximum time difference/)).toBeTruthy();
+  fireEvent.click(screen.getByText(/Shift handover/));
+  expect(await screen.findByText('3 min · 2')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:/Escalated and waiting/}));
+  expect(screen.queryByText('Spare')).toBeNull();
+  expect(screen.getByText('Uplink')).toBeTruthy();
+});
+
+it('clears hidden selections when reviewing identity conflicts',async()=>{
+  api.mockResolvedValue({registry:true,rows:[
+    {id:'1',ip:'192.0.2.1',name:'Lobby',groups:['לזיהוי'],uncategorized:true,changes:{group:'מצלמות'}},
+    {id:'2',ip:'192.0.2.2',name:'Kitchen',groups:['Site'],conflict:true,changes:{}},
+  ]});
+  render(<IdentityReview l={(_,en)=>en}/>);
+  expect((await screen.findByLabelText('Categorized')).value).toBe(0);
+  fireEvent.change(screen.getByLabelText('Filter identity review'),{target:{value:'conflict'}});
+  expect(screen.queryByText(/Lobby/)).toBeNull();
+  expect(screen.getByText(/Sources disagree/)).toBeTruthy();
+  expect(screen.getByRole('button',{name:/Apply selected/}).disabled).toBe(true);
+});
 
 it('uses distinct product art for combined category labels and matches every picker option', () => {
   const labels=['אבטחה ובקרת כניסה','בית חכם ו־IoT','לזיהוי','מדיה וציוד היקפי','מחשוב ורשת','מצלמות ווידאו'];

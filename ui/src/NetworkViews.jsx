@@ -14,7 +14,7 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import { api } from './api';
-import { ClosedCases, IncidentDetails } from './IncidentDesk';
+import { ClosedCases, IncidentDetails, ShiftSummary } from './IncidentDesk';
 import { Topology } from './DeviceAdmin';
 
 import { Hardware } from './EquipmentArt';
@@ -322,10 +322,26 @@ export function Incidents({
   const [filter, setFilter] = useState('all');
   const [page, setPage] = useState(1);
   const closed = filter === 'closed' && canAcknowledge && !compact;
+  const shift = filter === 'unassigned' || filter === 'late';
+  const choose = (value) => {
+    setFilter(value);
+    setPage(1);
+  };
+  const priority = (e) =>
+    Number(!e.suppressed) * 32 +
+    Number(e.severity || 0) * 4 +
+    Number(Boolean(e.escalated && !e.acknowledged)) * 2 +
+    Number(!e.acknowledged);
   const rows = events
-    .filter((e) => !e.related_to || (!compact && filter !== 'all'))
-    .filter((e) => compact || filter === 'all' || (filter === 'ack') === e.acknowledged)
-    .sort((a, b) => b.severity - a.severity || b.since - a.since);
+    .filter((e) => !e.related_to || (!compact && !shift && filter !== 'all'))
+    .filter((e) =>
+      shift
+        ? !e.suppressed && (filter === 'late' ? e.escalated && !e.acknowledged : !e.owner)
+        : compact || filter === 'all' || (filter === 'ack') === e.acknowledged
+    )
+    .sort(
+      (a, b) => priority(b) - priority(a) || (b.impact?.length || 0) - (a.impact?.length || 0) || a.since - b.since
+    );
   const size = compact ? 4 : 12;
   const current = Math.min(page, Math.max(1, Math.ceil(rows.length / size)));
   return (
@@ -342,19 +358,20 @@ export function Incidents({
           <Switcher
             label={l('מצב הטיפול', 'Incident status')}
             value={filter}
-            onChange={(v) => {
-              setFilter(v);
-              setPage(1);
-            }}
+            onChange={choose}
             items={[
               ['all', l('הכול', 'All')],
               ['new', l('ממתינות', 'Pending')],
               ['ack', l('בטיפול', 'Acknowledged')],
+              ...(shift
+                ? [[filter, filter === 'late' ? l('בהסלמה', 'Escalated') : l('ללא אחראי', 'Unassigned')]]
+                : []),
               ...(canAcknowledge ? [['closed', l('נפתרו', 'Recovered')]] : []),
             ]}
           />
         )}
       </div>
+      {!compact && canAcknowledge && <ShiftSummary {...{ events, l, stale, truncated }} onFilter={choose} />}
       {closed ? (
         <ClosedCases {...{ l, time }} />
       ) : (

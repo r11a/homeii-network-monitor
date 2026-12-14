@@ -40,6 +40,40 @@ def journal(tmp_path):
     return desk
 
 
+def test_triage_identifies_critical_dependents_and_healthy_upstream():
+    snap=example()
+    snap['devices'][2]['critical']=True
+    snap['events'][2]['since']-=45
+    correlate(snap)
+    root=snap['events'][0]
+    assert root['diagnosis']['code']=='shared_path'
+    assert root['diagnosis']['window']==45 and root['diagnosis']['critical_count']==1
+    assert root['impact'][0]['id']=='3'
+    snap=example()
+    snap['devices'][0]['status']='online'
+    correlate(snap)
+    assert snap['events'][1]['diagnosis']['code']=='local_path'
+    assert 'related_to' not in snap['events'][1]
+
+
+def test_metrics_exclude_unmeasured_hidden_and_other_sites(journal):
+    now=int(time.time())
+    with journal.core.db() as db:
+        for i,(source,opened,accepted,closed,announced) in enumerate([
+            (journal.source,now-500,now-440,now-20,1),
+            (journal.source,now-200,None,None,1),
+            (journal.source,now-800000,now-1,now,1),
+            (journal.source,now-80,now-70,now,0),
+            ('other',now-100,now-10,now,1),
+        ]):
+            db.execute('INSERT INTO engine_cases(source,id,opened,accepted,closed,announced) VALUES(?,?,?,?,?,?)',
+                       (source,str(i),opened,accepted,closed,announced))
+    report=journal.service_metrics(now)
+    assert report['total']==2 and report['acknowledged']==report['recovered']==1
+    assert report['response']==60 and report['recovery']==480
+    assert journal.service_metrics(now+800000)['response'] is None
+
+
 def test_journal_deduplicates_across_restart_and_requires_proof_of_recovery(journal):
     snap = journal.engine.snapshot()
     correlate(snap)

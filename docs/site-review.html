@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HOMEii · בדיקת שטח</title>
+<style>
+*{box-sizing:border-box}body{background:#f5f3f0;color:#242123;font:16px/1.5 Arial,sans-serif;margin:4vh auto;padding:0 4%;max-width:1040px}header,article,footer{display:flex;gap:16px;align-items:center;justify-content:space-between}strong{letter-spacing:1px;color:#875738}h1{font-size:30px;margin:8px 0}h2{font-size:18px;margin:0}p{margin:5px 0;color:#645d5f}article{background:white;margin-top:10px;border-radius:18px;padding:18px 22px;break-inside:avoid}article>div:first-child{flex:1}.numbers{display:flex;align-items:center;gap:10px;font-size:14px}input,button{border:1px solid #cdc7c1;border-radius:10px;padding:10px;font:inherit;color:inherit;background:white}input{width:78px;display:block;margin-top:4px;font-size:17px;text-align:center}input:focus-visible,button:focus-visible{outline:3px solid #b68b64}button{cursor:pointer}output{display:block;font-weight:bold;color:#6f526e;min-width:88px;text-align:center}progress{accent-color:#94674e;height:6px;width:100%}footer{margin:18px 0}small{color:#695e5d}article[data-result=low] output{color:#a34430}article[data-result=ok] output{color:#375b58}
+@media(max-width:720px){article{display:block}.numbers{margin-top:12px;justify-content:space-between}header,footer{flex-wrap:wrap}body{font-size:15px}h1{font-size:24px}}
+@media print{body{padding:0;margin:0;font-size:12px}button{display:none}article{padding:8px;margin-top:4px;border-bottom:1px solid #bbb}input{border:0}h2{font-size:15px}}
+</style>
+<header><div><strong dir="ltr">HOMEii</strong><h1>בדיקת שטח · יעד 8.5 בכל תחום</h1></div><button onclick="window.print()">הדפסה או שמירה כ־PDF</button></header>
+<p>הזינו תוצאות מאותו אתר ומאותה תקופת בדיקה. כל תחום נמדד בנפרד. השתמשו במספר המקרים שעברו ובמספר המקרים שנבדקו, כולל הכישלונות.</p>
+<p>זו שיטת הערכה מוצעת לפיילוט. מומלץ לבדוק שבוע פעילות מלא, לתעד את גודל המדגם ולכלול גם תרחישים חריגים.</p>
+<main></main>
+<footer><b id="status" role="status"></b><small id="storage">הנתונים נשמרים בדפדפן זה בלבד</small></footer>
+<small>הציון הוא עשר כפול שיעור ההצלחה. העמידה ביעד נבדקת לפני עיגול. מדגם קטן עלול להטעות. התאמה מסחרית בפיילוט אינה תחזית מכירות.</small>
+<script>
+const checks=[
+ ['עיצוב וחוויית משתמש','כמה משימות הסתיימו בלי עזרה, טעות ניווט או מידע מוסתר? בדקו גם נייד, מצב כהה ובהיר ותצוגת קיר.'],
+ ['תשתית ומנוע ניטור','בכמה תרחישי בדיקה הוצג המצב הנכון בתוך שני מחזורי ניטור? כללו התאוששות, הפעלה מחדש ונתונים שחדלו להגיע.'],
+ ['קלות שימוש למתקין','בכמה ניסיונות הצליח מתקין להוסיף התקן לקטגוריה הנכונה ולראות מדידה ראשונה תוך שלוש דקות ללא סיוע?'],
+ ['זיהוי אוטומטי','מתוך כל הציוד ברשימה המאומתת, לכמה התקנים התאימו השם, הקטגוריה, היצרן והדגם לפני תיקונים ידניים? כללו גם ציוד שלא התגלה.'],
+ ['אבחון תקלות','בכמה אירועים עם סיבה מאומתת ניתנה המלצה ראשונה נכונה? בדקו תקלת מתג משותף, תקלה מקומית, שינוי כתובת ותקלות בלתי תלויות.'],
+ ['עבודת מוקד','בכמה תרגילים זוהתה ההשפעה תוך חמש שניות, הוקצה אחראי ונרשם צעד ההמשך לפני העברת המשמרת?'],
+ ['התאמה מסחרית בפיילוט','כמה מהלקוחות שסיימו את הפיילוט מוכנים להמשיך בתשלום במחיר שהוצע להם? הזינו תשובות בפועל בלבד.']
+];
+const main=document.querySelector('main'),key='homeii.fieldReview.1';
+let saved=[];
+try{saved=JSON.parse(localStorage.getItem(key))||[]}catch{}
+function score(pass,total){
+ if(pass===''||total==='')return null;
+ const n=Number(pass),t=Number(total);
+ if(!Number.isSafeInteger(t)||!Number.isSafeInteger(n)||n<0||t<=0||n>t||t>10000000)return false;
+ return {value:n*10/t,ok:n*100>=85*t};
+}
+function refresh(){
+ let passed=0,measured=0;
+ const values=Array.from(main.children,card=>{
+ const inputs=Array.from(card.querySelectorAll('input'),i=>i.value);
+ const result=score(...inputs);
+ const o=card.querySelector('output');
+ const bar=card.querySelector('progress');
+ o.textContent=result===null?'טרם נמדד':result===false?'בדקו נתונים':result.value.toFixed(2)+' · '+(result.ok?'עבר':'מתחת ליעד');
+ bar.value=result?result.value:0;
+ card.dataset.result=result?(result.ok?'ok':'low'):'';
+ if(result){measured++;if(result.ok)passed++}
+ return inputs;
+ });
+ document.getElementById('status').textContent=passed===checks.length?'כל התחומים שנבדקו עומדים ביעד':measured+' מתוך '+checks.length+' נמדדו · '+passed+' עומדים ביעד';
+ try{localStorage.setItem(key,JSON.stringify(values))}catch{document.getElementById('storage').textContent='השמירה המקומית חסומה. שמרו PDF לפני סגירה.'}
+}
+checks.forEach(([title,description],i)=>{
+ const card=document.createElement('article');
+ card.innerHTML='<div><h2></h2><p></p><progress max="10"></progress></div><div class="numbers"><label>עברו<input type="number" min="0" step="1"></label><label>נבדקו<input type="number" min="1" step="1"></label><output></output></div>';
+ card.querySelector('h2').textContent=title;
+ card.querySelector('p').textContent=description;
+ card.querySelector('progress').setAttribute('aria-label',title);
+ card.querySelectorAll('input').forEach((input,j)=>{
+ input.setAttribute('aria-label',title+' · '+input.parentElement.textContent);
+ input.value=saved[i]?.[j]??'';
+ });
+ main.append(card);
+});
+main.addEventListener('input',refresh);refresh();
+</script>
+</html>

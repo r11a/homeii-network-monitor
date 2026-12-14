@@ -23,6 +23,15 @@ def correlate(snapshot):
                 hosts.get(ids[0], {}).get('status') == 'offline'):
             failures[ids[0]] = event
     for child, event in failures.items():
+        device = hosts[child]
+        upstream = hosts.get(device.get('parent'))
+        event['diagnosis'] = {
+            'code': 'local_path' if upstream and upstream['status']=='online' else 'verify_path',
+            'parent': upstream['id'] if upstream else '',
+            'parent_name': upstream['name'] if upstream else '',
+            'critical': bool(device.get('critical')),
+            'location': device.get('location',''),
+        }
         parent = hosts[child].get('parent')
         seen = {child}
         root = None
@@ -35,8 +44,17 @@ def correlate(snapshot):
             parent = hosts[parent].get('parent')
         if root and parent not in seen:
             event['related_to'] = root['id']
-            root.setdefault('impact', []).append({'id': child, 'name': hosts[child]['name'], 'event': event['id']})
+            root.setdefault('impact', []).append({'id': child, 'name': device['name'], 'event': event['id'],
+                'critical':bool(device.get('critical')), 'since':event['since']})
             root['severity'] = max(root['severity'], event['severity'])
+    # Keep every affected device visible even when a long chain spans more than one time window.
+    for event in failures.values():
+        if event.get('impact'):
+            event.pop('related_to', None)
+            impacted = event['impact']
+            impacted.sort(key=lambda row: (not row['critical'], row['name']))
+            event['diagnosis'].update(code='shared_path', critical_count=sum(r['critical'] for r in impacted),
+                                      window=max(abs(event['since'] - r['since']) for r in impacted))
 
 
 class IncidentDesk:
@@ -168,6 +186,21 @@ class IncidentDesk:
             people = [r[0] for r in conn.execute("""SELECT username FROM users WHERE active=1 AND
                 (role='admin' OR (role='user' AND can_manage_alerts=1)) ORDER BY username""")]
         return sorted(set(people + [actor]))
+
+    def service_metrics(self, now=None):
+        """Seven-day cohort of announced network cases. Unknown times are excluded, never zero-filled."""
+        now = now or int(time.time())
+        start = now - 7*86400
+        with closing(self.core.db()) as conn:
+            row = conn.execute("""SELECT COUNT(*) AS total,
+                COUNT(CASE WHEN accepted BETWEEN opened AND ? THEN 1 END) AS acknowledged,
+                AVG(CASE WHEN accepted BETWEEN opened AND ? THEN accepted-opened END) AS response,
+                COUNT(CASE WHEN closed BETWEEN opened AND ? THEN 1 END) AS recovered,
+                AVG(CASE WHEN closed BETWEEN opened AND ? THEN closed-opened END) AS recovery,
+                COUNT(CASE WHEN escalated=1 THEN 1 END) AS escalations
+                FROM engine_cases WHERE source=? AND announced=1 AND opened BETWEEN ? AND ?""",
+                (now,now,now,now,self.source,start,now)).fetchone()
+        return {**dict(row), 'start':start, 'end':now}
 
     def change(self, eventid, actor, data):
         owner = data.get('owner')

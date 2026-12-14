@@ -93,13 +93,22 @@ class RegistryHints:
 
 # A network adapter vendor is only a review hint. Never use it as a product name.
 TYPES = {
-    'recorder': ('מקליטים', r'\b[dn]vr|recorder|מקליט'),
+    'recorder': ('מקליטים', r'\b[dnxh]vr|recorder|מקליט|\bds-[789]\d{3}[nih]'),
+    'intercom': ('אינטרקום', r'intercom|doorbell|door.station|אינטרקום|פעמון'),
+    'access': ('בקרת כניסה', r'access.control|card.reader|בקרת כניסה|קודן'),
+    'alarm': ('אזעקות', r'alarm.panel|intruder.alarm|אזעקה'),
+    'ups': ('אל פסק', r'\bups\b|smart-ups|אל[־ -]?פסק'),
+    'audio': ('שמע', r'\bsonos\b|soundbar|smart.speaker|רמקול'),
+    'media': ('מדיה וציוד היקפי', r'chromecast|apple[ -]?tv|streamer|סטרימר'),
+    'voip': ('טלפוניה', r'\b(?:ip|sip)[ -]?phone|voip|טלפון קווי'),
+    'hvac': ('מיזוג אוויר', r'\bhvac\b|air.conditioner|מזגן'),
+    'controller': ('בקרים', r'\bplc\b|home[ -]?assistant|knx.gateway'),
     'camera': ('מצלמות', r'\b(?:ip[- ]?)?cam(?:era)?(?:\d|\b)|\bds-2cd|מצלמ'),
-    'wifi': ('נקודות גישה', r'access point|\b(?:uap|wap|ap)(?:\d|\b)|נקודת גישה'),
+    'wifi': ('נקודות גישה', r'access[ -]point|\b(?:uap|wap|ap)(?:\d|\b)|\bu[67][ -]?(?:pro|lite|lr)\b|נקודת גישה'),
     'switch': ('מתגים', r'\bswitch(?:\d|\b)|מתג'),
     'network': ('תקשורת', r'router|gateway|firewall|נתב'),
     'server': ('שרתים', r'\bnas\b|server|proxmox|שרת'),
-    'printer': ('מדפסות', r'printer|laserjet|officejet|מדפס'),
+    'printer': ('מדפסות', r'printer|laserjet|officejet|deskjet|ecotank|מדפס'),
     'iot': ('בית חכם', r'esphome|shelly|sonoff|tasmota|zigbee|חיישן|בית חכם'),
     'computer': ('מחשבים', r'desktop|laptop|macbook|מחשב'),
     'mobile': ('טלפונים', r'iphone|smartphone|טלפון'),
@@ -120,13 +129,20 @@ def category_hint(clues, vendor):
     return '', '', ''
 
 
+def default_group(groups):
+    return not groups or (len(groups)==1 and groups[0].strip().casefold() in {
+        'homeii', 'לזיהוי', 'ללא קטגוריה', 'לא מזוהה', 'unknown', 'unidentified', 'ungrouped', 'uncategorized'
+    })
+
+
 def proposal(d):
     changes = {}
     candidate = ''
-    if d.get('managed') and not d['identity_changed']:
+    conflict = bool(d.get('video_conflict') or d['identity_changed'])
+    if d.get('managed') and not conflict:
         if d['name'] == d['ip'] and d['suggested_name']:
             changes['name'] = d['suggested_name']
-        if d['groups'] in ([], ['HOMEii']):
+        if default_group(d['groups']):
             candidate = d['suggested_group'] or d['review_group']
             if d['suggested_group']:
                 changes['group'] = candidate
@@ -135,7 +151,9 @@ def proposal(d):
         ('HA', sources & {'ha_mac','ha_ip'}), ('DNS', d['hostname']),
         ('Zabbix', 'zabbix' in sources), ('MAC', d['vendor'])] if present)
     return {**{k:d[k] for k in ('id','ip','name','mac','groups','manufacturer','vendor','model','identity_changed')},
-            'changes':changes, 'candidate':candidate, 'source':', '.join(filter(None,[source,*d.get('video_sources',[])]))}
+            'changes':changes, 'candidate':candidate, 'source':', '.join(filter(None,[source,*d.get('video_sources',[])])),
+            'conflict':conflict, 'uncategorized':default_group(d['groups']),
+            'inferred_maker':bool(d.get('manufacturer_inferred'))}
 
 
 def resolve(device, core, rows, hints):
