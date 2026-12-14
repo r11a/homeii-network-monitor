@@ -1,0 +1,249 @@
+"""Read approved equipment exports locally. Store only allowlisted metadata keyed by MAC."""
+
+import csv
+import io
+import ipaddress
+import json
+import os
+import re
+import time
+
+from .device_identity import clean, mac_address
+from .zabbix import EngineError
+
+SOURCES = {
+    'hikvision': 'SADP / HiTools',
+    'dahua': 'ConfigTool',
+    'axis': 'AXIS Device Manager',
+    'provision': 'Provision-ISR IP Manager',
+    'uniview': 'EZTools',
+    'onvif': 'ONVIF',
+    'unifi': 'UniFi',
+    'omada': 'Omada',
+    'frigate': 'Frigate',
+    'vms': 'VMS / NVR',
+    'vapix': 'VAPIX',
+    'snmp': 'SNMP',
+}
+ALIASES = {
+    'mac': 'mac macaddress physicaladdress ethernetaddress hwaddr',
+    'ip': 'ip address ipaddress ipv4address ipv4 deviceip hostaddress',
+    'name': 'name devicename displayname alias hostname cameraname friendlyname',
+    'manufacturer': 'brand vendor manufacturer make',
+    'model': 'model productname modelname devicemodel productmodel modelnumber',
+    'type': 'type devicetype producttype deviceclass category kind',
+    'serial': 'sn serial serialnumber deviceserialno deviceserialnumber serialno',
+    'firmware': 'firmware firmwareversion version softwareversion axisos axisosversion',
+    'shape': 'shape formfactor cameratype housing',
+    'resolution': 'resolution maxresolution videoresolution',
+    'recorder': 'recorder recordername nvr nvrname recorderip',
+    'switch': 'switch switchname uplinkswitch switchip',
+    'port': 'switchport uplinkport interface ethernetport',
+    'poe': 'poe poweroverethernet',
+    'channel': 'channel channelnumber',
+}
+BRANDS = {
+    'hikvision': 'Hikvision',
+    'dahua': 'Dahua',
+    'axis': 'AXIS',
+    'provision': 'Provision-ISR',
+    'uniview': 'Uniview',
+}
+SHAPES = {
+    'ptz': 'PTZ',
+    'turret': 'Turret',
+    'eyeball': 'Turret',
+    'bullet': 'Bullet',
+    'dome': 'Dome',
+    'fisheye': 'Fisheye',
+    'כיפה': 'Dome',
+    'צינור': 'Bullet',
+}
+
+
+def video_type(info):
+    text = ' '.join(info.get(k, '') for k in ('type', 'model', 'shape')).lower()
+    if re.search(r'\b(?:[ndxh]vr|recorder)|מקליט', text):
+        return 'recorder'
+    if re.search(r'intercom|doorbell|door station|אינטרקום', text):
+        return 'intercom'
+    if re.search(
+        r'\b(?:ipc|ipcam|camera|ptz|dome|bullet|turret|ds-2[cdf]|dh-ipc|fisheye)|מצלמ|\baxis [mpqf]\d{4}-',
+        text,
+    ):
+        return 'camera'
+    if 'provision' in info.get('manufacturer', '').lower() and re.search(r'\bdi-\d{3,4}ip', text):
+        return 'camera'
+    if 'axis' in info.get('manufacturer', '').lower() and re.search(r'\b[mpq]\d{4}-', text):
+        return 'camera'
+    return ''
+
+
+def records(text):
+    if not isinstance(text, str) or len(text.encode()) > 1048576:
+        raise ValueError
+    text = text.lstrip('\ufeff \n\r\t')
+    if text.startswith(('[', '{')):
+        rows = json.loads(text)
+        if isinstance(rows, dict):
+            rows = next(
+                (
+                    v
+                    for k, v in rows.items()
+                    if k.lower() in ('devices', 'items', 'cameras', 'data') and isinstance(v, list)
+                ),
+                [rows],
+            )
+        return rows
+    line = text.splitlines()[0]
+    return csv.DictReader(io.StringIO(text), delimiter=max(',;\t', key=line.count), strict=True)
+
+
+def parse(text, source):
+    result = {}
+    if not isinstance(source, str) or source not in SOURCES:
+        raise ValueError
+    for i, row in enumerate(records(text), 1):
+        if i > 500 or not isinstance(row, dict) or None in row:
+            raise ValueError
+        fields = {
+            re.sub('[^a-z0-9]', '', k.lower()): clean(str(v))
+            for k, v in row.items()
+            if type(v) in (str, int, float, bool)
+        }
+        item = {}
+        for key, aliases in ALIASES.items():
+            value = next((fields[k] for k in aliases.split() if fields.get(k)), '')
+            if value:
+                if '://' in value or '@' in value:
+                    raise ValueError
+                item[key] = value
+        mac = mac_address(item.pop('mac', '').replace('.', ''))
+        if not mac:
+            raise ValueError
+        if 'ip' in item:
+            item['ip'] = str(ipaddress.ip_address(item['ip']))
+        if 'port' not in item and 'switch' in item and fields.get('port', '').isdigit():
+            item['port'] = fields['port']
+        if 'type' in item and not item.get('model') and re.search(r'\d{2}', item['type']):
+            item['model'] = item['type']
+        model = item.get('model', '').lower()
+        if 'manufacturer' not in item:
+            for key, prefix in [
+                ('axis', 'axis '),
+                ('hikvision', 'ds-'),
+                ('dahua', 'dh-'),
+                ('uniview', 'uniview '),
+                ('provision', 'provision-isr '),
+            ]:
+                if model.startswith(prefix) and source in (key, 'onvif', 'vms', 'vapix'):
+                    item['manufacturer'] = BRANDS[key]
+                    break
+        if not set(item) - {'ip'}:
+            raise ValueError
+        if mac in result and item != result[mac]:
+            raise ValueError
+        result[mac] = item
+    if not result:
+        raise ValueError
+    return result
+
+
+def load(engine, scope):
+    path = engine.directory / ('video-' + scope + '.json')
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding='utf8'))
+
+
+def inventory(engine, scope, data, approved_only=False):
+    source = data.get('source')
+    try:
+        batch = parse(data.get('text'), source)
+    except (ValueError, IndexError, OverflowError, RecursionError, csv.Error):
+        raise EngineError('invalid_video_inventory') from None
+    with engine.lock:
+        catalog = load(engine, scope)
+        now = int(time.time())
+        rows = []
+        for mac, item in batch.items():
+            old = catalog.get(mac, {})
+            if approved_only and not old:
+                raise EngineError('invalid_video_inventory')
+            for k in ('serial', 'model', 'manufacturer'):
+                if old.get(k) and item.get(k) and old[k].casefold() != item[k].casefold():
+                    raise EngineError('identity_changed')
+            history = old.get('history', [])
+            for k in ('firmware', 'ip', 'port', 'switch', 'recorder', 'channel', 'poe', 'resolution'):
+                if item.get(k) and old.get(k) and old[k] != item[k]:
+                    history.append({'field': k, 'from': old[k], 'to': item[k], 'stamp': now})
+            providers = {**old.get('providers', {}), **{k: SOURCES[source] for k in item}}
+            value = {**old, **item, 'providers': providers, 'history': history[-20:], 'stamp': now}
+            catalog[mac] = value
+            rows.append({'mac': mac, **value, 'kind': video_type(value)})
+        if len(catalog) > 5000:
+            raise EngineError('invalid_video_inventory')
+        if data.get('commit') is True:
+            engine.directory.mkdir(parents=True, exist_ok=True)
+            path = engine.directory / ('video-' + scope + '.json')
+            temp = path.with_suffix('.tmp')
+            with os.fdopen(
+                os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf8'
+            ) as f:
+                json.dump(catalog, f, ensure_ascii=False)
+            os.replace(temp, path)
+            return {'saved': len(rows)}
+        return {'rows': rows}
+
+
+def enrich_video(d, catalog):
+    if d.get('identity_changed') or not d.get('mac'):
+        return d
+    item = catalog.get(d['mac'], {})
+    if any(
+        item.get(k) and d.get(k) and item[k].casefold() != d[k].casefold()
+        for k in ('manufacturer', 'model', 'serial')
+    ):
+        return {**d, 'video_conflict': True}
+    providers = item.get('providers', {})
+    for key in (
+        'manufacturer',
+        'model',
+        'serial',
+        'firmware',
+        'shape',
+        'resolution',
+        'recorder',
+        'switch',
+        'port',
+        'channel',
+        'poe',
+        'type',
+    ):
+        if item.get(key) and not d.get(key):
+            d[key] = item[key]
+            d['field_sources'][key] = providers[key]
+    if item.get('name') and not d['suggested_name']:
+        d['suggested_name'] = item['name']
+        d['reported_name'] = item['name']
+        d['field_sources']['reported_name'] = providers['name']
+    kind = video_type(d)
+    if kind:
+        d.update(
+            device_type=kind,
+            type_inferred=True,
+            suggested_group={'camera': 'מצלמות', 'recorder': 'מקליטים', 'intercom': 'אינטרקום'}[kind],
+        )
+    if kind == 'camera' and not d.get('shape'):
+        text = (d.get('model', '') + ' ' + d.get('type', '')).lower()
+        d['shape'] = next((v for k, v in SHAPES.items() if k in text), '')
+        if text.strip().removeprefix('axis ') == 'p3265-lve' and 'axis' in d.get('manufacturer', '').lower():
+            d['shape'] = 'Dome'
+            d['field_sources']['shape'] = 'AXIS'
+    if item:
+        d.update(
+            video_history=item['history'],
+            inventory_stamp=item['stamp'],
+            video_sources=sorted(set(providers.values())),
+        )
+    return d

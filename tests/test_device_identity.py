@@ -43,6 +43,14 @@ def test_precise_vendor_lookup_uses_longest_match_before_cache(tmp_path):
         assert not vendor_lookup.lookup_vendor('ff:ff:ff:ff:ff:ff')
 
 
+def test_extended_metadata_is_opt_in():
+    device = entry(sw_version='1.2', serial_number='LAB', identifiers={('onvif','test')})
+    assert not {'serial','firmware','provider'}.intersection(next(iter(registry(device).values())))
+    records = ha.registry_matches(targets({IP:ROW}), [device], [], lambda _:None, extended=True)
+    record = next(iter(records.values()))
+    assert (record['serial'], record['firmware'], record['provider']) == ('LAB','1.2','onvif')
+
+
 def test_only_unambiguous_enabled_hardware_is_shared():
     assert not registry(entry(disabled_by='user'))
     assert not registry(entry(identifiers={('homeii_network_monitor','abc')}))

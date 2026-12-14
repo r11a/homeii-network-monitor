@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react';
 import { ArrowDown, ChevronUp, Network, Trash2 } from 'lucide-react';
 import { api } from './api';
 import { Hardware, Pager } from './NetworkViews';
+import VideoInventory from './VideoInventory';
 
 export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
+  const [revision, reload] = useState(0);
   const [data, setData] = useState(null);
   const [selected, select] = useState([]);
   const [page, go] = useState(1);
@@ -26,7 +28,7 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
     return () => {
       canceled = true;
     };
-  }, []);
+  }, [revision]);
   if (!data)
     return (
       <p role="status">
@@ -66,6 +68,14 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
   };
   return (
     <div className="z-stack">
+      <VideoInventory
+        {...{ l, post, busy, setBusy, explain }}
+        onSaved={() => {
+          refresh();
+          go(1);
+          reload((n) => n + 1);
+        }}
+      />
       <small>
         {l(
           'המערכת משלימה שמות שמוצגים ככתובת IP וקטגוריות ברירת מחדל. הצעה לפי יצרן בלבד דורשת בחירה ידנית.',

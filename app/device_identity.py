@@ -83,7 +83,7 @@ class RegistryHints:
                 raise ValueError
             if key not in allowed or record.get('address') != allowed[key]:
                 continue
-            fields = ('name', 'manufacturer', 'model') if record['via'] == 'mac' else ('name',)
+            fields = ('name', 'manufacturer', 'model','firmware','serial','provider') if record['via'] == 'mac' else ('name',)
             values = {k: clean(record.get(k)) for k in fields}
             if any(values.values()):
                 accepted[key] = {**values, 'via': record['via'], 'address': allowed[key]}
@@ -135,7 +135,7 @@ def proposal(d):
         ('HA', sources & {'ha_mac','ha_ip'}), ('DNS', d['hostname']),
         ('Zabbix', 'zabbix' in sources), ('MAC', d['vendor'])] if present)
     return {**{k:d[k] for k in ('id','ip','name','mac','groups','manufacturer','vendor','model','identity_changed')},
-            'changes':changes, 'candidate':candidate, 'source':source}
+            'changes':changes, 'candidate':candidate, 'source':', '.join(filter(None,[source,*d.get('video_sources',[])]))}
 
 
 def resolve(device, core, rows, hints):
@@ -177,6 +177,10 @@ def resolve(device, core, rows, hints):
             values[key], sources[key] = value, source
         else:
             values[key] = ''
+    for key in ('serial','firmware','provider'):
+        if hint.get(key):
+            values[key]=hint[key]
+            sources[key]='ha_mac'
     if dns:
         sources['hostname'] = 'interface_dns' if 'id' in device else 'discovery_dns'
     label = values['reported_name']

@@ -2,6 +2,16 @@ import { useState } from 'react';
 import { Copy, KeyRound } from 'lucide-react';
 
 const help = {
+  equipment: [
+    'Camera inventory · מלאי ציוד',
+    'לעדכון אוטומטי ממערכת חיצונית, ייבאו תחילה את הציוד במסך הזיהוי. מפתח זה מאפשר עדכון מלאי קיים לפי MAC בלבד.',
+    'Import equipment first. This key accepts metadata updates only for MAC addresses already in the inventory.',
+  ],
+  analytics: [
+    'HOMEii Analytics',
+    'ב־Analytics פתחו את חיבור ניטור הרשת. הזינו את הכתובת הפנימית של הבטא, בחרו אסימון קריאה בלבד והדביקו את המפתח פעם אחת. הגישה כוללת את כל מלאי האתר ותקלות הרשת.',
+    'In Analytics, open Network Monitor settings, enter the internal beta URL, choose read-only token and paste this key once. Grants site-wide inventory and network incident access.',
+  ],
   ha: [
     'Home Assistant',
     'ישויות מספריות ובינאריות בלבד. הדביקו את המפתח והמיפוי בהגדרה מחדש של אינטגרציית HOMEii.',
@@ -97,7 +107,7 @@ export default function Connections({ data, l, act, post, busy, time }) {
   const field = fields.includes(metric) ? metric : fields[0];
   const spec = data.fields[field];
   const site = kind === 'site';
-  const relay = kind !== 'ha' && kind !== 'export';
+  const relay = !['ha', 'export', 'analytics'].includes(kind);
   const sample =
     kind === 'ha'
       ? [...lines, ...(entity ? [ip + ' ' + field + ' ' + entity.trim()] : [])].join('\n')
@@ -164,6 +174,16 @@ export default function Connections({ data, l, act, post, busy, time }) {
           </select>
         </label>
         {help[kind] && <p>{l(...help[kind].slice(1))}</p>}
+        {kind === 'equipment' && (
+          <details>
+            <summary>{l('דוגמה לעדכון', 'Example update')}</summary>
+            <code dir="ltr">POST /api/guard/receive · Authorization: Bearer …</code>
+            <CopyBox
+              text={JSON.stringify({ source: 'onvif', rows: [{ mac: '02:00:00:00:00:11', firmware: '1.3' }] })}
+              l={l}
+            />
+          </details>
+        )}
         {fields.length > 0 && (
           <details open={kind === 'ha'}>
             <summary>{l('בחירת התקן ומדד', 'Choose a device and measurement')}</summary>

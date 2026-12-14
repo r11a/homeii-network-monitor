@@ -68,6 +68,10 @@ assert request('/api/engine/rules', {'minutes':12, 'enabled':False, 'severity':1
 assert request('/api/engine/topology')['nodes'][0]['id'] == host['id']
 assert 'metrics' in request('/api/engine/hosts/'+host['id']+'/metrics')
 review = request('/api/engine/identity-review')
+key = request('/api/engine/guard/keys', {'kind':'analytics','label':'CI analytics'})
+report = request('/api/ha/dashboard', headers={'Authorization':'Bearer '+key['token']})
+assert 'notifications' not in report and any(d['id']==host['id'] for d in report['devices'])
+request('/api/engine/guard/keys/'+key['id']+'/revoke', {})
 assert any(row['id']==host['id'] and 'name' not in row['changes'] for row in review['rows'])
 if not os.environ.get('REQUIRE_PERSISTED'):
     request('/api/engine/guard/profile/'+host['id'], {'kind':'camera','firmware':'fixture'})

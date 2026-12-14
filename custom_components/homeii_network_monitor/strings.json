@@ -6,6 +6,7 @@
         "description": "Connect to your HOMEii add-on. An identity key shares matching local device names, manufacturers and models with that server. Use a read-only key for status only.",
         "data": {
           "url": "Addon URL",
+          "extended_identity": "Also share serial number, firmware and integration name for MAC matches (identity key only)",
           "service_key": "Optional HOMEii service key (ha)",
           "service_entities": "Optional mappings, e.g. 192.0.2.10 battery sensor.panel_battery",
           "access_token": "HOMEii connection key (8.x)", "scan_interval": "Refresh interval (seconds)"
@@ -16,6 +17,7 @@
         "description": "An identity key shares matching local device names, manufacturers and models with your HOMEii server. Use a read-only key for status only.",
         "data": {
           "url": "Addon URL",
+          "extended_identity": "Also share serial number, firmware and integration name for MAC matches (identity key only)",
           "service_key": "Optional HOMEii service key (ha)",
           "service_entities": "Optional mappings, e.g. 192.0.2.10 battery sensor.panel_battery",
           "access_token": "HOMEii connection key (8.x)", "scan_interval": "Refresh interval (seconds)"

@@ -9,6 +9,7 @@ import statistics
 import time
 
 from .device_identity import mac_address, neighbors, resolve
+from .video_inventory import enrich_video, load
 from .guard_catalog import FIELDS, PROFILES, LEARN, POLICY, SOURCES, classify
 from .guard_sites import Sources, init_sites, invalid, short
 from .zabbix import EngineError
@@ -37,6 +38,8 @@ class Guard(Sources):
                   severity INTEGER, owner TEXT DEFAULT '', closed INTEGER, escalated INTEGER DEFAULT 0);
                 CREATE UNIQUE INDEX IF NOT EXISTS guard_active ON guard_cases(source,host,code,origin) WHERE closed IS NULL;
                 CREATE INDEX IF NOT EXISTS guard_archive ON guard_cases(source,closed);
+                CREATE TABLE IF NOT EXISTS guard_versions(
+                  source TEXT,host TEXT,mac TEXT,version TEXT,PRIMARY KEY(source,host,mac));
                 CREATE TABLE IF NOT EXISTS guard_bindings(
                   source TEXT, host TEXT, ip TEXT, mac TEXT, destination TEXT, PRIMARY KEY(source,host));
                 CREATE TABLE IF NOT EXISTS guard_moves(
@@ -438,6 +441,8 @@ class Guard(Sources):
             return
         now, source, rules = now or int(time.time()), self.source, self.desk.rules()
         known = {d['id']: d for d in snapshot['devices']}
+        catalog = load(self.engine, source)
+        hints = self.engine.identities.current()
         rows = neighbors(self.core)
         with closing(self.core.db()) as db, db:
             db.execute('BEGIN IMMEDIATE')
@@ -466,7 +471,29 @@ class Guard(Sources):
                     )
             moved = self._addresses(db, source, known, rows, now, rules)
             for device in known.values():
-                d = resolve(device, self.core, rows, {})
+                d = enrich_video(resolve(device, self.core, rows, hints), catalog)
+                if (
+                    d.get('firmware')
+                    and d['mac']
+                    and not d.get('video_conflict')
+                    and not d['identity_changed']
+                ):
+                    key = (source, d['id'], d['mac'])
+                    previous = db.execute(
+                        'SELECT version FROM guard_versions WHERE source=? AND host=? AND mac=?', key
+                    ).fetchone()
+                    if not previous or previous[0] != d['firmware']:
+                        db.execute(
+                            'INSERT OR REPLACE INTO guard_versions VALUES(?,?,?,?)', (*key, d['firmware'])
+                        )
+                        if previous:
+                            label = d['name'] + ' · ' + previous[0] + ' → ' + d['firmware']
+                            self._flag(
+                                db, source, rules, d['id'], label, 'firmware_changed', 'inventory', now, False
+                            )
+                            self._flag(
+                                db, source, rules, d['id'], label, 'firmware_changed', 'inventory', now, True
+                            )
                 if d.get('identity_changed') and d.get('mac'):
                     fingerprint = d['mac']
                     last = db.execute(
@@ -551,7 +578,9 @@ class Guard(Sources):
         for d in snapshot['devices']:
             host = d['id']
             profile = profiles.get(host, {})
-            kind = profile.get('kind') or classify(d)
+            kind = profile.get('kind') or (
+                d.get('device_type') if d.get('device_type') in ('camera', 'recorder') else classify(d)
+            )
             unavailable = snapshot.get('stale') or d['status'] in ('paused', 'maintenance')
             status = (
                 None if unavailable or d['status'] not in ('online', 'offline') else d['status'] == 'online'

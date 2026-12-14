@@ -1,5 +1,11 @@
 # Changelog
 
+## 8.0.0-beta.10
+
+- הוספנו אייקונים לפי קטגוריה ובחירה אישית בדפדפן.
+- הוספנו ייבוא מלאי מצלמות ומקליטים עם תצוגה מקדימה, הצלבה לפי MAC, היסטוריה ומעקב אחר שינוי גרסת קושחה.
+- הוספנו אפשרות לשיתוף פרטי ציוד מורחבים דרך Home Assistant ומפתח קריאה נפרד ל־HOMEii Analytics.
+
 ## 8.0.0-beta.9 — IP address changes
 
 - Show previous and new IP addresses for a unique local MAC match on a managed device, preserve the event history and include both addresses in Home Assistant notifications.

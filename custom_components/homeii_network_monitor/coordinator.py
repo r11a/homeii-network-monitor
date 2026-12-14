@@ -38,6 +38,7 @@ class HomeiiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._last_targets = None
         self._last_identity_sync = 0
         self._service_key=(settings or {}).get('service_key','')
+        self._extended = (settings or {}).get('extended_identity',False)
         self._mapping=parse((settings or {}).get('service_entities',''))
 
     async def _sync_identities(self, dashboard):
@@ -50,7 +51,8 @@ class HomeiiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         registry = device_registry.async_get(self.hass)
         entities = entity_registry.async_get(self.hass)
         records = registry_matches(targets, registry.devices.values(), self.hass.states.async_all('sensor'),
-                                   lambda entity_id: getattr(entities.async_get(entity_id), 'device_id', None))
+                                   lambda entity_id: getattr(entities.async_get(entity_id), 'device_id', None),
+                                   extended=self._extended)
         await self.client.async_send_identities(records)
         self._last_targets = targets
         self._last_identity_sync = now

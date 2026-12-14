@@ -49,6 +49,12 @@ def register_guard(app, core, require_role):
         snapshot = g.engine.snapshot()
         if host:
             snapshot = {**snapshot, 'devices': [d for d in snapshot['devices'] if d['id'] == host]}
+        from .device_identity import discovery_identity
+        from .video_inventory import load, enrich_video
+
+        snapshot = discovery_identity(snapshot, core, g.engine.identities.current())
+        catalog = load(g.engine, g.source)
+        snapshot['devices'] = [enrich_video(d, catalog) for d in snapshot['devices']]
         report = g.dashboard(snapshot, details=can_review(user))
         if host:
             return {field: report[field] for field in ('devices', 'profiles', 'fields', 'stale')}
@@ -96,6 +102,20 @@ def register_guard(app, core, require_role):
         data = await body(request)
         g = guard()
         key = request.state.guard_key
+        if key['kind'] == 'equipment':
+            from .video_inventory import inventory
+
+            if set(data) != {'source', 'rows'} or not isinstance(data['rows'], list):
+                raise EngineError('invalid_request')
+            batch = {
+                'source': data['source'],
+                'text': json.dumps(data['rows'], ensure_ascii=False),
+                'commit': True,
+            }
+            result = await run_in_threadpool(inventory, g.engine, g.source, batch, True)
+            with closing(core.db()) as db, db:
+                db.execute('UPDATE guard_keys SET updated=? WHERE id=?', (core.now_ts(), key['id']))
+            return result
         if key['kind'] == 'site':
             return await run_in_threadpool(g.branch, key['id'], data, core.now_ts())
         if set(data) != {'rows'}:

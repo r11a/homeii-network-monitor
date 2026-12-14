@@ -165,7 +165,7 @@ export function HistoryGraphs({ history, overview = history, l, language, contro
   );
 }
 
-export function DeviceMonitor({ device, history, stale, l, language, stateName, time, events }) {
+export function DeviceMonitor({ device, history, stale, l, language, stateName, time, events, admin }) {
   const [minutes, setMinutes] = useState(0);
   const [recent, setRecent] = useState(null);
   useEffect(() => {
@@ -262,7 +262,7 @@ export function DeviceMonitor({ device, history, stale, l, language, stateName, 
       <details>
         <summary>{l('פרטי זיהוי', 'Identification')}</summary>
         <div className="z-copy">
-          <IdentityFacts device={device} l={l} />
+          <IdentityFacts device={device} l={l} admin={admin} />
           <span dir="ltr">MAC: {device.mac || '—'}</span>
           <span>
             {l('יצרן כרטיס רשת', 'Adapter vendor')} · {device.vendor || '—'}

@@ -1,3 +1,4 @@
+import { CategoryPicker, IconPreferences } from './EquipmentArt';
 import EngineOperations from './EngineOperations';
 import GuardCenter, { DeviceServices } from './GuardCenter';
 import AddDevices from './AddDevices';
@@ -39,6 +40,10 @@ const labels = {
   maintenance: ['בתחזוקה', 'Maintenance'],
 };
 const errors = {
+  invalid_video_inventory: [
+    'בדקו שהקובץ מכיל MAC ייחודי ופרטי ציוד בכל שורה, עד 500 רשומות.',
+    'Expected up to 500 rows with unique MAC addresses and equipment details.',
+  ],
   snmp_privacy_required: [
     'לממשק חדש נדרשים שם משתמש ושני סודות בני 8 תווים לפחות.',
     'New interfaces require a username and two passphrases of at least 8 characters.',
@@ -472,6 +477,7 @@ export default function ZabbixWorkspace() {
     );
   return (
     <div className={rootClass} dir={language === 'he' ? 'rtl' : 'ltr'}>
+      <IconPreferences.Provider value={profile}>
       <header className="z-top">
         <button className="z-brand" dir="ltr" onClick={() => navigate('control')}>
           HOME<span>ii</span>
@@ -804,6 +810,7 @@ export default function ZabbixWorkspace() {
                 <option value="loss">{l('אובדן מנות', 'Packet loss')}</option>
               </select>
             </label>
+            <CategoryPicker {...{groups,l,profile}} />
             <button className="z-primary">
               {l('שמירה בדפדפן למשתמש שלי', 'Save for my account in this browser')}
             </button>
@@ -854,7 +861,7 @@ export default function ZabbixWorkspace() {
               {notice}
             </div>
           )}
-          <DeviceMonitor device={selected} {...{ history, stale, l, language, stateName, time, events }} />
+          <DeviceMonitor device={selected} admin={admin && !wall} {...{ history, stale, l, language, stateName, time, events }} />
           <DeviceServices
             key={selected.id}
             device={selected}
@@ -954,6 +961,7 @@ export default function ZabbixWorkspace() {
           )}
         </Modal>
       )}
+      </IconPreferences.Provider>
     </div>
   );
 }

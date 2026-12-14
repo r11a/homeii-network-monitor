@@ -9,7 +9,7 @@ def fingerprint(value):
     return sha256(value.encode()).hexdigest()
 
 
-def registry_matches(targets, devices, sensors, entity_device):
+def registry_matches(targets, devices, sensors, entity_device, extended=False):
     # IP hints require two agreeing HA fields and are never used for model/vendor.
     addresses = {address: key for key, address in targets.items()}
     ip_devices = defaultdict(set)
@@ -38,6 +38,16 @@ def registry_matches(targets, devices, sensors, entity_device):
                     'via': 'mac', 'address': targets[key], 'name': name[:128],
                     'manufacturer': (device.manufacturer or '')[:128],
                     'model': (device.model or getattr(device, 'model_id', None) or '')[:128]}
+                if extended:
+                    record = matches[key][device.id]
+                    for attr, field in [('sw_version','firmware'), ('serial_number','serial')]:
+                        value = getattr(device, attr, None)
+                        if isinstance(value,str) and value:
+                            record[field] = value[:128]
+                    providers = {'onvif','axis','hikvision','dahua','provision_isr','unifi','omada','frigate','uniview'}
+                    provider = sorted({domain for domain,_ in device.identifiers} & providers)
+                    if provider:
+                        record['provider'] = ', '.join(provider)
         if not name or device.id not in ip_devices or not device.configuration_url:
             continue
         try:

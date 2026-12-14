@@ -114,6 +114,111 @@ def test_move_from_enrollment_and_return_keeps_history(stack, monkeypatch):
     assert g.dashboard(stack.snap)['findings'][0]['new_ip'] == '192.0.2.60'
 
 
+def test_equipment_updates_require_approved_inventory(stack, monkeypatch):
+    c = stack.client
+    mac = '00:11:22:33:44:55'
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [{'ip': stack.host['ip'], 'mac': mac}])
+    key = c.post('/api/engine/guard/keys', json={'kind': 'equipment', 'label': 'Bridge'}).json()
+    headers = {'Authorization': 'Bearer ' + key['token']}
+    path = '/api/guard/receive'
+    batch = {'source': 'onvif', 'rows': [{'mac': mac, 'firmware': '2.0'}]}
+    assert c.post(path, headers=headers, json=batch).status_code == 400
+    assert c.get('/api/ha/dashboard', headers=headers).status_code == 403
+    data = {
+        'source': 'axis',
+        'text': f'MAC,Manufacturer,Model,Firmware\n{mac},AXIS,P3265-LVE,1.0',
+        'commit': True,
+    }
+    assert c.post('/api/engine/video-inventory', json=data).json()['saved'] == 1
+    mixed = dict(batch, rows=batch['rows'] + [{'mac': '00:11:22:33:44:66', 'firmware': '3.0'}])
+    assert c.post(path, headers=headers, json=mixed).status_code == 400
+    url = '/api/engine/identity?ip=' + stack.host['ip']
+    assert c.get(url).json()['firmware'] == '1.0'
+    assert c.post(path, headers=headers, json=batch).json() == {'saved': 1}
+    item = c.get(url).json()
+    assert item['shape'] == 'Dome' and item['firmware'] == '2.0'
+    assert item['video_history'][0]['from'] == '1.0'
+    c.post('/api/engine/guard/keys/' + key['id'] + '/revoke', json={})
+    assert c.post(path, headers=headers, json=batch).status_code == 403
+
+
+def test_analytics_key_is_read_only_and_independent(stack):
+    c = stack.client
+    token = c.post('/api/engine/ha-token?identities=true').json()['token']
+    key = c.post('/api/engine/guard/keys', json={'kind': 'analytics', 'label': 'Analytics'}).json()
+    headers = {'Authorization': 'Bearer ' + key['token']}
+    ha = {'Authorization': 'Bearer ' + token}
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(api, 'session_user', lambda _: None)
+        report = c.get('/api/ha/dashboard', headers=headers).json()
+        assert report['devices'][0]['id'] == '42' and report['status']['engine'] == 'zabbix'
+        assert 'identity_targets' not in report and 'notifications' not in report
+        assert c.post('/api/guard/receive', json={}, headers=headers).status_code == 403
+        assert c.post('/api/ha/identities', json={}, headers=headers).status_code == 403
+        assert c.get('/api/guard/export', headers=headers).status_code == 403
+        assert c.get('/api/engine/devices', headers=headers).status_code == 401
+    c.post('/api/engine/guard/keys/' + key['id'] + '/revoke', json={})
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(api, 'session_user', lambda _: None)
+        assert c.get('/api/ha/dashboard', headers=headers).status_code in (401, 403)
+        assert c.get('/api/ha/dashboard', headers=ha).status_code == 200
+
+
+def test_video_import_bound_to_mac_and_preserves_edits(stack, monkeypatch):
+    mac = '00:11:22:33:44:55'
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [{'ip': stack.host['ip'], 'mac': mac}])
+    stack.host.update(name='Office', groups=['Private'])
+    stack.engine.discoveries = lambda **kw: {'devices': []}
+    path = '/api/engine/video-inventory'
+    data = {
+        'source': 'axis',
+        'text': 'MAC Address,Model,Name,Firmware,Serial Number,Switch,Port,Recorder,Password\n'
+        + mac
+        + ',AXIS P3265-LVE,Lobby,v1,SN1,SW1,7,NVR1,secret',
+    }
+    c = stack.client
+    preview = c.post(path, json=data).json()
+    assert preview['rows'][0]['model'] == 'AXIS P3265-LVE' and 'secret' not in str(preview)
+    assert 'AXIS' not in c.get('/api/engine/identity-review').text
+    assert c.post(path, json=dict(data, commit=True)).json()['saved'] == 1
+    item = c.get('/api/engine/identity?ip=' + stack.host['ip']).json()
+    assert item['suggested_group'] == 'מצלמות' and item['serial'] == 'SN1' and item['port'] == '7'
+    assert c.get('/api/engine/identity-review').json()['rows'][0]['changes'] == {}
+    assert c.get('/api/engine/guard').json()['devices'][0]['kind'] == 'camera'
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [{'ip': stack.host['ip'], 'mac': '00:11:22:33:44:66'}])
+    assert not c.get('/api/engine/identity?ip=' + stack.host['ip']).json()['model']
+
+
+def test_vendor_change_raises_one_firmware_event(stack, monkeypatch):
+    g = guard(stack)
+    mac = '00:11:22:33:44:55'
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [{'mac': mac, 'ip': stack.host['ip']}])
+    c = stack.client
+    for version in ['1.0', '2.0', '2.0']:
+        row = {'mac': mac, 'model': 'IPC-123', 'firmware': version}
+        import json
+
+        response = c.post(
+            '/api/engine/video-inventory', json={'source': 'onvif', 'text': json.dumps([row]), 'commit': True}
+        )
+        assert response.status_code == 200
+        g.observe(stack.snap)
+    (event,) = g.dashboard(stack.snap)['findings']
+    assert event['code'] == 'firmware_changed' and '2.0' in event['name']
+    item = c.get('/api/engine/identity?ip=' + stack.host['ip']).json()
+    assert len(item['video_history']) == 1 and item['video_history'][0]['from'] == '1.0'
+
+
+def test_video_invalid_duplicates_rejected_and_permissions(stack):
+    c = stack.client
+    path = '/api/engine/video-inventory'
+    stack.actor['role'] = 'viewer'
+    assert c.post(path, json={}).status_code == 403
+    stack.actor['role'] = 'admin'
+    for bad in ['ip,name\n192.0.2.2,cam', 'mac,name\n00:11:22:33:44:55,a\n00:11:22:33:44:55,b']:
+        assert c.post(path, json={'source': 'onvif', 'text': bad, 'commit': True}).status_code == 400
+
+
 def point(stamp, **values):
     return {'ip': '192.0.2.2', 'stamp': stamp, 'values': values}
 

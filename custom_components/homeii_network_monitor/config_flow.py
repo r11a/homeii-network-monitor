@@ -27,6 +27,7 @@ class HomeiiNetworkMonitorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             {
                 vol.Required(CONF_URL, default=default_url): str,
                 vol.Optional('access_token', default=token): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
+                vol.Optional('extended_identity',default=previous.get('extended_identity',False)): bool,
                 vol.Optional('service_key',default=previous.get('service_key','')): selector.TextSelector(
                     selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
                 vol.Optional('service_entities',default=previous.get('service_entities','')): selector.TextSelector(
@@ -73,6 +74,7 @@ class HomeiiNetworkMonitorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._pending_data = {
                     CONF_URL: user_input[CONF_URL].rstrip("/"),
                     'access_token': user_input.get('access_token', ''),
+                    'extended_identity':user_input.get('extended_identity',False),
                     'service_key':user_input.get('service_key',''),
                     'service_entities':user_input.get('service_entities',''),
                     CONF_SCAN_INTERVAL: user_input[CONF_SCAN_INTERVAL],
@@ -123,6 +125,7 @@ class HomeiiNetworkMonitorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     data_updates={
                         CONF_URL: user_input[CONF_URL].rstrip("/"),
                         'access_token': user_input.get('access_token', ''),
+                        'extended_identity':user_input.get('extended_identity',False),
                         'service_key':user_input.get('service_key',''),
                         'service_entities':user_input.get('service_entities',''),
                         CONF_SCAN_INTERVAL: user_input[CONF_SCAN_INTERVAL],

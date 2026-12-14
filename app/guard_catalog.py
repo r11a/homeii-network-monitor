@@ -397,6 +397,16 @@ FIELDS = {
         'Review discovery and verify the device owner.',
         2,
     ),
+    'firmware_changed': field(
+        'שינוי גרסת קושחה',
+        'Firmware changed',
+        '',
+        'event',
+        1,
+        'השוו את הגרסה החדשה ליומן התחזוקה ולעדכון שאושר באתר.',
+        'Compare the reported version with approved maintenance.',
+        3,
+    ),
     'ip_changed': field(
         'שינוי כתובת IP',
         'IP address changed',
@@ -431,6 +441,8 @@ PROFILES = {
 POLICY = ['policy_ok', 'supported', 'patch_ok', 'kev']
 EVENTS = ['ids_alert', 'firewall_alert', 'auth_failures', 'config_changed', 'permissions_changed']
 SOURCES = {
+    'analytics': [],
+    'equipment': [],
     'switch': PROFILES['switch'],
     'vms': sorted(set(PROFILES['camera'] + PROFILES['recorder'])),
     'ha': sorted(set(sum(PROFILES.values(), []))),

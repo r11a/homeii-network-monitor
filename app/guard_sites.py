@@ -61,7 +61,7 @@ class Sources:
             db.executemany('INSERT INTO guard_access VALUES(?,?)', [(key, r) for r in readers if r])
         return {'id': key, 'token': secret}
 
-    def authorize(self, header, export):
+    def authorize(self, header, export, analytics=False):
         if not header.startswith('Bearer hm.'):
             return None
         with closing(self.core.db()) as db:
@@ -69,7 +69,14 @@ class Sources:
                 'SELECT id,kind FROM guard_keys WHERE source=? AND digest=? AND revoked=0',
                 (self.source, hashlib.sha256(header[7:].encode()).hexdigest()),
             ).fetchone()
-            if row and (row['kind'] == 'export') == export:
+            if row and (row['kind'] == 'export') == export and (row['kind'] == 'analytics') == analytics:
+                if analytics:
+                    with db:
+                        now = int(time.time())
+                        db.execute(
+                            'UPDATE guard_keys SET updated=? WHERE id=? AND updated<?',
+                            (now, row['id'], now - 60),
+                        )
                 return dict(row)
 
     def revoke(self, key):

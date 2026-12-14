@@ -17,6 +17,7 @@ from .config import APP_VERSION
 from .device_identity import discovery_identity, neighbors, targets
 from .device_metrics import metrics, setup_metrics
 from .incident_desk import IncidentDesk
+from .video_inventory import enrich_video, inventory, load
 from .zabbix import Engine, EngineError
 
 _engines = {}
@@ -97,6 +98,19 @@ def ha_dashboard(directory, core=None, identity_sync=False):
                         'created_at': event['since']} for event in snapshot['events']], 'availability': {}}
 
 
+def analytics_dashboard(directory):
+    snapshot = engine(directory).snapshot()
+    if snapshot['stale'] or snapshot.get('events_truncated'):
+        return JSONResponse({'error':'monitoring_unavailable'}, status_code=503)
+    devices = [{**{k:d.get(k) for k in ('id','ip','name','critical','status','latency_ms','loss_percent')},
+                'category':', '.join(d['groups']), 'last_seen':d['last_check']} for d in snapshot['devices']]
+    alerts = [{**{k:e.get(k) for k in ('id','hostids','name','severity','acknowledged','since')},
+               'status':'open','created_at':e['since']} for e in snapshot['events']]
+    return JSONResponse({'status':{'engine':'zabbix','monitoring_stale':False,
+        'last_update':snapshot['updated_at'],'version':APP_VERSION}, 'devices':devices,'alerts':alerts},
+        headers={'Cache-Control':'no-store'})
+
+
 def register_engine_routes(app, core, require_role):
     def current(): return engine(core.BASE_DIR)
     desk = desk_for(core)
@@ -132,7 +146,12 @@ def register_engine_routes(app, core, require_role):
                 group: str | None = None, focus: str = ''):
         from .guard_routes import guard_for, can_review
         result=desk.enrich(current().inventory(search[:200], state, page, limit, group, focus, enrich=enrich))
-        if can_review(require_role(request,'admin','user','viewer','control')):
+        actor=require_role(request,'admin','user','viewer','control')
+        if actor['role']!='admin':
+            for item in [*result['devices'],result.get('focused')]:
+                if item:
+                    item.pop('serial',None)
+        if can_review(actor):
             result['guard_count']=guard_for(core).count()
             if result['guard_count']:
                 result['moves']=guard_for(core).pending_moves()
@@ -141,7 +160,15 @@ def register_engine_routes(app, core, require_role):
         return result
 
     def enrich(snapshot):
-        return discovery_identity(snapshot, core, current().identities.current())
+        result = discovery_identity(snapshot, core, current().identities.current())
+        catalog = load(current(), desk.source)
+        result['devices'] = [enrich_video(d,catalog) for d in result['devices']]
+        return result
+
+    @app.post('/api/engine/video-inventory')
+    async def video_inventory(request: Request):
+        require_role(request,'admin')
+        return await run_in_threadpool(inventory,current(),desk.source,await body(request))
 
     @app.get('/api/engine/identity')
     def identify(ip: str = Query(..., max_length=64)):
@@ -149,7 +176,7 @@ def register_engine_routes(app, core, require_role):
             address = str(ipaddress.ip_address(str(ip).strip()))
         except ValueError:
             raise EngineError('invalid_ip') from None
-        return current().identities.lookup([address], core)[0]
+        return enrich_video(current().identities.lookup([address], core)[0],load(current(),desk.source))
 
     @app.get('/api/engine/identity-review')
     def review_identities(request: Request):
@@ -205,6 +232,8 @@ def register_engine_routes(app, core, require_role):
         data = await body(request)
         result = preview_csv(data.get('csv'), await run_in_threadpool(current().snapshot))
         found = await run_in_threadpool(current().identities.lookup, [r['ip'] for r in result['rows']], core)
+        catalog = await run_in_threadpool(load,current(),desk.source)
+        found = [enrich_video(d,catalog) for d in found]
         result['rows'] = [{**row, 'suggested_name': d['suggested_name'], 'suggested_group':d['suggested_group'], 'model': d['model'],
                            'manufacturer': d['manufacturer'], 'mac': d['mac']} for row, d in zip(result['rows'], found)]
         return result
@@ -267,7 +296,15 @@ def register_engine_routes(app, core, require_role):
     @app.get('/api/engine/discovery')
     def discoveries(summary: bool = False):
         found = current().discoveries()
-        if not summary or any(d['name'] != d['ip'] for d in found['devices']):
+        catalog=load(current(),desk.source)
+        if catalog:
+            active=current().snapshot()
+            existing={d['ip'] for d in [*active['devices'],*found['devices']]}
+            if not active.get('stale'):
+                extra=[{'ip':ip,'name':ip,'last_seen':0} for ip,row in neighbors(core).items()
+                       if ip not in existing and row['mac'] in catalog]
+                found={**found,'devices':[*found['devices'],*extra]}
+        if not summary or catalog or any(d['name'] != d['ip'] for d in found['devices']):
             found = enrich(found)
             current().identities.remember_names(found['devices'])
         else:

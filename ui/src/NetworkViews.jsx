@@ -17,19 +17,77 @@ import { api } from './api';
 import { ClosedCases, IncidentDetails } from './IncidentDesk';
 import { Topology } from './DeviceAdmin';
 
-const art = import.meta.glob('./hardware/*.webp', { eager: true, import: 'default' });
-const types = [
-  [/wi[- ]?fi|access.point|wireless|\bap\b|אלחוט|נקוד. גישה/i, 'wifi'],
-  [/cam|cctv|מצלמ/i, 'camera'],
-  [/server|nas|שרת/i, 'server'],
-  [/switch|router|network|נתב|מתג|תקשורת|תשתיות|רשת/i, 'switch'],
-  [/smart|iot|sensor|חכם|חייש/i, 'smart'],
-  [/pc\b|computer|desktop|laptop|workstation|מחשב|עמד|מדיה|media/i, 'desktop'],
-  [/security|access control|אבטחה|בקרת כניסה/i, 'security'],
-  [/unidentified|לזיהוי/i, 'unidentified'],
-];
+import { Hardware } from './EquipmentArt';
+export { Hardware };
 
-export function IdentityFacts({ device, l }) {
+function ManufacturerMark({ name, l, edit }) {
+  const key = 'homeii.brand.' + name.toLowerCase().trim();
+  const [logo, set] = useState(() => {
+    try {
+      return localStorage.getItem(key) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [failed, fail] = useState(false);
+  function save(data) {
+    try {
+      localStorage.setItem(key, data);
+      set(data);
+      fail(false);
+    } catch {
+      fail(true);
+    }
+  }
+  return (
+    <div className="z-toolbar">
+      {logo.startsWith('data:image/png;base64,') ? (
+        <img
+          src={logo}
+          alt={name}
+          onError={() => fail(true)}
+          style={{ maxWidth: 106, maxHeight: 34, objectFit: 'contain' }}
+        />
+      ) : (
+        <strong dir="auto" style={{ letterSpacing: '.07em', textTransform: 'uppercase', color: 'var(--z-copper)' }}>
+          {name}
+        </strong>
+      )}
+      {edit && (
+        <details>
+          <summary>{l('לוגו יצרן', 'Manufacturer logo')}</summary>
+          <small>{l('קובץ PNG עד 96KB, בדפדפן זה בלבד', 'PNG up to 96 KB, this browser only')}</small>
+          <input
+            type="file"
+            accept="image/png"
+            aria-label={l('בחירת לוגו', 'Choose logo')}
+            onChange={(e) => {
+              const f = e.target.files[0];
+              if (!f) return;
+              if (f.type !== 'image/png' || f.size > 98304) {
+                fail(true);
+                return;
+              }
+              const r = new FileReader();
+              r.onload = () =>
+                r.result.startsWith('data:image/png;base64,iVBORw0KGgo') ? save(r.result) : fail(true);
+              r.onerror = () => fail(true);
+              r.readAsDataURL(f);
+            }}
+          />
+          {logo && (
+            <button type="button" onClick={() => save('')}>
+              {l('הסרת לוגו', 'Remove logo')}
+            </button>
+          )}
+          {failed && <small role="alert">{l('לא ניתן להציג את הקובץ', 'Could not display file')}</small>}
+        </details>
+      )}
+    </div>
+  );
+}
+
+export function IdentityFacts({ device, l, admin = false }) {
   const sources = {
     zabbix: 'Zabbix',
     ha_mac: 'Home Assistant · MAC',
@@ -42,11 +100,35 @@ export function IdentityFacts({ device, l }) {
     ['hostname', l('שם מארח', 'Hostname')],
     ['manufacturer', l('יצרן המכשיר', 'Device manufacturer')],
     ['model', l('דגם', 'Model')],
+    ['serial', l('מספר סידורי', 'Serial number')],
+    ['firmware', l('קושחה', 'Firmware')],
+    ['provider', l('חיבור', 'Integration')],
+    ['shape', l('מבנה מצלמה', 'Camera body')],
+    ['resolution', l('רזולוציה', 'Resolution')],
+    ['recorder', l('מקליט', 'Recorder')],
+    ['channel', l('ערוץ', 'Channel')],
+    ['switch', l('מתג', 'Switch')],
+    ['port', l('פורט במתג', 'Switch port')],
+    ['poe', 'PoE'],
   ];
   const distinct = new Set(fields.filter(([key]) => device[key]).map(([key]) => device.field_sources?.[key]));
-  const shared = distinct.size === 1 && sources[[...distinct][0]];
+  const origin = (k) => sources[k] || k;
+  const shared = distinct.size === 1 && origin([...distinct][0]);
   return (
     <>
+      {device.manufacturer && admin && (
+        <ManufacturerMark key={device.manufacturer} name={device.manufacturer} edit={admin} l={l} />
+      )}
+      {device.video_conflict && (
+        <small role="alert">
+          {l('אי התאמה בין מקורות הזיהוי. בדקו את המלאי.', 'Conflicting equipment identities. Check inventory.')}
+        </small>
+      )}
+      {device.inventory_stamp && (
+        <small>
+          {l('עדכון מלאי', 'Inventory updated')} · {new Date(device.inventory_stamp * 1000).toLocaleString()}
+        </small>
+      )}
       {shared && (
         <small className="z-fact">
           <span>{shared}</span>
@@ -55,30 +137,26 @@ export function IdentityFacts({ device, l }) {
       {fields.map(([key, label]) =>
         device[key] ? (
           <small className="z-fact" key={key}>
-            {label} · <bdi>{device[key]}</bdi> {!shared && <span>{sources[device.field_sources?.[key]]}</span>}
+            {label} · <bdi>{device[key]}</bdi> {!shared && <span>{origin(device.field_sources?.[key])}</span>}
           </small>
         ) : null
       )}
       {device.private_mac && <small>{l('כתובת MAC פרטית', 'Locally administered MAC')}</small>}
+      {device.video_history?.length > 0 && (
+        <details>
+          <summary>{l('שינויים במלאי', 'Inventory changes')}</summary>
+          {[...device.video_history].reverse().map((change, i) => (
+            <p key={i}>
+              {new Date(change.stamp * 1000).toLocaleDateString()} ·{' '}
+              {fields.find(([key]) => key === change.field)?.[1] || 'IP'} ·{' '}
+              <bdi dir="ltr">
+                {change.from} → {change.to}
+              </bdi>
+            </p>
+          ))}
+        </details>
+      )}
     </>
-  );
-}
-
-// Illustrations indicate the category, never a verified device model.
-export function Hardware({ name = '', device }) {
-  const text = device ? [...device.groups, device.device_type, device.name].join(' ') : name;
-  let key = types.find(([pattern]) => pattern.test(text))?.[1];
-  if (key === 'wifi' && device) {
-    const variants = [/ceiling|תקרה/i, /tower|מגדל/i, null, /black|שחור/i, /mesh/i, /mini|מיני/i];
-    const variant = variants.findIndex((re) => re?.test(text));
-    if (variant >= 0) key += '-' + variant;
-  }
-  const Icon = key === 'security' ? ShieldCheck : key === 'unidentified' ? CircleHelp : Network;
-  const image = art[`./hardware/${key}.webp`];
-  return (
-    <span className="z-art" data-kind={key} aria-hidden="true">
-      {image ? <img alt="" src={image} /> : <Icon strokeWidth={1.25} />}
-    </span>
   );
 }
 

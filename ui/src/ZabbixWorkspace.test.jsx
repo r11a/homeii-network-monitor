@@ -42,6 +42,52 @@ it('surfaces a changed address and requires confirmation before updating monitor
   api.mockImplementation(original);
 });
 
+it('previews equipment and requires an explicit import',async()=>{
+  const original=api.getMockImplementation();
+  const imports=[];
+  api.mockImplementation(async(path,opts)=>{
+    if(path==='/engine/identity-review')return {rows:[]};
+    if(path==='/engine/video-inventory'){
+      const body=JSON.parse(opts.body);imports.push(body);
+      return body.commit?{saved:1}:{rows:[{model:'AXIS P3265-LVE',mac:'00:11:22:33:44:55',kind:'camera'}]};
+    }
+    return original(path,opts);
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Devices'}));
+  fireEvent.click(await screen.findByText('Identify and classify'));
+  fireEvent.click(await screen.findByText('Camera and equipment inventory'));
+  fireEvent.change(screen.getByLabelText('Inventory source'),{target:{value:'axis'}});
+  fireEvent.change(screen.getByLabelText('CSV or JSON file'),{target:{files:[{size:64,text:async()=>'MAC,Model\n00:11:22:33:44:55,AXIS P3265-LVE'}]}});
+  await screen.findByText(/AXIS P3265-LVE/);
+  expect(imports[0].commit).toBe(false);
+  fireEvent.click(screen.getByText('Save inventory'));
+  await waitFor(()=>expect(imports[1]).toMatchObject({source:'axis',commit:true}));
+});
+
+
+it('distinguishes Hebrew equipment icons and restores a custom site category icon',async()=>{
+  const fallback=api.getMockImplementation();
+  api.mockImplementation(async(path,opts)=>{
+    const data=await fallback(path,opts);
+    if(path.startsWith('/engine/devices'))data.groups=['מקליטים','מתגים','נתבים','אינטרקום','Lobby'].map(name=>({name,total:1,online:1}));
+    return data;
+  });
+  const first=render(<ZabbixWorkspace/>);
+  await screen.findByText('Lobby');
+  const icons=()=>Array.from(document.querySelectorAll('.z-category .z-art')).map(x=>x.dataset.kind);
+  expect(icons().slice(0,4)).toEqual(['recorder','switch','router','intercom']);
+  fireEvent.click(screen.getByRole('button',{name:'My view'}));
+  fireEvent.click(screen.getByText('Category icons'));
+  fireEvent.change(screen.getByLabelText('Lobby'),{target:{value:'ptz'}});
+  fireEvent.click(screen.getByText('Save for my account in this browser'));
+  first.unmount();
+  render(<ZabbixWorkspace/>);
+  await screen.findByText('Lobby');
+  expect(icons().at(-1)).toBe('ptz');
+});
+
+
 function guardData(){
   const fallback = api.getMockImplementation();
   api.mockImplementation(async(path,options) => path === '/engine/guard' ? {

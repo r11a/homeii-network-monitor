@@ -406,6 +406,13 @@ async def enforce_api_permissions(request: Request, call_next):
 
     if path == '/api/ha/dashboard' and zabbix_enabled():
         from app.engine_routes import valid_ha_token
+        header = request.headers.get('authorization', '')
+        if header.startswith('Bearer hm.'):
+            from app.guard_routes import guard_for
+            if request.method!='GET' or not await run_in_threadpool(guard_for(_engine_core).authorize,header,False,True):
+                return JSONResponse({'error':'permission_denied'},status_code=403)
+            request.state.analytics = True
+            return await call_next(request)
         if request.method == 'GET' and valid_ha_token(request.headers.get('authorization', ''), BASE_DIR):
             return await call_next(request)
         denied = authorize('admin', 'user', 'viewer', 'control')
@@ -1055,6 +1062,9 @@ def api_ha_dashboard(request: Request):
     """Return one read-only, bounded snapshot for the native HA integration."""
     if zabbix_enabled():
         from app.engine_routes import ha_dashboard, valid_ha_token
+        if getattr(request.state,'analytics',False):
+            from app.engine_routes import analytics_dashboard
+            return analytics_dashboard(BASE_DIR)
         return ha_dashboard(BASE_DIR, _engine_core, valid_ha_token(
             request.headers.get('authorization', ''), BASE_DIR, identity=True))
     ensure_background_workers()
