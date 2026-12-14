@@ -8,7 +8,7 @@ import os
 import re
 import time
 
-from .device_identity import clean, mac_address
+from .device_identity import TYPES, category_hint, clean, mac_address, reported_kind
 from .zabbix import EngineError
 
 SOURCES = {
@@ -99,6 +99,66 @@ def records(text):
     return csv.DictReader(io.StringIO(text), delimiter=max(',;\t', key=line.count), strict=True)
 
 
+def reference_rows(text):
+    """Strict reference format. Never infer missing expected values from detection rules."""
+    columns = {'mac', 'name', 'category', 'manufacturer', 'model'}
+    reference = {}
+    try:
+        reader = records(text)
+        if not isinstance(reader, csv.DictReader) or len(reader.fieldnames or []) != len(columns):
+            raise ValueError
+        for row in reader:
+            if len(reference) >= 500 or None in row or any(not v or len(v) > 128 for v in row.values()):
+                raise ValueError
+            fields = {key.strip().casefold(): clean(value) for key, value in row.items()}
+            if set(fields) != columns or not all(fields.values()):
+                raise ValueError
+            mac = mac_address(fields.pop('mac').replace('.', ''))
+            if not mac or mac in reference:
+                raise ValueError
+            reference[mac] = fields
+        if not reference:
+            raise ValueError
+    except (ValueError, IndexError, OverflowError, RecursionError, csv.Error):
+        raise EngineError('invalid_reference') from None
+    return reference
+
+
+def compare_inventory(devices, reference):
+    """Use the proposed identity before manual edits. Count every reference device, including absences."""
+    lookup = {}
+    for device in devices:
+        if device.get('mac'):
+            lookup.setdefault(device['mac'], []).append(device)
+    differences = []
+    matched = 0
+    for mac, expected in reference.items():
+        found = lookup.get(mac, [])
+        if not found:
+            differences.append({'mac': mac, 'name': expected['name'], 'reason': 'missing'})
+            continue
+        d = found[0]
+        if len(found) != 1 or d.get('video_conflict') or d.get('identity_changed'):
+            differences.append({'mac': mac, 'name': expected['name'], 'reason': 'conflict'})
+            continue
+        observed = {
+            'name': d.get('suggested_name', ''),
+            'category': d.get('suggested_group', ''),
+            'manufacturer': d.get('manufacturer', ''),
+            'model': d.get('model', ''),
+        }
+        mismatch = {
+            k: [v, observed[k]] for k, v in expected.items() if v.casefold() != clean(observed[k]).casefold()
+        }
+        if mismatch:
+            differences.append(
+                {'mac': mac, 'name': expected['name'], 'reason': 'different', 'fields': mismatch}
+            )
+        else:
+            matched += 1
+    return {'total': len(reference), 'matched': matched, 'differences': differences}
+
+
 def parse(text, source):
     result = {}
     if not isinstance(source, str) or source not in SOURCES:
@@ -138,6 +198,7 @@ def parse(text, source):
             ]:
                 if model.startswith(prefix) and source in (key, 'onvif', 'vms', 'vapix'):
                     item['manufacturer'] = BRANDS[key]
+                    item['manufacturer_inferred'] = True
                     break
         if not set(item) - {'ip'}:
             raise ValueError
@@ -177,10 +238,15 @@ def inventory(engine, scope, data, approved_only=False):
             for k in ('firmware', 'ip', 'port', 'switch', 'recorder', 'channel', 'poe', 'resolution'):
                 if item.get(k) and old.get(k) and old[k] != item[k]:
                     history.append({'field': k, 'from': old[k], 'to': item[k], 'stamp': now})
+            inferred = item.pop('manufacturer_inferred', False)
+            if inferred and old.get('manufacturer'):
+                item.pop('manufacturer')
             providers = {**old.get('providers', {}), **{k: SOURCES[source] for k in item}}
             value = {**old, **item, 'providers': providers, 'history': history[-20:], 'stamp': now}
+            if 'manufacturer' in item:
+                value['manufacturer_inferred'] = inferred
             catalog[mac] = value
-            rows.append({'mac': mac, **value, 'kind': video_type(value)})
+            rows.append({'mac': mac, **value, 'kind': reported_kind(value.get('type')) or video_type(value)})
         if len(catalog) > 5000:
             raise EngineError('invalid_video_inventory')
         if data.get('commit') is True:
@@ -205,7 +271,7 @@ def enrich_video(d, catalog, signals=None):
         and (not signal or (not signal.get('mac') and d.get('identity') != 'local_neighbor'))
     ):
         signal = saved
-    if d.get('identity_changed') or (not d.get('mac') and not signal):
+    if d.get('identity_changed') or d.get('video_conflict') or (not d.get('mac') and not signal):
         return d
     item = catalog.get(d.get('mac') or (signal or {}).get('mac'), {})
     if signal:
@@ -234,6 +300,14 @@ def enrich_video(d, catalog, signals=None):
             if signal.get('name') and not d.get('suggested_name') and not item.get('name'):
                 d['suggested_name'] = d['reported_name'] = signal['name']
                 d['field_sources']['reported_name'] = protocol
+        else:
+            # A DHCP address alone is enough to display a clue, not to bind hardware.
+            kind = reported_kind(signal.get('type')) or video_type(signal)
+            d['video_hint'] = {
+                'protocol': signal['protocol'],
+                'group': TYPES[kind][0] if kind else '',
+                **{k: signal.get(k, '') for k in ('name', 'manufacturer', 'model')},
+            }
     if any(
         item.get(k) and d.get(k) and item[k].casefold() != d[k].casefold()
         for k in ('manufacturer', 'model', 'serial')
@@ -257,20 +331,23 @@ def enrich_video(d, catalog, signals=None):
         if item.get(key) and not d.get(key):
             d[key] = item[key]
             d['field_sources'][key] = providers[key]
+            if key == 'manufacturer' and item.get('manufacturer_inferred'):
+                d['manufacturer_inferred'] = True
     if item.get('name') and not d['suggested_name']:
         d['suggested_name'] = item['name']
         d['reported_name'] = item['name']
         d['field_sources']['reported_name'] = providers['name']
-    kind = (
-        d['type']
-        if d.get('video_protocol') and d.get('type') in ('camera', 'recorder', 'intercom')
-        else video_type(d)
-    )
+    kind = reported_kind(d.get('type')) or video_type(d)
+    if item and not kind and not d.get('suggested_group'):
+        clues = ' '.join([d.get('model', ''), d.get('suggested_name', '')])
+        kind, _, weak = category_hint(clues, d.get('manufacturer', ''))
+        if weak:
+            d['review_group'] = weak
     if kind:
         d.update(
             device_type=kind,
             type_inferred=True,
-            suggested_group={'camera': 'מצלמות', 'recorder': 'מקליטים', 'intercom': 'אינטרקום'}[kind],
+            suggested_group=TYPES[kind][0],
         )
     if kind == 'camera' and not d.get('shape'):
         text = (d.get('model', '') + ' ' + d.get('type', '')).lower()

@@ -206,23 +206,28 @@ export function IncidentDetails({ event, canEdit, stale, busy, save, onDevice, l
       {!stale && !history && event.diagnosis && !event.related_to && (
         <small className="z-diagnosis">
           {event.diagnosis.location && <bdi>{event.diagnosis.location} · </bdi>}
-          {event.diagnosis.code === 'shared_path'
+          {event.uplink && !event.uplink.up
             ? l(
-                'בדקו קודם את החשמל והקישור של ההתקן המשותף. פער זמנים מרבי',
-                'Check power and uplink on the shared device first. Maximum time difference'
-              ) +
-              ' · ' +
-              event.diagnosis.window +
-              l(' שנ׳', ' s')
-            : event.diagnosis.code === 'local_path'
+                'המתג זמין אך הפורט מדווח על ניתוק. בדקו את הכבל ואת הזנת החשמל.',
+                'The switch responds but the port is down. Check the cable and power.'
+              )
+            : event.diagnosis.code === 'shared_path'
               ? l(
-                  'ההתקן שמעליו זמין. בדקו את החיבור המקומי ואת אספקת החשמל.',
-                  'Upstream device online. Check the local link and power.'
-                )
-              : l(
-                  'בדקו אם כתובת ההתקן השתנתה ואת מצב הקישור לרשת.',
-                  'Check for an address change and verify the network link.'
-                )}
+                  'בדקו קודם את החשמל והקישור של ההתקן המשותף. פער זמנים מרבי',
+                  'Check power and uplink on the shared device first. Maximum time difference'
+                ) +
+                ' · ' +
+                event.diagnosis.window +
+                l(' שנ׳', ' s')
+              : event.diagnosis.code === 'local_path'
+                ? l(
+                    'ההתקן שמעליו זמין. בדקו את החיבור המקומי ואת אספקת החשמל.',
+                    'Upstream device online. Check the local link and power.'
+                  )
+                : l(
+                    'בדקו אם כתובת ההתקן השתנתה ואת מצב הקישור לרשת.',
+                    'Check for an address change and verify the network link.'
+                  )}
           {event.diagnosis.parent && (
             <button disabled={busy} onClick={() => onDevice(event.diagnosis.parent)}>
               {event.diagnosis.parent_name}

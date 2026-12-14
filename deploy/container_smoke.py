@@ -82,12 +82,16 @@ if not os.environ.get('REQUIRE_PERSISTED'):
 guard = request('/api/engine/guard')
 assert any(d['id']==host['id'] and d['kind']=='camera' and d['firmware']=='fixture' for d in guard['devices'])
 assert any(e['host']==host['id'] and e['code']=='recording_age' for e in guard['findings'])
+overview = request('/api/engine/devices?limit=1')
+assert any(e['service']=='recording_age' and host['id'] in e['hostids'] for e in overview['service_events'])
 if not os.environ.get('REQUIRE_PERSISTED'):
     example = request('/api/engine/hosts', {'ip':'127.0.0.2', 'name':'Isolated CI fixture'})
     url = '/api/engine/hosts/' + example['id']
-    request(url+'/update', {'ip':'127.0.0.3', 'parent':host['id'], 'group':'Lab'})
+    request(url+'/update', {'ip':'127.0.0.3', 'parent':host['id'], 'category':'Lab', 'icon':'dome'})
     changed = next(n for n in request('/api/engine/topology')['nodes'] if n['id']==example['id'])
     assert changed['parent']==host['id'] and changed['ip']=='127.0.0.3' and changed['groups']==['Lab'], changed
+    edited = request('/api/engine/devices?focus='+example['id'])['focused']
+    assert edited['icon']=='dome' and edited['groups']==['Lab']
     assert request(url+'/metrics', {'community':'isolated-test', 'oids':{'in':'1.3.6.1.2.1.2.2.1.10.1'}})['ok']
     assert request(url+'/metrics')['metrics'][0]['field']=='in'
     assert request(url+'/delete', {'confirm':'127.0.0.3'})['ok']

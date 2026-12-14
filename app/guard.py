@@ -8,7 +8,7 @@ import math
 import statistics
 import time
 
-from .device_identity import mac_address, neighbors, resolve
+from .device_identity import equipment_links, mac_address, neighbors, resolve
 from .video_inventory import enrich_video, load
 from .guard_catalog import FIELDS, PROFILES, LEARN, POLICY, SOURCES, classify
 from .guard_sites import Sources, init_sites, invalid, short
@@ -85,6 +85,79 @@ class Guard(Sources):
             return db.execute(
                 'SELECT COUNT(*) FROM guard_cases WHERE source=? AND closed IS NULL', (self.source,)
             ).fetchone()[0]
+
+    def triage(self, snapshot, now=None):
+        """Operator-only. Attach service cases without changing Zabbix IDs, recovery or notifications."""
+        now = now or int(time.time())
+        source = self.source
+        with closing(self.core.db()) as db:
+            cases = db.execute(
+                """SELECT id,host,name,code,origin,opened,updated,severity,owner,escalated,
+                   COUNT(*) OVER () AS total FROM guard_cases
+                   WHERE source=? AND closed IS NULL
+                   ORDER BY severity DESC, escalated DESC, opened, id LIMIT 500""",
+                (source,),
+            ).fetchall()
+            ports = {}
+            if not snapshot.get('stale') and (cases or snapshot.get('events')):
+                for row in db.execute(
+                    'SELECT host,stamp,ports FROM guard_ports WHERE source=? AND stamp BETWEEN ? AND ?',
+                    (source, now - 600, now),
+                ):
+                    for p in json.loads(row['ports']):
+                        ports[row['host'], p['port'].strip()] = {
+                            'up': bool(p['up']),
+                            'watts': p['watts'],
+                            'errors': p['errors'],
+                            'stamp': row['stamp'],
+                        }
+        snapshot['guard_count'] = cases[0]['total'] if cases else 0
+        snapshot['services_truncated'] = snapshot['guard_count'] > len(cases)
+        alerts = snapshot['service_events'] = []
+        if not cases and not ports:
+            return
+        hosts = {d['id']: d for d in snapshot['devices']}
+        links = equipment_links(snapshot['devices']) if not snapshot.get('stale') else {}
+        for row in cases:
+            host = hosts.get(row['host'])
+            field = FIELDS.get(row['code'].split('.')[-1])
+            event = {
+                'id': 'guard-' + str(row['id']),
+                'case_id': row['id'],
+                'service': row['code'],
+                'label': field['label'] if field else [row['code'], row['code']],
+                'name': row['name'],
+                'origin': row['origin'],
+                'since': row['opened'],
+                'severity': row['severity'],
+                'owner': row['owner'],
+                'acknowledged': bool(row['owner']),
+                'escalated': row['escalated'],
+                'hostids': [row['host']] if host else [],
+                'hosts': {row['host']: host['name']} if host else {},
+            }
+            if field and field['rule'] != 'event' and not row['code'].startswith('missing.'):
+                event['reading_stale'] = not 0 <= now - row['updated'] <= field['ttl']
+            if host and not snapshot.get('stale'):
+                event['network_status'] = host['status']
+                recorder = links.get(host['id'], {}).get('recorder')
+                if recorder and row['code'] in PROFILES['camera']:
+                    event['recorder'] = recorder
+            alerts.append(event)
+        if not ports:
+            return
+        for event in [*snapshot.get('events', []), *alerts]:
+            if len(event.get('hostids', [])) != 1 or event.get('suppressed'):
+                continue
+            d = hosts.get(event['hostids'][0])
+            if not d or d['status'] in ('maintenance', 'paused'):
+                continue
+            switch = links.get(d['id'], {}).get('switch')
+            if not switch or switch['status'] != 'online' or d.get('parent') != switch['id']:
+                continue
+            port = ports.get((switch['id'], switch['port']))
+            if port:
+                event['uplink'] = {**switch, **port}
 
     def review(self, key, actor, data):
         action = data.get('action')

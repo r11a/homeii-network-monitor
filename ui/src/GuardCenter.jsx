@@ -13,7 +13,7 @@ import {
   ListChecks,
 } from 'lucide-react';
 import { api } from './api';
-import { Pager, Switcher } from './NetworkViews';
+import { Pager, Switcher, serviceTitle } from './NetworkViews';
 import Connections from './GuardConnections';
 import './guard.css';
 
@@ -167,8 +167,8 @@ function AddressChange({ e, l, admin, closed, busy, act, post }) {
   );
 }
 
-function Finding({ e, data, l, time, act, post, busy, openDevice, add, admin, closed }) {
-  const [open, setOpen] = useState(false);
+function Finding({ e, data, l, time, act, post, busy, openDevice, add, admin, closed, serviceCase }) {
+  const [open, setOpen] = useState(serviceCase === e.id);
   const [note, setNote] = useState('');
   const [log, setLog] = useState([]);
   const [revision, refresh] = useState(0);
@@ -188,12 +188,7 @@ function Finding({ e, data, l, time, act, post, busy, openDevice, add, admin, cl
   }, [open, revision, e.id]);
   const [prefix, metric] = e.code.includes('.') ? e.code.split('.') : ['', e.code];
   const f = data.fields[metric];
-  const title =
-    (prefix === 'anomaly'
-      ? l('חריגה · ', 'Unusual · ')
-      : prefix === 'missing'
-        ? l('אין דיווח · ', 'Missing · ')
-        : '') + (f ? l(...f.label) : metric);
+  const title = serviceTitle(e.code, f ? l(...f.label) : metric, l);
   const device = data.devices.find((d) => d.id === e.host);
   const change = async (action) => {
     if (
@@ -315,39 +310,55 @@ function Cases(props) {
   const [q, set] = useState(props.showMoves ? l('שינוי כתובת IP', 'IP address changed') : '');
   const [page, go] = useState(1);
   const rows = (closed ? data.closed : data.findings).filter((e) =>
-    [e.name, e.origin, e.owner, e.code, ...(data.fields[e.code.split('.').at(-1)]?.label || [])]
-      .join(' ')
-      .toLowerCase()
-      .includes(q.trim().toLowerCase())
+    props.serviceCase
+      ? e.id === props.serviceCase
+      : [
+          e.name,
+          e.origin,
+          e.owner,
+          e.code,
+          serviceTitle(e.code, '', l),
+          ...(data.fields[e.code.split('.').at(-1)]?.label || []),
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(q.trim().toLowerCase())
   );
   const current = Math.min(page, Math.max(1, Math.ceil(rows.length / 12)));
   return (
     <>
-      <div className="z-between">
-        <input
-          type="search"
-          aria-label={l('חיפוש אירוע', 'Find incident')}
-          placeholder={l('התקן, סוג או מטפל', 'Device, issue or owner')}
-          value={q}
-          onChange={(ev) => {
-            set(ev.target.value);
-            go(1);
-          }}
-        />
-        <button
-          onClick={() => {
-            toggle(!closed);
-            go(1);
-          }}
-        >
-          {closed ? l('אירועים פתוחים', 'Open cases') : l('היסטוריה', 'History')}
-        </button>
-      </div>
+      {props.serviceCase ? (
+        <div className="z-between">
+          <button onClick={props.clearServiceCase}>{l('חזרה לכל האירועים', 'All service cases')}</button>
+          {!rows.length && <small>{l('האירוע כבר אינו בתור הפתוח', 'This case is no longer open')}</small>}
+        </div>
+      ) : (
+        <div className="z-between">
+          <input
+            type="search"
+            aria-label={l('חיפוש אירוע', 'Find incident')}
+            placeholder={l('התקן, סוג או מטפל', 'Device, issue or owner')}
+            value={q}
+            onChange={(ev) => {
+              set(ev.target.value);
+              go(1);
+            }}
+          />
+          <button
+            onClick={() => {
+              toggle(!closed);
+              go(1);
+            }}
+          >
+            {closed ? l('אירועים פתוחים', 'Open cases') : l('היסטוריה', 'History')}
+          </button>
+        </div>
+      )}
       <div className="g-list">
         {rows.slice((current - 1) * 12, current * 12).map((e) => (
           <Finding key={e.id} {...props} e={e} closed={closed} />
         ))}
-        {!rows.length && (
+        {!rows.length && !props.serviceCase && (
           <div className="z-empty">
             <ListChecks />
             {q
@@ -406,14 +417,26 @@ function Trend({ host, metric, l, field }) {
   );
 }
 
-function Checks({ d, l, data, time, keys, admin, post, busy, act }) {
+function Checks({ d, l, data, time, keys, admin, post, busy, act, compact = false }) {
   const [metric, pick] = useState('');
   const [kind, choose] = useState(d.kind);
+  const [showMissing, toggleMissing] = useState(false);
   const fields = keys || Object.keys(d.checks);
+  const present = fields.filter(
+    (k) => d.checks[k]?.value != null || d.checks[k]?.stamp || d.checks[k]?.passed === false
+  );
+  const missing = fields.length - present.length;
   return (
     <div className="z-stack">
+      {compact && missing > 0 && (
+        <button aria-expanded={showMissing} onClick={() => toggleMissing(!showMissing)}>
+          {showMissing
+            ? l('הסתר מדדים ללא נתונים', 'Hide unreported metrics')
+            : l('מדדים ללא דיווח', 'Unreported metrics') + ' · ' + missing}
+        </button>
+      )}
       <div className="g-readings">
-        {fields.map((key) => {
+        {(compact && !showMissing ? present : fields).map((key) => {
           const check = d.checks[key],
             f = data.fields[key];
           if (!f || !check) return null;
@@ -552,25 +575,19 @@ function Checks({ d, l, data, time, keys, admin, post, busy, act }) {
 
 export function DeviceServices({ device, ...props }) {
   const { l, reload, stale } = props;
-  const [open, set] = useState(false);
-  const [data, error] = useData(open ? '/engine/guard?host=' + device.id : '', reload);
+  const [data, error] = useData('/engine/guard?host=' + device.id, reload);
   const d = data?.devices?.[0];
   return (
-    <details
-      onToggle={(ev) => {
-        if (ev.target === ev.currentTarget) set(ev.currentTarget.open);
-      }}
-    >
-      <summary>{l('מצב שירותים ואבטחה', 'Services and security')}</summary>
-      {open &&
-        (error || stale || data?.stale ? (
-          <small>{l('הדיווח אינו עדכני', 'Measurements unavailable')}</small>
-        ) : d ? (
-          <Checks {...props} d={d} data={data} />
-        ) : (
-          <small>{l('טוען…', 'Loading…')}</small>
-        ))}
-    </details>
+    <div className="z-stack">
+      <h3>{l('מצב שירותים ואבטחה', 'Services and security')}</h3>
+      {error || stale || data?.stale ? (
+        <small>{l('הדיווח אינו עדכני', 'Measurements unavailable')}</small>
+      ) : d ? (
+        <Checks compact {...props} d={d} data={data} />
+      ) : (
+        <small>{l('טוען…', 'Loading…')}</small>
+      )}
+    </div>
   );
 }
 
@@ -820,6 +837,7 @@ export default function GuardCenter(props) {
           items={sections}
           value={tab}
           onChange={(key) => {
+            props.clearServiceCase?.();
             select('');
             show(key);
           }}

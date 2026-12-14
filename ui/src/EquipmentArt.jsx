@@ -104,10 +104,79 @@ export function CategoryPicker({ groups, l, profile }) {
   );
 }
 
+export function DeviceIconPicker({ device, l, group }) {
+  const [value, change] = useState(device.icon || '');
+  const [query, search] = useState('');
+  const [page, go] = useState(0);
+  const icons = choices.filter(([key, he, en]) =>
+    [key, he, en].join(' ').toLowerCase().includes(query.trim().toLowerCase())
+  );
+  const size = 8;
+  const selected = choices.find(([key]) => key === value);
+  const automatic = l('אוטומטי', 'Automatic');
+  return (
+    <div className="z-choose-icon">
+      <input type="hidden" name="icon" value={value} />
+      <div className="z-between">
+        <Hardware
+          device={device.id ? { ...device, groups: group ? [group] : device.groups, icon: value } : undefined}
+          name={group}
+          override={device.id ? undefined : value || categoryArt(group)}
+          size={58}
+        />
+        <strong>
+          {l('אייקון', 'Icon')} · {selected ? l(selected[1], selected[2]) : automatic}
+        </strong>
+        <button type="button" disabled={!value} onClick={() => change('')}>
+          {automatic}
+        </button>
+      </div>
+      <input
+        type="search"
+        aria-label={l('חיפוש אייקון', 'Find icon')}
+        placeholder={l('חיפוש אייקון…', 'Find icon…')}
+        value={query}
+        onChange={(e) => {
+          search(e.target.value);
+          go(0);
+        }}
+      />
+      <div className="z-icon-grid">
+        {icons.slice(page * size, (page + 1) * size).map(([key, he, en]) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={value === key}
+            aria-label={l(he, en)}
+            onClick={() => change(key)}
+          >
+            <Hardware override={key} size={46} />
+            <span>{l(he, en)}</span>
+          </button>
+        ))}
+      </div>
+      {!icons.length && <small>{l('אין התאמות', 'No matches')}</small>}
+      {icons.length > size && (
+        <div className="z-between">
+          <button type="button" disabled={!page} onClick={() => go(page - 1)}>
+            {l('הקודם', 'Previous')}
+          </button>
+          <small dir="ltr">
+            {page + 1} / {Math.ceil(icons.length / size)}
+          </small>
+          <button type="button" disabled={(page + 1) * size >= icons.length} onClick={() => go(page + 1)}>
+            {l('הבא', 'Next')}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Hardware({ name = '', device, type, override, size, small = false }) {
   const prefs = useContext(IconPreferences);
   const groups = device?.groups || [name];
-  const forced = override || groups.map((g) => prefs['icon.' + g]).find(Boolean);
+  const forced = override || device?.icon || groups.map((g) => prefs['icon.' + g]).find(Boolean);
   const text = device ? [device.shape, device.device_type, ...groups, device.name].join(' ') : name;
   const specific =
     device &&

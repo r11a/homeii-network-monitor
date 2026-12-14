@@ -147,12 +147,63 @@ function guardData(){
   }:fallback(path,options));
 }
 
+it('opens the exact service case from the control room without acknowledging the network event',async()=>{
+  guardData();
+  const original=api.getMockImplementation();
+  api.mockImplementation(async(path,options)=>{
+    const data=await original(path,options);
+    if(path.startsWith('/engine/devices')) data.service_events=[{
+      id:'guard-9',case_id:9,name:'Lobby',network_status:'online',service:'recording_age',label:['הקלטה','Recording age'],
+      origin:'vms',since:1,severity:4,hostids:['42'],uplink:{name:'Rack',port:'07',up:false,watts:0,errors:0,stamp:1}
+    }];
+    if(path==='/engine/guard') data.findings.unshift({...data.findings[0],id:8,name:'Different case'});
+    return data;
+  });
+  render(<ZabbixWorkspace/>);
+  expect(await screen.findByText('Recording overdue')).toBeTruthy();
+  expect(screen.getByText(/Network reachable/)).toBeTruthy();
+  expect(screen.getByText('07')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Review case'}));
+  expect(await screen.findByText('Check recording storage')).toBeTruthy();
+  expect(screen.queryByText('Different case')).toBeNull();
+  expect(api.mock.calls.some(([path])=>path.includes('acknowledge'))).toBe(false);
+  fireEvent.click(screen.getByText('All service cases'));
+  expect(await screen.findByText('Different case')).toBeTruthy();
+});
+
+it('keeps link confirmation separate from identity edits',async()=>{
+  const link={id:'50',name:'SW Main',port:'04',ip:'192.0.2.22'};
+  api.mockResolvedValue({registry:true,rows:[{id:'42',ip:'192.0.2.4',name:'Front',groups:['HOMEii'],changes:{group:'Cameras'},link}]});
+  const post=vi.fn().mockResolvedValue({ok:true});
+  render(<IdentityReview post={post} refresh={()=>{}} setBusy={()=>{}} l={(_,en)=>en}/>);
+  fireEvent.change(await screen.findByLabelText('Filter identity review'),{target:{value:'links'}});
+  expect(screen.getByRole('button',{name:/Apply selected/}).disabled).toBe(true);
+  fireEvent.click(screen.getByText('SW Main'));
+  fireEvent.click(screen.getByRole('button',{name:/Apply selected/}));
+  await waitFor(()=>expect(post).toHaveBeenCalledTimes(1));
+  expect(post.mock.calls[0][1]).toMatchObject({parent:'50',link});
+  expect(post.mock.calls[0][1].group).toBeUndefined();
+  expect(await screen.findByText('Suggested updates · 1')).toBeTruthy();
+});
+
+it('checks a reference list without writing to inventory',async()=>{
+  api.mockResolvedValue({registry:true,rows:[]});
+  const post=vi.fn().mockResolvedValue({matched:49,total:58,differences:[{mac:'02:00:00:00:00:01',name:'Front',reason:'missing'}]});
+  render(<IdentityReview post={post} setBusy={()=>{}} l={(_,en)=>en}/>);
+  fireEvent.click(await screen.findByText('Check identification accuracy'));
+  fireEvent.change(screen.getByLabelText('Reference list · CSV'),{target:{files:[{size:64,text:async()=>'sample'}]}});
+  expect(await screen.findByText('Needed for 85% · 1')).toBeTruthy();
+  expect(screen.getByText('No MAC match')).toBeTruthy();
+  expect(post.mock.calls).toEqual([['/engine/identity-review/check',{text:'sample'}]]);
+});
+
+
 it('shows unknown service coverage and evidence before an operator accepts an incident',async()=>{
   guardData();
   render(<ZabbixWorkspace />);
   fireEvent.click(await screen.findByRole('button',{name:/Security/}));
   expect(await screen.findByText('0 / 2')).toBeTruthy();
-  fireEvent.click(screen.getByText('Recording age'));
+  fireEvent.click(screen.getByText('Recording overdue'));
   expect(await screen.findByText('Check recording storage')).toBeTruthy();
   fireEvent.click(screen.getByRole('button',{name:'Accept incident'}));
   await waitFor(()=>expect(api.mock.calls.some(([url,options])=>url==='/engine/guard/9/acknowledge' && JSON.parse(options.body).action==='accept')).toBe(true));
@@ -367,6 +418,62 @@ it('edits metadata through the engine and offers pause', async () => {
   fireEvent.click(screen.getByRole('button', {name:'Save'}));
   await waitFor(()=>expect(api.mock.calls.some(([path, options]) => path === '/engine/hosts/42/update' && JSON.parse(options.body).name === 'Gate camera')).toBe(true));
 });
+
+it('saves a category icon in this browser from inside the selected category', async () => {
+  const original=api.getMockImplementation();
+  api.mockImplementation(async(path,opts)=>{
+    const data=await original(path,opts);
+    if(path.startsWith('/engine/devices')) data.groups=[{name:'Cameras',total:1,online:1}];
+    return data;
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:/Cameras/}));
+  fireEvent.click(await screen.findByRole('button',{name:'Category icon'}));
+  fireEvent.click(screen.getByRole('button',{name:'Dome camera'}));
+  fireEvent.click(screen.getByRole('button',{name:'Save in this browser'}));
+  expect(JSON.parse(localStorage.getItem('homeii-desk-operator'))['icon.Cameras']).toBe('dome');
+  expect(api.mock.calls.some(([url])=>url.includes('/update'))).toBe(false);
+});
+
+it('keeps edits across tabs and changes the icon and category without touching external Zabbix groups',async()=>{
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:/Camera/}));
+  const dialog=within(screen.getByRole('dialog'));
+  fireEvent.click(dialog.getByRole('button',{name:'Edit device'}));
+  expect(dialog.getByText(/Zabbix memberships/)).toBeTruthy();
+  fireEvent.click(dialog.getByRole('button',{name:'＋ New'}));
+  fireEvent.change(dialog.getByLabelText('Category name'),{target:{value:'Entrance'}});
+  fireEvent.click(dialog.getByRole('button',{name:'Dome camera'}));
+  fireEvent.click(dialog.getByRole('button',{name:'Identity'}));
+  fireEvent.click(dialog.getByRole('button',{name:'Edit device'}));
+  expect(dialog.getByLabelText('Category name').value).toBe('Entrance');
+  expect(dialog.getByRole('button',{name:'Dome camera'}).getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(dialog.getByRole('button',{name:'Save'}));
+  await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());
+  const request=api.mock.calls.find(([url])=>url==='/engine/hosts/42/update');
+  expect(JSON.parse(request[1].body)).toEqual({category:'Entrance',icon:'dome'});
+  const art=render(<Hardware device={{icon:'dome',groups:['Switches'],name:'Camera'}}/>);
+  expect(art.container.querySelector('[data-kind]').dataset.kind).toBe('dome');
+});
+
+it('opens video listeners directly, separates existing addresses and switches to manual entry',async()=>{
+  const original=api.getMockImplementation();
+  api.mockImplementation(async(path,opts)=>path==='/engine/discovery?video=true' ? {
+    video_listeners:{SADP:{listening:true,count:1},ONVIF:{listening:false,count:0}},
+    video_monitored:[{id:'42',ip:'192.0.2.4',name:'Lobby',protocol:'SADP'}],
+    devices:[{ip:'192.0.2.6',name:'Printer'}]
+  } : original(path,opts));
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'ONVIF / SADP'}));
+  const dialog=within(screen.getByRole('dialog'));
+  expect(await dialog.findByText(/Listening · 1/)).toBeTruthy();
+  expect(dialog.queryByText('Printer')).toBeNull();
+  fireEvent.click(dialog.getByText(/Monitored addresses/));
+  expect(dialog.getByText('Lobby')).toBeTruthy();
+  fireEvent.click(dialog.getByText('Manual'));
+  expect(dialog.getByLabelText('IP address')).toBeTruthy();
+});
+
 
 it('drills into an exact category and switches the graph window with the device still selected', async () => {
   const original = api.getMockImplementation();

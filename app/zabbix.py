@@ -241,7 +241,10 @@ class Engine:
                             'stamp':0
                         } if tags.get('homeii.video.source') else None,
                         'ip': interface.get('ip', '') if interface.get('useip', '1') == '1' else interface.get('dns', ''),
-                        'groups': [g['name'] for g in host.get('hostgroups', [])],
+                        'groups': [tags['homeii.category']] if tags.get('homeii.category') else
+                                  [g['name'] for g in host.get('hostgroups', [])],
+                        'category_override': bool(tags.get('homeii.category')),
+                        'icon': tags.get('homeii.icon', ''),
                         'managed': bool(re.fullmatch(r'homeii-[a-f0-9]{32}', host.get('host', ''))),
                         'parent': tags.get('homeii.parent', ''),
                         'critical': tags.get('homeii.priority') == 'critical', 'location': tags.get('homeii.location', ''),
@@ -294,6 +297,7 @@ class Engine:
         groups = {}
         equipment = {}
         affected = {id_ for event in snapshot['events'] for id_ in event.get('hostids', [])}
+        affected.update(id_ for event in snapshot.get('service_events', []) for id_ in event['hostids'])
         for device in snapshot['devices']:
             for name in dict.fromkeys(device['groups'] or ['']):
                 counts = groups.setdefault(name, {'name': name, 'total': 0, 'affected': 0})
@@ -438,6 +442,19 @@ class Engine:
             devices = {d['id']: d for d in snapshot['devices']}
             device = devices.get(hostid)
             if not device: raise EngineError('host_not_found')
+            if 'category' in payload:
+                # Keep imported and multi-group Zabbix memberships (and their permissions) intact.
+                if 'group' in payload or not isinstance(payload['category'], str):
+                    raise EngineError('invalid_request')
+                group = payload['category'].strip()
+                if len(group) > 128 or (not group and not device.get('category_override')):
+                    raise EngineError('invalid_request')
+                if device['managed'] and len(device['groups']) <= 1 and not device.get('category_override'):
+                    payload = {**payload, 'group':group}
+                    del payload['category']
+            if 'icon' in payload and (not isinstance(payload['icon'], str) or
+                                      not re.fullmatch(r'[a-z0-9-]{0,32}', payload['icon'])):
+                raise EngineError('invalid_request')
             client = self.client()
             hosts = client.call('host.get', {'hostids': [hostid], 'output': ['hostid'], 'selectTags': 'extend',
                 'selectInterfaces': ['interfaceid','ip','useip','type']})
@@ -463,8 +480,8 @@ class Engine:
                 update['interfaces'] = [{'interfaceid': i['interfaceid'], **({'ip': ip} if
                     i.get('useip') == '1' and i['ip'] == device['ip'] else {})} for i in interfaces]
             moved = 'ip' in payload and ip != device['ip']
-            if moved or any(key in payload for key in ('location','critical','parent')):
-                edited = {'homeii.location','homeii.priority','homeii.parent'}
+            if moved or any(key in payload for key in ('location','critical','parent','icon','category')):
+                edited = {'homeii.location','homeii.priority','homeii.parent','homeii.icon','homeii.category'}
                 original = hosts[0].get('tags', [])
                 if moved:
                     if not verified_mac:
@@ -473,6 +490,8 @@ class Engine:
                     if verified_mac:
                         original.append({'tag':'homeii.mac','value':verified_mac})
                 tags = {t['tag']: t['value'] for t in original if t['tag'] in edited}
+                if 'icon' in payload: tags['homeii.icon'] = payload['icon']
+                if 'category' in payload: tags['homeii.category'] = group
                 if 'location' in payload: tags['homeii.location'] = str(payload['location'])[:255]
                 if 'critical' in payload: tags['homeii.priority'] = 'critical' if payload['critical'] is True else 'normal'
                 if 'parent' in payload:
@@ -486,7 +505,7 @@ class Engine:
                 update['tags'] = [t for t in original if t['tag'] not in edited] + [{'tag': k, 'value': v} for k, v in tags.items() if v]
             if 'group' in payload:
                 group = str(payload['group']).strip()
-                if not device['managed'] or len(device['groups']) > 1: raise EngineError('external_host')
+                if not device['managed'] or len(device['groups']) > 1 or device.get('category_override'): raise EngineError('external_host')
                 if not group or len(group) > 128: raise EngineError('invalid_request')
                 update['groups'] = [{'groupid': host_group(client, group)}]
             client.call('host.update', update)

@@ -145,6 +145,26 @@ def test_key_scope_rotation_preview_and_reassignment(tmp_path, monkeypatch):
     assert client.get('/api/engine/identity?ip=' + IP).status_code == 401
 
 
+def test_imported_switch_type_overrides_ambiguous_equipment_name():
+    from app.device_identity import resolve, proposal
+    from app.video_inventory import enrich_video
+
+    d = resolve(dict(HOST, managed=True, groups=['לזיהוי']), core, {IP: ROW}, {})
+    catalog = {MAC: {'type': 'switch', 'name': 'Camera switch', 'providers': {'type': 'UniFi', 'name': 'UniFi'},
+                     'history': [], 'stamp': 1}}
+    assert proposal(enrich_video(d, catalog))['changes']['group'] == 'מתגים'
+
+
+def test_different_models_with_same_maker_block_identity_edits():
+    from app.device_identity import resolve, proposal
+
+    hints = RegistryHints()
+    hints.accept(registry(entry(model='Other', manufacturer='Acme')), {IP: ROW})
+    host = dict(HOST, managed=True, name=IP, groups=['HOMEii'], equipment={'model':'Camera X','vendor':'Acme'})
+    row = proposal(resolve(host, core, {IP: ROW}, hints.current()))
+    assert row['conflict'] and not row['changes']
+
+
 def test_review_preserves_labels_and_requires_reliable_type():
     from app.device_identity import proposal, resolve
     host = dict(HOST, managed=True, name=IP, groups=['HOMEii'])
@@ -155,10 +175,12 @@ def test_review_preserves_labels_and_requires_reliable_type():
     assert check(dict(host, hostname='cam-01.local'))['changes'] == {'name':'cam-01.local','group':'מצלמות'}
     assert check(dict(host, hostname='NVR-01'))['changes']['group'] == 'מקליטים'
     assert check(dict(host, hostname='switch-1',name='Edited',groups=['Office']))['changes'] == {}
+    assert check(dict(host, hostname='switch-1',name='Edited',groups=['Office']))['alternative'] == 'מתגים'
     assert check(dict(host, hostname='switch-1',managed=False))['changes'] == {}
     assert check(dict(host, hostname='switch-1',registered_mac=MAC))['changes'] == {}
     assert check(host, 'Samsung Electronics')['changes'] == {}
     for label, group in [('doorbell-3','אינטרקום'),('U6-Pro','נקודות גישה'),('DS-7608NI-K2','מקליטים'),
+                         ('IPC-HDW1234','מצלמות'),('USW-24','מתגים'),('DS220+','אחסון'),
                          ('sonos-living-room','שמע'),('smart-ups','אל פסק'),('homeassistant','בקרים')]:
         pending = dict(host, groups=['לזיהוי'],hostname=label)
         assert check(pending)['changes']['group'] == group

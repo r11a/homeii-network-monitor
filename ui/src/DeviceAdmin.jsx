@@ -3,8 +3,115 @@ import { ArrowDown, ChevronUp, Network, Trash2 } from 'lucide-react';
 import { api } from './api';
 import { Hardware, Pager } from './NetworkViews';
 import VideoInventory from './VideoInventory';
+import { DeviceIconPicker } from './EquipmentArt';
 
-export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
+function IdentityCheck({ l, post, busy, setBusy, explain }) {
+  const [result, setResult] = useState(null);
+  const [error, fail] = useState('');
+  const [page, go] = useState(1);
+  const fields = {
+    name: l('שם', 'Name'),
+    category: l('קטגוריה', 'Category'),
+    manufacturer: l('יצרן', 'Manufacturer'),
+    model: l('דגם', 'Model'),
+  };
+  async function compare(file) {
+    if (!file) return;
+    setBusy(true);
+    fail('');
+    setResult(null);
+    go(1);
+    try {
+      if (file.size > 1048576) throw new Error('invalid_reference');
+      setResult(await post('/engine/identity-review/check', { text: await file.text() }));
+    } catch (e) {
+      fail(explain(e.message));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const required = result && Math.ceil((result.total * 85) / 100);
+  return (
+    <details>
+      <summary>{l('בדיקת דיוק מול רשימה מאומתת', 'Check identification accuracy')}</summary>
+      <div className="z-stack">
+        <small>
+          {l(
+            'בחרו רשימה עצמאית לפני ייבוא מלאי. ההשוואה לפי MAC בודקת את השם והקטגוריה שהמערכת מציעה, היצרן והדגם. הבדיקה אינה שומרת את הקובץ ואינה משנה התקנים.',
+            'Choose an independent list before importing inventory. Compares suggested names and categories, manufacturer and model by MAC. The file is not saved and devices are unchanged.'
+          )}
+        </small>
+        <a
+          download="HOMEii-reference.csv"
+          href="data:text/csv;charset=utf-8,%EF%BB%BFMAC,Name,Category,Manufacturer,Model%0D%0A"
+        >
+          {l('תבנית לבדיקה', 'Reference template')}
+        </a>
+        <label>
+          {l('רשימה מאומתת · CSV', 'Reference list · CSV')}
+          <input
+            type="file"
+            disabled={busy}
+            accept=".csv"
+            onChange={(e) => {
+              const file = e.target.files[0];
+              e.target.value = '';
+              compare(file);
+            }}
+          />
+        </label>
+        {error && <small role="alert">{error}</small>}
+        {result && (
+          <>
+            <div className="z-between" role="status">
+              <strong>
+                {l('התאמות מלאות', 'Full matches')} ·{' '}
+                <bdi>
+                  {result.matched}/{result.total}
+                </bdi>
+              </strong>
+              <span>
+                {result.matched >= required
+                  ? l('עבר את יעד 85%', '85% target met')
+                  : l('חסרות ליעד 85%', 'Needed for 85%') + ' · ' + (required - result.matched)}
+              </span>
+            </div>
+            <progress
+              max={result.total}
+              value={result.matched}
+              aria-label={l('דיוק הזיהוי', 'Identification accuracy')}
+              style={{ width: '100%', accentColor: '#b38b71', height: 7 }}
+            />
+            {result.differences.slice((page - 1) * 5, page * 5).map((d) => (
+              <div key={d.mac} className="z-copy">
+                <strong>
+                  <bdi>{d.name}</bdi> · <bdi>{d.mac}</bdi>
+                </strong>
+                {d.reason === 'different' ? (
+                  Object.entries(d.fields).map(([k, [expected, actual]]) => (
+                    <small key={k}>
+                      {fields[k]} · {l('צפוי', 'Expected')} <bdi>{expected}</bdi> · {l('זוהה', 'Found')}{' '}
+                      <bdi>{actual || '—'}</bdi>
+                    </small>
+                  ))
+                ) : (
+                  <small>
+                    {d.reason === 'missing'
+                      ? l('לא נמצאה התאמת MAC', 'No MAC match')
+                      : l('התאמה כפולה או סותרת', 'Duplicate or conflicting match')}
+                  </small>
+                )}
+              </div>
+            ))}
+            <Pager page={page} total={result.differences.length} size={5} onChange={go} l={l} />
+          </>
+        )}
+      </div>
+    </details>
+  );
+}
+
+export function IdentityReview({ l, post, busy, setBusy, explain, refresh, focus, openDevice }) {
   const [revision, reload] = useState(0);
   const [data, setData] = useState(null);
   const [selected, select] = useState([]);
@@ -12,6 +119,8 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
   const [error, fail] = useState('');
   const [saved, count] = useState(0);
   const [scope, setScope] = useState('all');
+  const [query, search] = useState('');
+  const size = 6;
   const matched = (d) => Object.keys(d.changes).length > 0;
   useEffect(() => {
     let canceled = false;
@@ -19,7 +128,7 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
       .then((result) => {
         if (canceled) return;
         const priority = (d) => (matched(d) ? 0 : d.candidate ? 1 : 2);
-        const rows = result.rows.sort((a, b) => priority(a) - priority(b));
+        const rows = result.rows.filter((d) => !focus || d.id === focus).sort((a, b) => priority(a) - priority(b));
         setData({ ...result, rows });
         setScope('all');
         select(rows.filter(matched).map((d) => d.id));
@@ -30,7 +139,7 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
     return () => {
       canceled = true;
     };
-  }, [revision]);
+  }, [revision, focus]);
   if (!data)
     return (
       <p role="status">
@@ -46,21 +155,33 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
     gaps: incomplete,
     conflict: (d) => d.conflict,
     ready: matched,
+    alternatives: (d) => d.alternative,
+    links: (d) => d.link,
   };
-  const rows = data.rows.filter(filters[scope]);
-  const current = Math.min(page, Math.max(1, Math.ceil(rows.length / 12)));
+  const rows = data.rows
+    .filter(filters[scope])
+    .filter((d) =>
+      [d.ip, d.mac, d.name, d.manufacturer, d.vendor, d.model, d.reported, d.alternative, d.candidate, ...d.groups]
+        .join(' ')
+        .toLowerCase()
+        .includes(query.trim().toLowerCase())
+    );
+  const current = Math.min(page, Math.max(1, Math.ceil(rows.length / size)));
   const apply = async () => {
     setBusy(true);
     fail('');
     const done = new Map();
     try {
-      for (const { id, ip, mac, name, groups, changes, candidate } of rows) {
+      for (const { id, ip, mac, name, groups, changes, candidate, link } of rows) {
         if (!selected.includes(id)) continue;
         try {
-          const edit = {
-            ...changes,
-            ...(!Object.keys(changes).length && candidate ? { group: candidate } : {}),
-          };
+          const edit =
+            scope === 'links'
+              ? { parent: link.id, link }
+              : {
+                  ...changes,
+                  ...(!Object.keys(changes).length && candidate ? { group: candidate } : {}),
+                };
           await post('/engine/hosts/' + id + '/update', { ...edit, expected: { ip, mac, name, groups } });
           done.set(id, edit);
           count((n) => n + 1);
@@ -75,6 +196,7 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
         rows: data.rows.map((d) => {
           const edit = done.get(d.id);
           if (!edit) return d;
+          if (edit.parent) return { ...d, link: null };
           return {
             ...d,
             name: edit.name || d.name,
@@ -89,15 +211,33 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
     }
   };
   return (
-    <div className="z-stack">
-      <VideoInventory
-        {...{ l, post, busy, setBusy, explain }}
-        onSaved={() => {
-          refresh();
-          go(1);
-          reload((n) => n + 1);
-        }}
-      />
+    <div className="z-stack z-review-layout">
+      <div className="z-review-tools">
+        <button
+          disabled={busy}
+          onClick={() => {
+            setData(null);
+            go(1);
+            search('');
+            select([]);
+            reload((n) => n + 1);
+          }}
+        >
+          {l('בדיקה חוזרת', 'Check again')}
+        </button>
+        <IdentityCheck key={revision} {...{ l, post, busy, setBusy, explain }} />
+        <VideoInventory
+          {...{ l, post, busy, setBusy, explain }}
+          onSaved={() => {
+            refresh();
+            go(1);
+            reload((n) => n + 1);
+          }}
+        />
+      </div>
+      {!data.rows.length && focus && (
+        <small>{l('ההתקן אינו נמצא במלאי הנוכחי', 'Device not in current inventory')}</small>
+      )}
       {!!data.rows.length && (
         <>
           <div className="z-pair">
@@ -127,34 +267,57 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
               );
             })}
           </div>
-          <select
-            aria-label={l('סינון זיהויים', 'Filter identity review')}
-            value={scope}
-            disabled={busy}
-            onChange={(e) => {
-              setScope(e.target.value);
-              go(1);
-              select([]);
-            }}
-          >
-            {Object.entries({
-              all: l('כל המלאי', 'All inventory'),
-              gaps: l('מידע חסר', 'Missing information'),
-              conflict: l('סתירות בזיהוי', 'Identity conflicts'),
-              ready: l('הצעות לעדכון', 'Suggested updates'),
-            }).map(([key, label]) => (
-              <option key={key} value={key}>
-                {label} · {data.rows.filter(filters[key]).length}
-              </option>
-            ))}
-          </select>
+          <div className="z-pair">
+            {!focus && (
+              <input
+                type="search"
+                disabled={busy}
+                value={query}
+                placeholder={l('חיפוש שם, כתובת או דגם', 'Find name, address or model')}
+                aria-label={l('חיפוש זיהוי', 'Find identity')}
+                onChange={(e) => {
+                  search(e.target.value);
+                  go(1);
+                  select([]);
+                }}
+              />
+            )}
+            <select
+              aria-label={l('סינון זיהויים', 'Filter identity review')}
+              value={scope}
+              disabled={busy}
+              onChange={(e) => {
+                setScope(e.target.value);
+                go(1);
+                select([]);
+              }}
+            >
+              {Object.entries({
+                all: l('כל המלאי', 'All inventory'),
+                gaps: l('מידע חסר', 'Missing information'),
+                conflict: l('סתירות בזיהוי', 'Identity conflicts'),
+                ready: l('הצעות לעדכון', 'Suggested updates'),
+                alternatives: l('הצעה לקטגוריה אחרת', 'Alternative categories'),
+                links: l('קישורים למתגים', 'Switch links'),
+              }).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label} · {data.rows.filter(filters[key]).length}
+                </option>
+              ))}
+            </select>
+          </div>
         </>
       )}
       <small>
-        {l(
-          'ההצעות מיועדות לשמות שמוצגים ככתובת IP ולקבוצות ברירת מחדל כולל ״לזיהוי״. הצעה לפי יצרן בלבד דורשת בחירה ידנית.',
-          'Only IP labels and default categories can change. Vendor hints require manual selection.'
-        )}
+        {scope === 'links'
+          ? l(
+              'התאמה יחידה לפי המלאי. בדקו את המתג והפורט לפני אישור. השיוך משמש למפת הקשרים ולאבחון ניתוקים.',
+              'Unique inventory matches. Verify the switch and port before linking devices for topology and outage diagnosis.'
+            )
+          : l(
+              'המערכת בודקת את כל ההתקנים. להחלפת קטגוריה קיימת או לתיקון ידני לחצו על עריכה.',
+              'All devices are checked. Use Edit to change an existing category or correct a label.'
+            )}
       </small>
       {!data.registry && (
         <small>
@@ -168,8 +331,17 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
         <button disabled={busy || !selected.length} className="z-primary" onClick={apply}>
           {l('החל על הנבחרים', 'Apply selected')} · {selected.length}
         </button>
-        <button disabled={busy} onClick={() => select(selected.length ? [] : rows.filter(matched).map((d) => d.id))}>
-          {selected.length ? l('נקה בחירה', 'Clear selection') : l('בחר זיהויים', 'Select matches')}
+        <button
+          disabled={busy}
+          onClick={() =>
+            select(selected.length ? [] : (scope === 'links' ? rows : rows.filter(matched)).map((d) => d.id))
+          }
+        >
+          {selected.length
+            ? l('נקה בחירה', 'Clear selection')
+            : scope === 'links'
+              ? l('בחר קישורים', 'Select links')
+              : l('בחר זיהויים', 'Select matches')}
         </button>
       </div>
       {saved > 0 && (
@@ -178,40 +350,92 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh }) {
         </strong>
       )}
       {error && <p role="alert">{error}</p>}
-      {rows.slice((current - 1) * 12, current * 12).map((d) => {
-        const hint = !matched(d) && d.candidate;
-        const state =
-          d.conflict && !d.identity_changed
-            ? l('סתירה בין מקורות', 'Sources disagree')
-            : d.identity_changed
-              ? l('כתובת חומרה השתנתה', 'Hardware address changed')
-              : matched(d)
-                ? l('זיהוי לפי שם או דגם', 'Name or model match')
-                : hint
-                  ? l('הערכה לפי יצרן', 'Vendor estimate')
-                  : l('ללא שינוי', 'Unchanged');
-        return (
-          <label className="z-checkbox z-bulk" key={d.id}>
-            <input
-              type="checkbox"
-              disabled={busy || (!matched(d) && !hint)}
-              checked={selected.includes(d.id)}
-              onChange={(e) => select(e.target.checked ? [...selected, d.id] : selected.filter((id) => id !== d.id))}
-            />
-            <span className="z-copy">
-              <strong>
-                {[d.changes.name || d.name, d.changes.group || hint || d.groups.join(', ')]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </strong>
-              <small>
-                {[d.ip, d.manufacturer || d.vendor, d.model, d.source, state].filter(Boolean).join(' · ')}
-              </small>
-            </span>
-          </label>
-        );
-      })}
-      <Pager {...{ l }} page={current} total={rows.length} size={12} onChange={go} />
+      <div className="z-review-results">
+        {rows.slice((current - 1) * size, current * size).map((d) => {
+          const hint = !matched(d) && d.candidate;
+          const state =
+            d.conflict && !d.identity_changed
+              ? l('סתירה בין מקורות', 'Sources disagree')
+              : d.identity_changed
+                ? l('כתובת חומרה השתנתה', 'Hardware address changed')
+                : matched(d)
+                  ? l('זיהוי לפי שם או דגם', 'Name or model match')
+                  : hint
+                    ? l('הערכה לפי יצרן', 'Vendor estimate')
+                    : d.video_hint?.protocol
+                      ? l('דיווח לפי IP בלבד', 'IP-only report')
+                      : d.alternative
+                        ? d.estimated
+                          ? l('הערכה לפי יצרן', 'Vendor estimate')
+                          : l('קטגוריה שונה', 'Different category')
+                        : !d.mac
+                          ? l('חסרה כתובת MAC', 'MAC unavailable')
+                          : !d.model && !d.reported
+                            ? l('חסרים שם ודגם מהציוד', 'No reported name or model')
+                            : l('אין שינוי מוצע', 'No change suggested');
+          return (
+            <div key={d.id} className="z-review-row">
+              <label className="z-checkbox z-bulk">
+                <input
+                  type="checkbox"
+                  disabled={busy || (scope !== 'links' && !matched(d) && !hint)}
+                  checked={selected.includes(d.id)}
+                  onChange={(e) =>
+                    select(e.target.checked ? [...selected, d.id] : selected.filter((id) => id !== d.id))
+                  }
+                />
+                {scope === 'links' ? (
+                  <span className="z-copy">
+                    <strong>
+                      <bdi>{d.name}</bdi> · {l('דרך', 'via')} <bdi>{d.link.name}</bdi>
+                    </strong>
+                    <small>
+                      <bdi>{d.ip}</bdi> · <bdi>{d.link.ip}</bdi>
+                      {d.link.port && ' · ' + l('פורט', 'Port') + ' ' + d.link.port}
+                    </small>
+                  </span>
+                ) : (
+                  <span className="z-copy">
+                    <strong>
+                      {[d.changes.name || d.name, d.changes.group || hint || d.groups.join(', ')]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </strong>
+                    <small>
+                      {[d.ip, d.manufacturer || d.vendor, d.model, d.source, state].filter(Boolean).join(' · ')}
+                    </small>
+                    {d.alternative && (
+                      <small>
+                        {l('הצעה', 'Suggestion')} · {d.alternative}
+                      </small>
+                    )}
+                    {d.video_hint?.protocol && (
+                      <small>
+                        <bdi>
+                          {[d.video_hint.protocol, d.video_hint.name, d.video_hint.manufacturer, d.video_hint.model]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </bdi>
+                      </small>
+                    )}
+                    {d.reported && d.reported !== d.name && !d.changes.name && (
+                      <small>
+                        {l('שם מדווח', 'Reported name')} · <bdi>{d.reported}</bdi>
+                      </small>
+                    )}
+                  </span>
+                )}
+              </label>
+              {openDevice && scope !== 'links' && (
+                <button disabled={busy} onClick={() => openDevice(d, 'edit')}>
+                  {l('עריכה', 'Edit')}
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <Pager {...{ l }} page={current} total={rows.length} size={size} onChange={go} />
     </div>
   );
 }
@@ -317,50 +541,122 @@ export function Topology({ l, stale, updated, openDevice }) {
   );
 }
 
-export function EditConnections({ device, groups, l }) {
+export function DeviceEditor({ device, groups, l, busy, save, pause, remove, suggestion }) {
   const nodes = useNodes();
+  const initial = device.groups[0] || '';
+  const [category, choose] = useState(initial);
+  const [custom, setCustom] = useState('');
+  const destination = category === ':new:' ? custom.trim() : category === ':restore:' ? '' : category;
+  const choices = [
+    ...new Set([...device.groups, ...groups.map((g) => g.name), device.suggested_group, suggestion].filter(Boolean)),
+  ];
+  const displayOnly = !device.managed || device.category_override || device.groups.length > 1;
+  function submit(e) {
+    e.preventDefault();
+    const data = new FormData(e.currentTarget);
+    const changes = {};
+    for (const key of ['name', 'ip', 'location', 'icon', 'parent']) {
+      if (data.has(key) && data.get(key).trim() !== (device[key] || '')) changes[key] = data.get(key).trim();
+    }
+    if (data.has('critical') !== Boolean(device.critical)) changes.critical = data.has('critical');
+    if (destination !== initial || category === ':restore:') changes.category = destination;
+    if (!busy && (category !== ':new:' || destination)) save(changes);
+  }
+  const missingParent = device.parent && !nodes?.some?.((n) => n.id === device.parent);
   return (
     <>
-      {!!device.managed && (
-        <label>
-          {l('כתובת IP', 'IP address')}
-          <input name="ip" required maxLength={64} dir="ltr" defaultValue={device.ip} />
-        </label>
-      )}
-      <div className="z-pair">
-        {device.managed && device.groups.length <= 1 && (
+      <form className="z-editor" onSubmit={submit}>
+        <div className="z-editor-fields">
           <label>
-            {l('קטגוריה', 'Category')}
-            <input
-              name="group"
-              required
-              maxLength={128}
-              list="z-categories"
-              defaultValue={device.groups[0] || 'HOMEii'}
-            />
-            <datalist id="z-categories">
-              {groups.map((g) => (
-                <option key={g.name} value={g.name} />
-              ))}
-            </datalist>
+            {l('שם', 'Name')}
+            <input name="name" dir="auto" required maxLength={128} defaultValue={device.name} />
           </label>
-        )}
-        {nodes && (
           <label>
-            {l('מחובר דרך', 'Upstream device')}
-            <select key={device.id} name="parent" defaultValue={device.parent || ''}>
-              <option value="">{l('חיבור עצמאי', 'Independent')}</option>
-              {nodes
-                .filter((n) => n.id !== device.id)
-                .map((n) => (
-                  <option value={n.id} key={n.id}>
-                    {n.name} · {n.ip}
+            {l('כתובת IP', 'IP address')}
+            <input name="ip" required maxLength={64} dir="ltr" defaultValue={device.ip} disabled={!device.managed} />
+          </label>
+          <div className="z-category-field">
+            <label>
+              {l('קטגוריה', 'Category')}
+              <select value={category} onChange={(e) => choose(e.target.value)}>
+                {!initial && <option value="">{l('ללא קטגוריה', 'Ungrouped')}</option>}
+                {choices.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
                   </option>
                 ))}
-            </select>
+                <option value=":new:">{l('＋ קטגוריה חדשה', '＋ New category')}</option>
+                {device.category_override && (
+                  <option value=":restore:">{l('חזרה לקבוצות Zabbix', 'Restore Zabbix groups')}</option>
+                )}
+              </select>
+            </label>
+            {category !== ':new:' ? (
+              <button type="button" onClick={() => choose(':new:')}>
+                {l('＋ חדשה', '＋ New')}
+              </button>
+            ) : (
+              <label>
+                {l('שם הקטגוריה', 'Category name')}
+                <input
+                  autoFocus
+                  required
+                  maxLength={128}
+                  value={custom}
+                  onChange={(e) => setCustom(e.target.value)}
+                />
+              </label>
+            )}
+          </div>
+          {suggestion && category !== suggestion && (
+            <button type="button" onClick={() => choose(suggestion)}>
+              {l('שימוש בהצעה', 'Use suggestion')} · {suggestion}
+            </button>
+          )}
+          {displayOnly && (
+            <small className="z-editor-note">
+              {l(
+                'הקטגוריה נשמרת ב־HOMEii. קבוצות Zabbix נשמרות כפי שהן.',
+                'HOMEii category only. Zabbix memberships are preserved.'
+              )}
+            </small>
+          )}
+          <label>
+            {l('מיקום', 'Location')}
+            <input name="location" maxLength={255} defaultValue={device.location} />
           </label>
-        )}
-      </div>
+          {Array.isArray(nodes) && (
+            <label>
+              {l('מחובר דרך', 'Upstream device')}
+              <select name="parent" defaultValue={device.parent || ''}>
+                <option value="">{l('חיבור עצמאי', 'Independent')}</option>
+                {missingParent && <option value={device.parent}>#{device.parent}</option>}
+                {nodes
+                  .filter((n) => n.id !== device.id)
+                  .map((n) => (
+                    <option value={n.id} key={n.id}>
+                      {n.name} · {n.ip}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
+          <label className="z-checkbox">
+            <input type="checkbox" name="critical" defaultChecked={device.critical} />
+            {l('התקן קריטי', 'Critical device')}
+          </label>
+        </div>
+        <DeviceIconPicker {...{ device, l }} group={destination} />
+        <div className="z-between z-save-row">
+          <button className="z-primary" disabled={busy || (category === ':new:' && !destination)}>
+            {l('שמירה', 'Save')}
+          </button>
+          <button type="button" disabled={busy} onClick={pause}>
+            {device.paused ? l('חדש ניטור', 'Resume monitoring') : l('השהה ניטור', 'Pause monitoring')}
+          </button>
+        </div>
+      </form>
+      <RemoveDevice {...{ device, busy, l, remove }} />
     </>
   );
 }
@@ -424,7 +720,9 @@ export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBu
       for (const id of ids) {
         try {
           await post('/engine/hosts/' + id + '/update', {
-            [field]: ['critical', 'paused'].includes(field) ? value === 'yes' : value.trim(),
+            [field === 'group' ? 'category' : field]: ['critical', 'paused'].includes(field)
+              ? value === 'yes'
+              : value.trim(),
           });
           success.push(id);
           setCount((c) => c + 1);

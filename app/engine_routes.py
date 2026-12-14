@@ -14,10 +14,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from .config import APP_VERSION
-from .device_identity import discovery_identity, neighbors, targets, default_group
+from .device_identity import discovery_identity, neighbors, targets, default_group, equipment_links
 from .device_metrics import metrics, setup_metrics
 from .incident_desk import IncidentDesk
-from .video_inventory import enrich_video, inventory, load
+from .video_inventory import compare_inventory, enrich_video, inventory, load, reference_rows
 from .zabbix import Engine, EngineError
 
 _engines = {}
@@ -146,16 +146,21 @@ def register_engine_routes(app, core, require_role):
     def devices(request: Request, search: str = '', state: str = '', page: int = Query(1, ge=1), limit: int = Query(50, ge=1, le=100),
                 group: str | None = None, focus: str = ''):
         from .guard_routes import guard_for, can_review
-        result=desk.enrich(current().inventory(search[:200], state, page, limit, group, focus, enrich=enrich))
         actor=require_role(request,'admin','user','viewer','control')
+        guard = guard_for(core) if can_review(actor) else None
+        def overview(snapshot):
+            result = enrich(snapshot)
+            if guard:
+                guard.triage(result)
+            return result
+        result=desk.enrich(current().inventory(search[:200], state, page, limit, group, focus, enrich=overview))
         if actor['role']!='admin':
             for item in [*result['devices'],result.get('focused')]:
                 if item:
                     item.pop('serial',None)
-        if can_review(actor):
-            result['guard_count']=guard_for(core).count()
-            if result['guard_count']:
-                result['moves']=guard_for(core).pending_moves()
+        if guard:
+            if result.get('guard_count'):
+                result['moves']=guard.pending_moves()
         else:
             result['browser_feed']=[e for e in result['browser_feed'] if not e['id'].startswith('guard-')]
         return result
@@ -184,10 +189,7 @@ def register_engine_routes(app, core, require_role):
             item.pop('serial', None)
         return item
 
-    @app.get('/api/engine/identity-review')
-    def review_identities(request: Request):
-        from .device_identity import proposal
-        require_role(request, 'admin')
+    def review_devices():
         engine = current()
         snapshot = engine.snapshot(force=True)
         if snapshot['stale']:
@@ -198,8 +200,29 @@ def register_engine_routes(app, core, require_role):
             found = []
         names = {d['ip']:d['name'] for d in found if d['name'] != d['ip']}
         devices = [{**d, 'hostname':d.get('hostname') or names.get(d['ip'], '')} for d in snapshot['devices']]
-        return {'rows':[proposal(d) for d in enrich({'devices':devices})['devices']],
-                'registry':bool(engine.identities.current())}
+        return enrich({'devices':devices})['devices']
+
+    @app.post('/api/engine/identity-review/check')
+    async def check_identities(request: Request):
+        require_role(request,'admin')
+        reference = reference_rows((await body(request)).get('text'))
+        result = await run_in_threadpool(lambda: compare_inventory(review_devices(), reference))
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+
+    @app.get('/api/engine/identity-review')
+    def review_identities(request: Request):
+        from .device_identity import proposal
+        require_role(request, 'admin')
+        devices = review_devices()
+        links = equipment_links(devices)
+        rows = []
+        for device in devices:
+            row = proposal(device)
+            switch = links.get(device['id'], {}).get('switch')
+            if switch and device.get('managed') and not device.get('parent'):
+                row['link'] = switch
+            rows.append(row)
+        return {'rows':rows, 'registry':bool(current().identities.current())}
 
     @app.get('/api/engine/rules')
     def rules(): return desk.rules()
@@ -291,12 +314,20 @@ def register_engine_routes(app, core, require_role):
                 host = next((d for d in snapshot['devices'] if d['id'] == hostid), None)
                 if not host or not host['managed']:
                     raise EngineError('host_not_found')
-                d = enrich({'devices':[host]})['devices'][0]
+                if 'parent' in data:
+                    devices = enrich(snapshot)['devices']
+                    d = next(item for item in devices if item['id']==hostid)
+                    target = equipment_links(devices).get(hostid, {}).get('switch')
+                    if (not target or host.get('parent') or data['parent'] != target['id'] or not isinstance(data.get('link'),dict) or
+                            any(target[k] != data.get('link',{}).get(k) for k in ('id','ip','name','port'))):
+                        raise EngineError('identity_changed')
+                else:
+                    d = enrich({'devices':[host]})['devices'][0]
                 if (d['identity_changed'] or d.get('video_conflict') or data['expected'] != {k:d[k] for k in ('ip','mac','name','groups')}
                         or ('name' in data and d['name'] != d['ip'])
                         or ('group' in data and not default_group(d['groups']))):
                     raise EngineError('identity_changed')
-                return engine.update_host(hostid, {k:data[k] for k in ('name','group') if k in data})
+                return engine.update_host(hostid, {k:data[k] for k in ('name','group','parent') if k in data})
         return await run_in_threadpool(apply_review)
 
     @app.post('/api/engine/hosts/{hostid}/check')
@@ -313,12 +344,12 @@ def register_engine_routes(app, core, require_role):
         return await run_in_threadpool(desk.change, eventid, actor['username'], data)
 
     @app.get('/api/engine/discovery')
-    def discoveries(request: Request, summary: bool = False):
+    def discoveries(request: Request, summary: bool = False, video: bool = False):
         signals, state = current().video.snapshot()
         try:
             found = current().discoveries()
         except EngineError:
-            if not signals:
+            if not signals and not video:
                 raise
             found = {'devices':[], 'rules':[], 'network_discovery_unavailable':True}
         found = {**found, 'video_listeners':state}
@@ -345,6 +376,12 @@ def register_engine_routes(app, core, require_role):
         if summary:
             return {'pending':len(found['devices']), 'truncated':found.get('truncated', False),
                     'networks':[r['iprange'] for r in found['rules'] if str(r['status'])=='0']}
+        if video and signals and require_role(request,'admin')['role'] == 'admin':
+            found['video_monitored'] = [
+                {'id': d['id'], 'ip': d['ip'], 'name': d['name'], 'groups':d['groups'],
+                 'protocol': signals[d['ip']]['protocol'], 'conflict':bool(signals[d['ip']].get('conflict'))}
+                for d in active['devices'] if d['ip'] in signals
+            ]
         if require_role(request,'admin','user','viewer','control')['role'] != 'admin':
             for item in found['devices']:
                 item.pop('serial', None)

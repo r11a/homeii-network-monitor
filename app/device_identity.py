@@ -103,13 +103,14 @@ TYPES = {
     'voip': ('טלפוניה', r'\b(?:ip|sip)[ -]?phone|voip|טלפון קווי'),
     'hvac': ('מיזוג אוויר', r'\bhvac\b|air.conditioner|מזגן'),
     'controller': ('בקרים', r'\bplc\b|home[ -]?assistant|knx.gateway'),
-    'camera': ('מצלמות', r'\b(?:ip[- ]?)?cam(?:era)?(?:\d|\b)|\bds-2cd|מצלמ'),
-    'wifi': ('נקודות גישה', r'access[ -]point|\b(?:uap|wap|ap)(?:\d|\b)|\bu[67][ -]?(?:pro|lite|lr)\b|נקודת גישה'),
-    'switch': ('מתגים', r'\bswitch(?:\d|\b)|מתג'),
-    'network': ('תקשורת', r'router|gateway|firewall|נתב'),
-    'server': ('שרתים', r'\bnas\b|server|proxmox|שרת'),
+    'camera': ('מצלמות', r'\b(?:ip[- ]?)?cam(?:era)?(?:\d|\b)|\b(?:ds-2[cdf]|dh-ipc|ipc[-_ ]?[a-z]*\d|axis [mpqf]\d{4}|di-\d{3,4}ip|ptz\b|cctv\b)|מצלמ'),
+    'wifi': ('נקודות גישה', r'access[ -]point|\b(?:uap|wap|ap)(?:\d|\b)|\bu[67][ -]?(?:pro|lite|lr|mesh|plus)\b|\beap\d{3}\b|נקודת גישה'),
+    'switch': ('מתגים', r'\bswitch(?:es|\d|\b)|\b(?:usw|us|tl-sg)-?\d{1,4}\b|\busw[- ](?:pro|lite|flex|enterprise)|מתג'),
+    'network': ('תקשורת', r'router|gateway|firewall|\b(?:udm|usg|uxg|fortigate)\b|נתב'),
+    'storage': ('אחסון', r'\bnas\b|diskstation|rackstation|\b[dr]s\d{3,4}(?:xs|j|play|slim|\+|\b)|אחסון'),
+    'server': ('שרתים', r'server|proxmox|שרת'),
     'printer': ('מדפסות', r'printer|laserjet|officejet|deskjet|ecotank|מדפס'),
-    'iot': ('בית חכם', r'esphome|shelly|sonoff|tasmota|zigbee|חיישן|בית חכם'),
+    'iot': ('בית חכם', r'esphome|shelly|sonoff|tasmota|zigbee|\biot\b|smart.home|חיישן|בית חכם'),
     'computer': ('מחשבים', r'desktop|laptop|macbook|מחשב'),
     'mobile': ('טלפונים', r'iphone|smartphone|טלפון'),
     'tablet': ('טאבלטים', r'ipad|tablet|טאבלט'),
@@ -129,10 +130,59 @@ def category_hint(clues, vendor):
     return '', '', ''
 
 
+def reported_kind(value):
+    """An explicit equipment type takes precedence over incidental words in a hostname."""
+    label = clean(value).casefold()
+    if not label:
+        return ''
+    for key, (group, _) in TYPES.items():
+        if label in (key, group.casefold()):
+            return key
+    return category_hint(label, '')[0]
+
+
 def default_group(groups):
     return not groups or (len(groups)==1 and groups[0].strip().casefold() in {
         'homeii', 'לזיהוי', 'ללא קטגוריה', 'לא מזוהה', 'unknown', 'unidentified', 'ungrouped', 'uncategorized'
     })
+
+
+def equipment_links(devices):
+    """Resolve reported references across the entire site, never a filtered page."""
+    lookup = {}
+    hosts = {d['id']: d for d in devices}
+    for d in devices:
+        for value in {clean(d.get(field)).casefold() for field in ('name','ip','hostname','reported_name','mac')} - {''}:
+            lookup[value] = d if value not in lookup else None
+    links = {}
+    for d in devices:
+        if d.get('video_conflict') or d.get('identity_changed') or not d.get('mac'):
+            continue
+        for field in ('switch', 'recorder'):
+            ref = clean(d.get(field)).casefold()
+            if not ref:
+                continue
+            target = lookup.get(ref)
+            if not target or target is d or target.get('identity_changed') or target.get('video_conflict'):
+                continue
+            kind = target.get('device_type')
+            if (field == 'switch' and kind in ('camera','recorder')) or (field == 'recorder' and kind in ('switch','camera')):
+                continue
+            if field == 'switch':
+                if d.get('parent') and d['parent'] != target['id']:
+                    continue
+                cursor = target
+                seen = {d['id']}
+                while cursor and cursor['id'] not in seen:
+                    seen.add(cursor['id'])
+                    cursor = hosts.get(cursor.get('parent'))
+                if cursor:
+                    continue
+            links.setdefault(d['id'], {})[field] = {
+                'id':target['id'], 'name':target['name'], 'ip':target['ip'], 'status':target['status'],
+                'port':d.get('port' if field=='switch' else 'channel', ''),
+            }
+    return links
 
 
 def proposal(d):
@@ -142,10 +192,15 @@ def proposal(d):
     if d.get('managed') and not conflict:
         if d['name'] == d['ip'] and d['suggested_name']:
             changes['name'] = d['suggested_name']
-        if default_group(d['groups']):
+        if default_group(d['groups']) and not d.get('category_override'):
             candidate = d['suggested_group'] or d['review_group']
             if d['suggested_group']:
                 changes['group'] = candidate
+    # An existing category is only reconsidered by the operator, never bulk-replaced.
+    clue = {} if conflict else d.get('video_hint', {})
+    alternative = '' if conflict else d['suggested_group'] or clue.get('group') or d['review_group']
+    if alternative in d['groups'] or alternative == candidate:
+        alternative = ''
     sources = set(d['field_sources'].values())
     source = ', '.join(label for label, present in [
         ('HA', sources & {'ha_mac','ha_ip'}), ('DNS', d['hostname']),
@@ -153,6 +208,9 @@ def proposal(d):
     return {**{k:d[k] for k in ('id','ip','name','mac','groups','manufacturer','vendor','model','identity_changed')},
             'changes':changes, 'candidate':candidate, 'source':', '.join(filter(None,[source,*d.get('video_sources',[])])),
             'conflict':conflict, 'uncategorized':default_group(d['groups']),
+            'alternative':alternative, 'estimated':not bool(d['suggested_group']),
+            'video_hint':clue,
+            'reported':d.get('suggested_name','') if not conflict else '',
             'inferred_maker':bool(d.get('manufacturer_inferred'))}
 
 
@@ -183,7 +241,10 @@ def resolve(device, core, rows, hints):
     # Never combine competing manufacturers into one apparent model.
     maker = clean(inventory.get('vendor')).casefold()
     other = hint.get('manufacturer', '').casefold()
-    if maker and other and maker != other:
+    conflict = bool(maker and other and maker != other)
+    if hint.get('model') and clean(inventory.get('model')) and clean(inventory.get('model')).casefold() != hint['model'].casefold():
+        conflict = True
+    if conflict:
         hint = {}
     for key, field in (('reported_name', 'name'), ('manufacturer', 'vendor'), ('model', 'model')):
         value = clean(inventory.get(field))
@@ -207,6 +268,9 @@ def resolve(device, core, rows, hints):
     clues = ' '.join([clean(inventory.get('type')), label, values['model'], dns]).strip()
     trusted = ' '.join([clean(inventory.get('type')), values['model'], suggestion, dns])
     kind, group, weak = category_hint(trusted, values['manufacturer'] or vendor)
+    declared = reported_kind(inventory.get('type'))
+    if declared:
+        kind, group, weak = declared, TYPES[declared][0], ''
     category = kind or (core.auto_category(clues, '') if clues else '')
     result = {**device, **values, 'hostname': dns, 'mac': mac, 'vendor': vendor, 'private_mac': private,
               'suggested_name': suggestion, 'identity_changed': changed, 'field_sources': sources,
@@ -216,6 +280,8 @@ def resolve(device, core, rows, hints):
               'device_type': category, 'type_inferred': bool(category)}
     result.pop('equipment', None)
     result.pop('registered_mac', None)
+    if conflict:
+        result.update(video_conflict=True, suggested_name='', suggested_group='', review_group='')
     return result
 
 

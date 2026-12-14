@@ -25,14 +25,15 @@ function useAddressIdentity(ip) {
   return result?.ip === ip ? result : null;
 }
 
-function DiscoveryPicker({ l, time, explain, configure, review, selected, setSelected }) {
+function DiscoveryPicker({ l, time, explain, configure, review, selected, setSelected, video, openDevice, manual }) {
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [reload, setReload] = useState(0);
   const [details, setDetails] = useState('');
-  const size = 12;
+  const size = 6;
+  const [known, showKnown] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -41,9 +42,10 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
     setResult(null);
     setPage(1);
     const refresh = () =>
-      api('/engine/discovery')
+      api('/engine/discovery' + (video ? '?video=true' : ''))
         .then((data) => {
           if (cancelled) return;
+          if (video) data = { ...data, devices: data.devices.filter((d) => d.video_protocol && !d.video_conflict) };
           const pending = new Map(data.devices.map((d) => [d.ip, d]));
           setSelected((previous) =>
             previous.filter((d) => {
@@ -71,7 +73,7 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [reload, setSelected]);
+  }, [reload, setSelected, video]);
 
   const query = search.trim().toLowerCase();
   const matching = (result?.devices || []).filter((d) =>
@@ -134,7 +136,51 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
         </p>
       )}
       {!result && !error && <p role="status">{l('טוען התקנים…', 'Loading devices…')}</p>}
-      {result?.video_listeners && (
+      {video && result && (
+        <div className="z-video-status">
+          {['ONVIF', 'SADP'].map((protocol) => {
+            const state = result.video_listeners?.[protocol];
+            return (
+              <div className="z-copy" key={protocol}>
+                <strong>{protocol}</strong>
+                <small>
+                  {!state?.listening ? l('האזנה לא זמינה', 'Listener unavailable') : l('האזנה פעילה', 'Listening')} ·{' '}
+                  {state?.count || 0} {l('דיווחים לפי כתובת', 'reporting addresses')}
+                </small>
+              </div>
+            );
+          })}
+          <small>
+            {l(
+              'קליטה מקומית של דיווחים מ־30 הדקות האחרונות. רענון כל 15 שניות. התקן שאינו משדר אפשר להוסיף לפי כתובת IP.',
+              'Local announcements from the last 30 minutes. Refreshes every 15 seconds. Add silent devices by IP.'
+            )}
+          </small>
+          {result.video_monitored?.length > 0 && (
+            <button onClick={() => showKnown(!known)}>
+              {known
+                ? l('חזרה להתקנים חדשים', 'Back to new devices')
+                : l('כתובות שכבר מנוטרות', 'Monitored addresses') + ' · ' + result.video_monitored.length}
+            </button>
+          )}
+        </div>
+      )}
+      {video && known && (
+        <div className="z-candidates">
+          {result?.video_monitored?.map((d) => (
+            <button key={d.id} onClick={() => openDevice(d, 'identity')}>
+              <bdi>{d.name}</bdi>
+              <bdi>{d.ip}</bdi>
+              {d.protocol}
+              {d.conflict && l(' · סתירה', ' · Conflict')}
+            </button>
+          ))}
+          {!result?.video_monitored?.length && (
+            <button onClick={() => showKnown(false)}>{l('חזרה להתקנים חדשים', 'Back to new devices')}</button>
+          )}
+        </div>
+      )}
+      {!video && result?.video_listeners && (
         <details>
           <summary>
             {Object.entries(result.video_listeners)
@@ -153,14 +199,20 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
         <small role="alert">{l('גילוי Zabbix אינו זמין', 'Zabbix discovery unavailable')}</small>
       )}
       {result?.truncated && <p>{l('המנוע החזיר רשימה חלקית.', 'The engine returned a partial list.')}</p>}
-      {result?.devices.length === 0 && (
+      {!known && result?.devices.length === 0 && (
         <div className="z-added">
-          <Hardware name="wifi" />
+          <Hardware name={video ? 'camera' : 'wifi'} />
           <h3>{l('אין התקנים חדשים כרגע', 'No new devices yet')}</h3>
-          <button onClick={configure}>{l('הגדרות גילוי', 'Discovery settings')}</button>
+          {video ? (
+            <button className="z-primary" onClick={manual}>
+              {l('הוספה ידנית לפי IP', 'Add manually by IP')}
+            </button>
+          ) : (
+            <button onClick={configure}>{l('הגדרות גילוי', 'Discovery settings')}</button>
+          )}
         </div>
       )}
-      {result?.devices.length > 0 && (
+      {!known && result?.devices.length > 0 && (
         <>
           <input
             type="search"
@@ -275,6 +327,7 @@ export default function AddDevices({
   configure,
 }) {
   const [mode, setMode] = useState(source);
+  const [fromPicker, setPicker] = useState('discovery');
   const [csv, setCsv] = useState(null);
   const [csvError, setCsvError] = useState('');
   const [keep, setKeep] = useState(true);
@@ -305,7 +358,8 @@ export default function AddDevices({
   const review = mode === 'review' || imported;
   const rows = review ? selected : [manual];
   function changeMode(next) {
-    if (next === 'csv' || (next === 'discovery' && csv)) {
+    if (next === 'video' || next === 'discovery') setSelected([]);
+    if (next === 'csv' || (['video', 'discovery'].includes(next) && csv)) {
       setSelected([]);
       setCsv(null);
       setCsvError('');
@@ -424,8 +478,9 @@ export default function AddDevices({
           value={mode}
           onChange={changeMode}
           items={[
-            ['manual', l('לפי כתובת IP', 'IP address'), Keyboard],
+            ['manual', l('הוספה ידנית', 'Manual'), Keyboard],
             ['discovery', l('התגלו ברשת', 'Discovered'), Radar],
+            ['video', 'ONVIF / SADP'],
             ['csv', 'CSV'],
           ]}
         />
@@ -491,18 +546,24 @@ export default function AddDevices({
             </>
           )}
         </div>
-      ) : mode === 'discovery' ? (
+      ) : mode === 'discovery' || mode === 'video' ? (
         <DiscoveryPicker
-          {...{ l, time, explain, configure, selected, setSelected }}
-          review={() => changeMode('review')}
+          key={mode}
+          video={mode === 'video'}
+          manual={() => changeMode('manual')}
+          {...{ l, time, explain, configure, selected, setSelected, openDevice }}
+          review={() => {
+            setPicker(mode);
+            changeMode('review');
+          }}
         />
       ) : (
-        <form className="z-add" onSubmit={submit}>
+        <form className={review ? 'z-add' : 'z-add z-manual'} onSubmit={submit}>
           {review ? (
             <>
               <div className="z-between">
                 <strong>{l(`נבחרו ${rows.length}`, `${rows.length} selected`)}</strong>
-                <button type="button" disabled={busy} onClick={() => changeMode(imported ? 'csv' : 'discovery')}>
+                <button type="button" disabled={busy} onClick={() => setMode(imported ? 'csv' : fromPicker)}>
                   {l('שינוי בחירה', 'Change selection')}
                 </button>
               </div>

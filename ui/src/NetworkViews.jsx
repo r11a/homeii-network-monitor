@@ -236,9 +236,22 @@ export function Dial({ counts, stale, l }) {
   );
 }
 
-export function Categories({ snapshot, stale, l, open, view, setView, groupName, openDevice }) {
+export function Categories({
+  snapshot,
+  stale,
+  l,
+  open,
+  view,
+  setView,
+  groupName,
+  openDevice,
+  categoryPage = 1,
+  setCategoryPage,
+}) {
   const counts = snapshot?.counts;
   const groups = snapshot?.groups || [];
+  const size = 6;
+  const current = Math.min(categoryPage, Math.max(1, Math.ceil(groups.length / size)));
   const map = view === 'map' && groups.length > 0 && groups.length <= 6;
   return (
     <>
@@ -259,7 +272,7 @@ export function Categories({ snapshot, stale, l, open, view, setView, groupName,
       ) : (
         <div className={map ? 'z-map' : 'z-grid z-categories'}>
           {map && <Dial counts={counts} stale={stale} l={l} />}
-          {groups.map((group, i) => {
+          {groups.slice((current - 1) * size, current * size).map((group, i) => {
             const tone = stale
               ? 'unknown'
               : group.offline
@@ -302,7 +315,29 @@ export function Categories({ snapshot, stale, l, open, view, setView, groupName,
           })}
         </div>
       )}
+      {view !== 'links' && (
+        <Pager l={l} size={size} total={groups.length} page={current} onChange={setCategoryPage} />
+      )}
     </>
+  );
+}
+
+export function serviceTitle(code, label, l) {
+  if (code.startsWith('missing.')) return l('אין דיווח · ', 'Missing · ') + label;
+  if (code.startsWith('anomaly.')) return l('חריגה · ', 'Unusual · ') + label;
+  return (
+    {
+      video_ok: l('וידאו לא זמין', 'Video unavailable'),
+      disk_ok: l('תקלה בדיסק', 'Disk fault'),
+      controller_ok: l('הבקר אינו זמין', 'Controller unavailable'),
+      automation_ok: l('כשל באוטומציה', 'Automation failed'),
+      provider_ok: l('תקלה בחיבור לספק', 'Provider connection failed'),
+      service_ok: l('השירות אינו זמין', 'Service unavailable'),
+      recording_age: l('הקלטה לא עדכנית', 'Recording overdue'),
+      patch_ok: l('נדרש עדכון', 'Update required'),
+      policy_ok: l('חריגה מהמדיניות', 'Policy violation'),
+      supported: l('ציוד ללא תמיכה', 'Unsupported equipment'),
+    }[code] || label
   );
 }
 
@@ -312,6 +347,8 @@ export function Incidents({
   busy,
   canAcknowledge,
   onAck,
+  onService,
+  compactSize = 4,
   save,
   onDevice,
   time,
@@ -342,18 +379,19 @@ export function Incidents({
     .sort(
       (a, b) => priority(b) - priority(a) || (b.impact?.length || 0) - (a.impact?.length || 0) || a.since - b.since
     );
-  const size = compact ? 4 : 12;
+  const size = compact ? compactSize : 12;
   const current = Math.min(page, Math.max(1, Math.ceil(rows.length / size)));
   return (
-    <div className="z-stack">
+    <div className={compact ? 'z-stack z-compact-events' : 'z-stack'}>
       <div className="z-between">
         <h2>
-          {closed ? l('תקלות שנפתרו', 'Recovered incidents') : l('תקלות פתוחות', 'Active incidents')}{' '}
+          {closed ? l('תקלות רשת שנפתרו', 'Recovered network incidents') : l('תקלות פתוחות', 'Active incidents')}{' '}
           <small>
             {closed ? '' : stale ? '—' : rows.length}
             {truncated ? '+' : ''}
           </small>
         </h2>
+        {compact && <Pager l={l} page={current} total={rows.length} size={size} onChange={setPage} />}
         {!compact && (
           <Switcher
             label={l('מצב הטיפול', 'Incident status')}
@@ -397,7 +435,15 @@ export function Incidents({
                     <Icon size={21} />
                   </span>
                   <div className="z-grow">
-                    <strong dir="auto">{e.name}</strong>
+                    <strong dir="auto">{e.service ? serviceTitle(e.service, l(...e.label), l) : e.name}</strong>
+                    {e.service && (
+                      <small>
+                        <bdi>{e.name}</bdi> · {e.origin}
+                        {e.reading_stale && l(' · דיווח ישן, נדרש אימות', ' · Old reading, verify status')}
+                        {!stale && e.network_status === 'online' && l(' · יש מענה ברשת', ' · Network reachable')}
+                        {!stale && e.network_status === 'offline' && l(' · אין מענה ברשת', ' · Network offline')}
+                      </small>
+                    )}
                     <small>
                       {critical ? l('קריטי', 'Critical') : l('לתשומת לב', 'Attention')} · {time(e.since)}
                       {e.suppressed && l(' · מושתק', ' · Suppressed')}
@@ -405,7 +451,7 @@ export function Incidents({
                       {e.owner && ' · ' + e.owner}
                       {!e.acknowledged && !!e.escalated && <b className="z-late">{l(' · הסלמה', ' · Escalated')}</b>}
                     </small>
-                    {e.hostids?.length > 0 && (
+                    {e.hostids?.length > 0 && !(compact && e.service) && (
                       <div className="z-linked">
                         {e.hostids.map((id) => (
                           <button key={id} disabled={busy} onClick={() => onDevice(id)}>
@@ -414,7 +460,29 @@ export function Incidents({
                         ))}
                       </div>
                     )}
-                    {!compact && (
+                    {!stale && e.uplink && (
+                      <small className="z-diagnosis">
+                        <bdi>{e.uplink.name}</bdi> · {l('פורט', 'Port')} <bdi>{e.uplink.port}</bdi> ·{' '}
+                        {e.uplink.up ? l('פעיל', 'Up') : l('מנותק', 'Down')}
+                        {!compact && (
+                          <>
+                            {' '}
+                            · <bdi>{e.uplink.watts} W</bdi> · {l('שגיאות', 'Errors')} {e.uplink.errors} ·{' '}
+                            {time(e.uplink.stamp)}
+                          </>
+                        )}
+                      </small>
+                    )}
+                    {!compact && !stale && e.recorder && (
+                      <div className="z-linked">
+                        <button disabled={busy} onClick={() => onDevice(e.recorder.id)}>
+                          {l('מקליט', 'Recorder')} · {e.recorder.name}
+                          {e.recorder.port && ' · ' + l('ערוץ', 'Channel') + ' ' + e.recorder.port}
+                          {e.recorder.status === 'offline' && l(' · ללא מענה', ' · Offline')}
+                        </button>
+                      </div>
+                    )}
+                    {!compact && !e.service && (
                       <IncidentDetails
                         key={e.id + (e.owner || '')}
                         event={e}
@@ -429,7 +497,12 @@ export function Incidents({
                       </small>
                     )}
                   </div>
-                  {!e.acknowledged && canAcknowledge && (
+                  {e.service && canAcknowledge && (
+                    <button disabled={busy || stale} onClick={() => onService(e.case_id)}>
+                      {l('לפרטי הטיפול', 'Review case')}
+                    </button>
+                  )}
+                  {!e.service && !e.acknowledged && canAcknowledge && (
                     <button disabled={busy || stale} onClick={() => onAck(e.id)}>
                       <Check size={15} />
                       {l('קבלת טיפול', 'Acknowledge')}
@@ -439,7 +512,7 @@ export function Incidents({
               );
             })}
           </div>
-          <Pager l={l} page={current} total={rows.length} size={size} onChange={setPage} />
+          {!compact && <Pager l={l} page={current} total={rows.length} size={size} onChange={setPage} />}
         </>
       )}
     </div>
@@ -496,6 +569,7 @@ export function Devices({
   stale,
   loading,
   open,
+  changeIcon,
   time,
   l,
   labels,
@@ -546,9 +620,14 @@ export function Devices({
   return (
     <div className="z-stack">
       <div className="z-between">
-        <h2>
-          {group == null ? l('כל ההתקנים', 'All devices') : groupName(group)} <small>{loading ? '…' : total}</small>
-        </h2>
+        <div className="z-between">
+          <h2>
+            {group == null ? l('כל ההתקנים', 'All devices') : groupName(group)} <small>{loading ? '…' : total}</small>
+          </h2>
+          {group != null && changeIcon && (
+            <button onClick={changeIcon}>{l('אייקון הקטגוריה', 'Category icon')}</button>
+          )}
+        </div>
         <Switcher
           label={l('תצוגת התקנים', 'Device layout')}
           items={[

@@ -129,6 +129,23 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.engine.inventory(group='')['devices'][0]['id'], '44')
         self.assertEqual(self.engine.inventory(search='Other')['groups'], result['groups'])
 
+    def test_device_icon_and_local_category_preserve_external_membership_and_tags(self):
+        host = self.hosts[0]
+        host.update(hostgroups=[{'name':'IT'}, {'name':'Cameras'}], tags=[{'tag':'site','value':'A'}])
+        self.engine.update_host('42', {'icon':'dome', 'category':'כניסה'})
+        params = next(c[0]['params'] for c in self.calls if c[0]['method']=='host.update')
+        self.assertNotIn('groups', params)
+        self.assertIn({'tag':'site','value':'A'}, params['tags'])
+        host['tags'] = params['tags']
+        d = self.engine.snapshot(force=True)['devices'][0]
+        self.assertEqual((d['icon'], d['groups']), ('dome', ['כניסה']))
+        self.engine.update_host('42', {'icon':'', 'category':''})
+        host['tags'] = [c[0]['params']['tags'] for c in self.calls if c[0]['method']=='host.update'][-1]
+        d = self.engine.snapshot(force=True)['devices'][0]
+        self.assertEqual((d['icon'], d['groups']), ('', ['IT','Cameras']))
+        with self.assertRaises(self.z.EngineError):
+            self.engine.update_host('42', {'icon':'../invalid'})
+
     def test_short_windows_keep_gaps_and_separate_caches(self):
         self.items.append({**self.items[0], 'key_': 'icmppingsec', 'itemid': '12'})
         self.engine.snapshot()

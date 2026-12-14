@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
 import { api } from './api';
-import { Hardware, IdentityFacts, Status, Switcher } from './NetworkViews';
+import { Hardware, IdentityFacts, Status, Switcher, serviceTitle } from './NetworkViews';
 
 export function Measures({ items }) {
   return (
@@ -165,7 +165,7 @@ export function HistoryGraphs({ history, overview = history, l, language, contro
   );
 }
 
-export function DeviceMonitor({ device, history, stale, l, language, stateName, time, events, admin }) {
+export function DeviceMonitor({ device, history, stale, l, language, stateName, time, events, onService }) {
   const [minutes, setMinutes] = useState(0);
   const [recent, setRecent] = useState(null);
   useEffect(() => {
@@ -223,8 +223,14 @@ export function DeviceMonitor({ device, history, stale, l, language, stateName, 
       </div>
       {linked.map((e) => (
         <div key={e.id} className="z-warning">
-          <strong>{e.name}</strong>
+          <strong>{e.service ? serviceTitle(e.service, l(...e.label), l) : e.name}</strong>
           <small>{time(e.since)}</small>
+          {e.reading_stale && <small>{l('דיווח ישן, נדרש אימות', 'Old reading, verify status')}</small>}
+          {e.service && onService && (
+            <button disabled={stale} onClick={() => onService(e.case_id)}>
+              {l('לפרטי הטיפול', 'Review case')}
+            </button>
+          )}
         </div>
       ))}
       <div className="z-section">
@@ -259,22 +265,57 @@ export function DeviceMonitor({ device, history, stale, l, language, stateName, 
           {l('כתובת ה־MAC השתנתה. כדאי לוודא שזה אותו התקן.', 'MAC changed. Check that this is the same device.')}
         </div>
       )}
-      <details>
-        <summary>{l('פרטי זיהוי', 'Identification')}</summary>
-        <div className="z-copy">
-          <IdentityFacts device={device} l={l} admin={admin} />
-          <span dir="ltr">MAC: {device.mac || '—'}</span>
-          <span>
-            {l('יצרן כרטיס רשת', 'Adapter vendor')} · {device.vendor || '—'}
-          </span>
-          <span>
-            {l('סוג משוער', 'Inferred type')} · {device.device_type || '—'}
-          </span>
-          <span>
-            {l('קטגוריות', 'Categories')} · {device.groups.join(', ') || '—'}
-          </span>
-        </div>
-      </details>
     </>
+  );
+}
+
+export function DeviceIdentity({ device, l, admin, review, edit }) {
+  return (
+    <div className="z-device-identity">
+      <div className="z-identity">
+        <Hardware device={device} size={94} />
+        <div className="z-copy">
+          <strong dir="auto">{device.name}</strong>
+          <bdi>{device.ip}</bdi>
+          {device.video_protocol && <small dir="ltr">{device.video_protocol}</small>}
+        </div>
+      </div>
+      <div className="z-copy">
+        <IdentityFacts device={device} l={l} admin={admin} />
+        {device.video_hint && (
+          <small>
+            {l('דיווח לפי IP בלבד, נדרש אימות', 'IP-only report, verify identity')} ·{' '}
+            <bdi>
+              {[
+                device.video_hint.protocol,
+                device.video_hint.name,
+                device.video_hint.manufacturer,
+                device.video_hint.model,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </bdi>
+          </small>
+        )}
+        <span dir="ltr">MAC: {device.mac || '—'}</span>
+        <span>
+          {l('יצרן כרטיס רשת', 'Adapter vendor')} · {device.vendor || '—'}
+        </span>
+        <span>
+          {l('סוג משוער', 'Inferred type')} · {device.device_type || '—'}
+        </span>
+        <span>
+          {l('קטגוריות', 'Categories')} · {device.groups.join(', ') || '—'}
+        </span>
+      </div>
+      {admin && (
+        <div className="z-between">
+          <button className="z-primary" onClick={review}>
+            {l('זיהוי מחדש', 'Identify again')}
+          </button>
+          <button onClick={edit}>{l('שינוי שם, קטגוריה ואייקון', 'Change name, category and icon')}</button>
+        </div>
+      )}
+    </div>
   );
 }

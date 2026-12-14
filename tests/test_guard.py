@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 import time
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -172,6 +173,10 @@ def test_video_announcements_are_merged_with_discovery(stack, monkeypatch):
     assert 'secret' not in str(result)
     assert result['video_listeners']['ONVIF']['count'] == 2
     assert result['video_listeners']['SADP']['count'] == 1
+    monitored = stack.client.get(path + '?video=true').json()['video_monitored']
+    assert [(d['id'], d['protocol']) for d in monitored] == [('42', 'ONVIF')]
+    review = stack.client.get('/api/engine/identity-review').json()['rows'][0]
+    assert not review['changes'] and review['video_hint']['model'] == 'P3265-LVE'
     camera, recorder = result['devices']
     assert camera['suggested_name'] == 'Front Door' and camera['suggested_group'] == 'מצלמות'
     assert camera['model'] == 'P3265-LVE' and camera['manufacturer'] == 'AXIS'
@@ -301,6 +306,152 @@ def test_video_invalid_duplicates_rejected_and_permissions(stack):
 
 def point(stamp, **values):
     return {'ip': '192.0.2.2', 'stamp': stamp, 'values': values}
+
+
+def test_reference_review_is_read_only_and_counts_missing_and_conflicting_equipment(stack, monkeypatch):
+    c = stack.client
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [])
+    mac = '02:00:00:00:00:42'
+    stack.host.update(
+        name='Manual',
+        registered_mac=mac,
+        equipment={'model': 'Tab 4', 'name': 'Lobby', 'vendor': 'Acme', 'type': 'tablet'},
+    )
+    stack.engine.discoveries = lambda **kw: {'devices': []}
+    path = '/api/engine/identity-review/check'
+    csv = 'MAC,Name,Category,Manufacturer,Model\n' + mac + ',Lobby,טאבלטים,Acme,Tab 4\n'
+
+    def check(text):
+        return c.post(path, json={'text': text})
+
+    stack.actor['role'] = 'viewer'
+    assert check(csv).status_code == 403
+    stack.actor['role'] = 'admin'
+    result = check(csv + '02:00:00:00:00:44,Office,טאבלטים,Acme,Tab 4').json()
+    assert result['total'] == 2 and result['matched'] == 1 and result['differences'][0]['reason'] == 'missing'
+    assert check(csv.replace('Lobby', 'Manual')).json()['differences'][0]['fields'] == {
+        'name': ['Manual', 'Lobby']
+    }
+    assert check(csv + csv.splitlines()[1]).status_code == 400
+    assert check(csv.replace('Acme', '')).status_code == 400
+    stack.snap['devices'].append(dict(stack.host, id='99', ip='192.0.2.99'))
+    assert check(csv).json()['differences'][0]['reason'] == 'conflict'
+    assert not list(stack.engine.directory.glob('video-*.json')) and stack.host['name'] == 'Manual'
+
+
+def test_switch_advice_requires_unique_live_reference_and_explicit_confirmation(stack, monkeypatch):
+    c = stack.client
+    mac = '02:00:00:00:00:42'
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [])
+    switch = dict(stack.host, name='SW1', id='43', ip='192.0.2.3', groups=['Switches'])
+    stack.snap['devices'].append(switch)
+    stack.host.update(registered_mac=mac)
+    stack.engine.discoveries = lambda **kw: {'devices': []}
+    writes = []
+    stack.engine.update_host = lambda key, edit: writes.append((key, edit)) or {'ok': True}
+
+    def upload(port):
+        row = {'mac': mac, 'type': 'camera', 'switch': 'SW1', 'switchport': port}
+        assert (
+            c.post(
+                '/api/engine/video-inventory',
+                json={'text': json.dumps(row), 'source': 'unifi', 'commit': True},
+            ).status_code
+            == 200
+        )
+
+    def proposal():
+        return c.get('/api/engine/identity-review').json()['rows'][0]
+
+    upload('01')
+    r = proposal()
+    assert r['link']['id'] == '43' and not writes
+    data = {'expected': {k: r[k] for k in ('ip', 'name', 'mac', 'groups')}, 'parent': '43', 'link': r['link']}
+    path = '/api/engine/hosts/42/update'
+    upload('02')
+    assert c.post(path, json=data).json()['error'] == 'identity_changed' and not writes
+    data['link'] = proposal()['link']
+    assert c.post(path, json=data).json()['ok'] and writes == [('42', {'parent': '43'})]
+    stack.host['parent'] = '43'
+    assert 'link' not in proposal() and c.post(path, json=data).status_code == 400
+    stack.host['parent'] = ''
+    switch['parent'] = '42'
+    assert 'link' not in proposal()
+    switch['parent'] = ''
+    stack.snap['devices'].append(dict(switch, id='44', ip='192.0.2.4'))
+    assert 'link' not in proposal()
+
+
+def test_triage_respects_roles_current_ports_and_device_page(stack, monkeypatch):
+    import copy
+
+    now = int(time.time())
+    c = stack.client
+    mac = '02:00:00:00:00:42'
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [])
+    stack.snap['devices'].extend(
+        [
+            dict(stack.host, id='43', ip='192.0.2.3', name='Switch'),
+            dict(stack.host, id='44', ip='192.0.2.4', name='NVR'),
+        ]
+    )
+    stack.host.update(registered_mac=mac, parent='43', critical=False)
+    stack.engine.snapshot = lambda **kw: copy.deepcopy(stack.snap)
+    row = {
+        'mac': mac,
+        'type': 'camera',
+        'switch': 'Switch',
+        'switchport': '01',
+        'recorder': 'NVR',
+        'channel': 7,
+    }
+    assert (
+        c.post(
+            '/api/engine/video-inventory', json={'text': json.dumps(row), 'source': 'unifi', 'commit': True}
+        ).status_code
+        == 200
+    )
+    g = guard(stack)
+    g.ingest('vms', [point(now, video_ok=0)], stack.snap, now)
+    g.ingest(
+        'switch',
+        [
+            {
+                'id': '43',
+                'stamp': now,
+                'ports': [{'port': '01', 'required': False, 'up': 0, 'watts': 0, 'errors': 0}],
+            }
+        ],
+        stack.snap,
+        now,
+    )
+
+    def overview():
+        return c.get('/api/engine/devices?limit=1&group=empty').json()
+
+    report = overview()
+    assert not report['devices'] and report['guard_count'] == 1
+    affected = c.get('/api/engine/devices?state=affected').json()
+    assert [d['id'] for d in affected['devices']] == ['42']
+    assert affected['groups'][0]['affected'] == 1
+    (case,) = report['service_events']
+    assert case['network_status'] == 'online' and case['service'] == 'video_ok'
+    assert (
+        case['uplink']['up'] is False and case['recorder']['id'] == '44' and case['recorder']['port'] == '7'
+    )
+    stack.actor['role'] = 'viewer'
+    assert 'service_events' not in overview()
+    assert not c.get('/api/engine/devices?state=affected').json()['devices']
+    stack.actor.update(role='user', can_manage_alerts=True)
+    assert 'uplink' in overview()['service_events'][0]
+    stack.host['parent'] = ''
+    assert 'uplink' not in overview()['service_events'][0]
+    stack.host['parent'] = '43'
+    with core.db() as conn:
+        conn.execute('UPDATE guard_ports SET stamp=?', (now - 601,))
+    assert 'uplink' not in overview()['service_events'][0]
+    g.ingest('vms', [point(now + 1, video_ok=1)], stack.snap, now + 1)
+    assert not overview()['service_events']
 
 
 def test_ping_does_not_prove_recording_or_compliance(stack):
@@ -561,6 +712,9 @@ def test_reporting_source_handover_and_delayed_recovery(stack):
     g.ingest('vms', [point(now, video_ok=0)], stack.snap, now)
     g.observe(stack.snap, now + 900)
     assert len(g.dashboard(stack.snap, now + 900)['findings']) == 2
+    overview = dict(stack.snap)
+    g.triage(overview, now + 900)
+    assert [e['service'] for e in overview['service_events'] if e.get('reading_stale')] == ['video_ok']
     g.ingest('ha', [point(now + 850, video_ok=1)], stack.snap, now + 910)
     assert not g.dashboard(stack.snap, now + 910)['findings']
 

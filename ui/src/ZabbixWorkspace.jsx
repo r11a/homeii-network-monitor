@@ -1,11 +1,11 @@
-import { CategoryPicker, IconPreferences } from './EquipmentArt';
+import { CategoryPicker, DeviceIconPicker, IconPreferences } from './EquipmentArt';
 import EngineOperations from './EngineOperations';
 import GuardCenter, { DeviceServices } from './GuardCenter';
 import AddDevices from './AddDevices';
-import { BulkEditor, EditConnections, IdentityReview, RemoveDevice, Telemetry } from './DeviceAdmin';
+import { BulkEditor, DeviceEditor, IdentityReview, Telemetry } from './DeviceAdmin';
 import EngineSettings from './EngineSettings';
-import { DeviceMonitor } from './EngineHistory';
-import { Categories, Devices, Incidents } from './NetworkViews';
+import { DeviceMonitor, DeviceIdentity } from './EngineHistory';
+import { Categories, Devices, Incidents, Switcher } from './NetworkViews';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
@@ -44,14 +44,18 @@ const errors = {
     'בדקו שהקובץ מכיל MAC ייחודי ופרטי ציוד בכל שורה, עד 500 רשומות.',
     'Expected up to 500 rows with unique MAC addresses and equipment details.',
   ],
+  invalid_reference: [
+    'נדרש CSV לפי התבנית עם 5 עמודות מלאות ועד 500 כתובות MAC ייחודיות.',
+    'Use the CSV template with all five fields filled and up to 500 unique MAC addresses.',
+  ],
   snmp_privacy_required: [
     'לממשק חדש נדרשים שם משתמש ושני סודות בני 8 תווים לפחות.',
     'New interfaces require a username and two passphrases of at least 8 characters.',
   ],
   source_conflict: ['מקור אחר כבר מדווח על המדד הזה.', 'This measurement already has an active source.'],
   identity_changed: [
-    'כתובת ה־MAC השתנתה. רעננו את הזיהוי לפני ההוספה.',
-    'MAC changed. Refresh identification before adding.',
+    'פרטי ההתקן או החיבור השתנו. רעננו את הזיהוי ובדקו שוב.',
+    'Device or connection details changed. Refresh identification and review again.',
   ],
   invalid_csv: ['בחר קובץ CSV עם עמודת IP ועד 500 שורות.', 'Select a CSV with an IP column and up to 500 rows.'],
   invalid_oid: ['יש להזין לפחות מזהה OID מספרי תקין אחד.', 'Enter at least one valid numeric OID.'],
@@ -169,6 +173,8 @@ export default function ZabbixWorkspace() {
   const [config, setConfig] = useState(null);
   const [tab, setTab] = useState('control');
   const [showMoves, setShowMoves] = useState(false);
+  const [panel, setPanel] = useState('overview');
+  const [serviceCase, setServiceCase] = useState(null);
   const [snapshot, setSnapshot] = useState(null);
   const [discovery, setDiscovery] = useState(null);
   const [search, setSearch] = useState('');
@@ -187,8 +193,19 @@ export default function ZabbixWorkspace() {
   const [view, setView] = usePreference('homeii-engine-categories', 'tiles');
   const [layout, changeLayout] = usePreference('homeii-engine-layout', 'tiles');
   const [group, setGroup] = useState(null);
-  const pageSize = 12;
-  const inventoryKey = JSON.stringify([group, filter, search, page]);
+  const [viewport, resize] = useState([window.innerWidth,window.innerHeight]);
+  useEffect(()=>{
+    const measure=()=>resize([window.innerWidth,window.innerHeight]);
+    window.addEventListener('resize',measure);
+    return ()=>window.removeEventListener('resize',measure);
+  },[]);
+  const [width,height]=viewport;
+  const columns=width>=1150 ? 4 : width>=760 ? 3 : 2;
+  const available = height - (width>=1150 ? 333 : 395);
+  const pageSize = width<760 ? 8 : layout==='list' ? Math.max(3,Math.floor(available/88)) :
+    columns * Math.max(1,Math.floor(available/165));
+  const [categoryPage, setCategoryPage] = useState(1);
+  const inventoryKey = JSON.stringify([group, filter, search, page, pageSize]);
   const focus = modal?.device?.id || '';
   const setLayout = (v) => {
     changeLayout(v);
@@ -298,7 +315,7 @@ export default function ZabbixWorkspace() {
       clearTimeout(initial);
       clearInterval(timer);
     };
-  }, [auth?.authenticated, config?.configured, search, filter, group, page, focus, reload]);
+  }, [auth?.authenticated, config?.configured, search, filter, group, page, pageSize, focus, reload]);
   useEffect(() => {
     if (!admin || !config?.configured || wall || !['control', 'setup', 'devices'].includes(tab) || modal) return;
     let cancelled = false,
@@ -378,6 +395,10 @@ export default function ZabbixWorkspace() {
           : labels.unknown))[language === 'he' ? 0 : 1];
   const counts = snapshot?.counts || {};
   const events = snapshot?.events || [];
+  const incidents = canAcknowledge && !wall && snapshot?.service_events?.length
+    ? [...events, ...snapshot.service_events]
+    : events;
+  const incidentCount = incidents.filter(e=>!e.related_to).length;
   useEffect(() => {
     if (!snapshot || stale) return;
     const ids = new Set(events.map((e) => e.id + '-' + Number(!!e.escalated)));
@@ -416,6 +437,11 @@ export default function ZabbixWorkspace() {
         ? snapshot.focused
         : { ...modal.device, status: 'unknown', latency_ms: null, loss_percent: null }));
   const groupName = (name) => name || l('ללא קטגוריה', 'Ungrouped');
+  function saveProfile(prefs) {
+    localStorage.setItem(profileKey, JSON.stringify(prefs));
+    setProfile(prefs);
+    close();
+  }
   const countName = (key) =>
     ({
       total: l('התקנים בניטור', 'Monitored devices'),
@@ -425,6 +451,7 @@ export default function ZabbixWorkspace() {
     })[key] || stateName(key);
   function navigate(key, category = null, state = '') {
     setShowMoves(false);
+    setServiceCase(null);
     setTab(key);
     setGroup(category);
     setFilter(state);
@@ -436,15 +463,24 @@ export default function ZabbixWorkspace() {
     ({ group: setGroup, state: setFilter, search: setSearch })[field](value);
     setPage(1);
   }
-  const openDevice = (device) => setModal({ device });
+  const openDevice = (device, section = 'overview') => {
+    setNotice('');
+    setPanel(section);
+    setModal({ device });
+  };
   const onDevice = (id) =>
     openDevice(
       devices.find((d) => d.id === id) || {
         id,
-        name: events.find((e) => e.hosts?.[id])?.hosts[id] || '#' + id,
+        name: incidents.find((e) => e.hosts?.[id])?.hosts[id] || '#' + id,
         groups: [],
       }
     );
+  const onService = (id) => {
+    close();
+    navigate('guard');
+    setServiceCase(id);
+  };
   const onAck = (id) =>
     act(() => post(`/engine/events/${id}/acknowledge`), l('האירוע סומן בטיפול', 'Incident acknowledged'));
   const save = (id, body) =>
@@ -488,7 +524,7 @@ export default function ZabbixWorkspace() {
               <button key={key} onClick={() => navigate(key)} aria-current={tab === key ? 'page' : undefined}>
                 <Icon size={17} />
                 <span>{name}</span>
-                {key === 'events' && !stale && counts.problems > 0 && <b>{counts.problems}</b>}
+                {key === 'events' && !stale && incidentCount > 0 && <b>{incidentCount}{(snapshot?.events_truncated || snapshot?.services_truncated) ? '+' : ''}</b>}
                 {key === 'guard' && !stale && snapshot?.guard_count > 0 && <b>{snapshot.guard_count}</b>}
               </button>
             ))}
@@ -533,7 +569,7 @@ export default function ZabbixWorkspace() {
           )}
         </div>
       </header>
-      <main className="z-main z-stack">
+      <main className="z-main z-stack" data-view={tab}>
         {error && (
           <div className="z-warning" role="alert">
             <CircleHelp size={20} />
@@ -618,6 +654,8 @@ export default function ZabbixWorkspace() {
         ) : tab === 'guard' && config?.configured ? (
           <GuardCenter
             showMoves={showMoves}
+            serviceCase={serviceCase}
+            clearServiceCase={()=>setServiceCase(null)}
             {...{
               l,
               language,
@@ -663,9 +701,10 @@ export default function ZabbixWorkspace() {
                         {l('עריכה מרוכזת', 'Bulk edit')}
                       </button>
                     )}
+                    <button onClick={()=>add('video')}><Radar size={16}/><bdi>ONVIF / SADP</bdi></button>
                     <button className="z-primary" onClick={() => add()}>
                       <Plus size={17} />
-                      {l('הוסף התקן', 'Add device')}
+                      {l('הוספה ידנית', 'Add device')}
                     </button>
                   </div>
                 )}
@@ -719,7 +758,7 @@ export default function ZabbixWorkspace() {
                   {groups.length > 0 && (
                     <div className="z-stack z-home-categories" style={{ order: profile.first === 'events' ? 1 : 0 }}>
                       <Categories
-                        {...{ snapshot, stale, l, view, setView, groupName }}
+                        {...{ snapshot, stale, l, view, setView, groupName, categoryPage, setCategoryPage }}
                         openDevice={openDevice}
                         open={(name) => navigate('devices', name)}
                       />
@@ -730,10 +769,13 @@ export default function ZabbixWorkspace() {
               {snapshot && (tab === 'control' || tab === 'events') && (
                 <Incidents
                   key={tab}
-                  {...{ events, stale, busy, onAck, onDevice, time, l, save }}
+                  {...{ stale, busy, onAck, onDevice, time, l, save }}
+                  events={incidents}
+                  onService={onService}
                   canAcknowledge={canAcknowledge && !wall}
                   compact={tab === 'control'}
-                  truncated={snapshot.events_truncated}
+                  compactSize={height<940 ? 2 : 4}
+                  truncated={snapshot.events_truncated || (!wall && snapshot.services_truncated)}
                 />
               )}
               {snapshot && (tab === 'devices' || (tab === 'control' && !groups.length)) && (
@@ -754,9 +796,10 @@ export default function ZabbixWorkspace() {
                     page,
                     layout,
                     setLayout,
-                    events,
+                    events: incidents,
                   }}
                   rows={devices}
+                  changeIcon={!wall ? ()=>setModal({categoryIcon:true}) : undefined}
                   loading={!stale && snapshot.inventoryKey !== inventoryKey}
                   open={openDevice}
                   total={snapshot.inventoryKey === inventoryKey ? snapshot.total : 0}
@@ -768,17 +811,26 @@ export default function ZabbixWorkspace() {
           )
         )}
       </main>
+      {modal?.categoryIcon && group!=null && (
+        <Modal title={groupName(group)} close={close} l={l}>
+          <form onSubmit={e=>{
+            e.preventDefault();
+            saveProfile({...profile,['icon.'+group]:new FormData(e.currentTarget).get('icon')});
+          }}>
+            <DeviceIconPicker l={l} group={group} device={{icon:profile['icon.'+group],groups:[group],name:group}} />
+            <button className="z-primary">{l('שמירה בדפדפן שלי','Save in this browser')}</button>
+          </form>
+        </Modal>
+      )}
       {modal?.profile && (
         <Modal title={l('התצוגה שלי', 'My view')} close={close} l={l}>
           <form
             onSubmit={(e) => {
               e.preventDefault();
               const prefs = Object.fromEntries(new FormData(e.currentTarget));
-              localStorage.setItem(profileKey, JSON.stringify(prefs));
-              setProfile(prefs);
+              saveProfile(prefs);
               setLayout(prefs.layout);
               setView(prefs.view);
-              close();
             }}
           >
             <label>
@@ -818,8 +870,8 @@ export default function ZabbixWorkspace() {
         </Modal>
       )}
       {modal?.classify && admin && (
-        <Modal title={l('זיהוי וסיווג מחדש', 'Identify and classify')} l={l} close={close} locked={busy}>
-          <IdentityReview {...{ l, post, busy, setBusy, explain }} refresh={() => setReload((n) => n + 1)} />
+        <Modal wide title={l('זיהוי וסיווג מחדש', 'Identify and classify')} l={l} close={close} locked={busy}>
+          <IdentityReview focus={modal.focus} openDevice={openDevice} {...{ l, post, busy, setBusy, explain }} refresh={() => setReload((n) => n + 1)} />
         </Modal>
       )}
       {modal?.bulk && admin && (
@@ -831,7 +883,7 @@ export default function ZabbixWorkspace() {
         </Modal>
       )}
       {modal?.add && admin && (
-        <Modal title={l('הוסף התקן', 'Add device')} close={close} locked={busy} l={l}>
+        <Modal wide title={l('הוסף התקן', 'Add device')} close={close} locked={busy} l={l}>
           <AddDevices
             {...{ l, groups, group, time, post, explain, busy, setBusy }}
             source={modal.add}
@@ -850,7 +902,25 @@ export default function ZabbixWorkspace() {
         </Modal>
       )}
       {selected && (
-        <Modal wide title={selected.name} close={close} l={l}>
+        <Modal wide title={selected.name} close={close} locked={busy} l={l}>
+          <div className="z-device-actions">
+            <Switcher label={l('כרטיס התקן','Device panel')} value={panel} onChange={key=>{
+              if(panel==='edit')setModal(prev=>({...prev,editing:true}));
+              setPanel(key);
+              const dialog=document.querySelector('.z-dialog');
+              if(dialog) dialog.scrollTop=0;
+            }} items={[
+              ['overview',l('סקירה','Overview')],
+              ['identity',l('זיהוי','Identity')],
+              ['services',l('שירותים ומדדים','Services and metrics')],
+              ...(admin&&!wall ? [['edit',l('עריכת התקן','Edit device')]] : []),
+            ]}/>
+            {operator && !wall && panel==='overview' && (
+              <button disabled={busy || stale} onClick={()=>act(()=>post('/engine/hosts/'+selected.id+'/check'),l('הבדיקה נשלחה למנוע','Check queued'))}>
+                <RefreshCw size={16} />{l('בדוק עכשיו','Check now')}
+              </button>
+            )}
+          </div>
           {error && (
             <div className="z-warning" role="alert">
               {explain(error)}
@@ -861,104 +931,27 @@ export default function ZabbixWorkspace() {
               {notice}
             </div>
           )}
-          <DeviceMonitor device={selected} admin={admin && !wall} {...{ history, stale, l, language, stateName, time, events }} />
-          <DeviceServices
-            key={selected.id}
-            device={selected}
-            {...{ l, language, time, post, act, busy, reload, stale }}
-            admin={admin && !wall}
-          />
-          <Telemetry device={selected} admin={admin && !wall} {...{ l, stale, post, explain }} />
-          {operator && !wall && (
-            <button
-              disabled={busy || stale}
-              onClick={() =>
-                act(
-                  () => post(`/engine/hosts/${selected.id}/check`),
-                  l(
-                    'הבדיקה נשלחה למנוע. התוצאה תתעדכן לאחר הביצוע.',
-                    'Check queued. The result updates after execution.'
-                  )
-                )
-              }
-            >
-              <RefreshCw size={17} />
-              {l('בדוק עכשיו', 'Check now')}
-            </button>
-          )}
-          {admin && !wall && (
-            <details>
-              <summary>{l('עריכת התקן', 'Edit device')}</summary>
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const values = new FormData(e.currentTarget);
-                  if (
-                    await act(
-                      () =>
-                        post(`/engine/hosts/${selected.id}/update`, {
-                          name: values.get('name'),
-                          ...Object.fromEntries(
-                            ['ip', 'group', 'parent']
-                              .filter(
-                                (k) =>
-                                  values.has(k) &&
-                                  values.get(k) !== (k === 'group' ? selected.groups[0] : selected[k] || '')
-                              )
-                              .map((k) => [k, values.get(k)])
-                          ),
-                          location: values.get('location'),
-                          critical: values.has('critical'),
-                        }),
-                      l('נשמר', 'Saved')
-                    )
-                  )
-                    close();
-                }}
-              >
-                <label>
-                  {l('שם', 'Name')}
-                  <input name="name" required maxLength={128} defaultValue={selected.name} />
-                </label>
-                <EditConnections device={selected} {...{ groups, l }} />
-                <label>
-                  {l('מיקום', 'Location')}
-                  <input name="location" maxLength={255} defaultValue={selected.location} />
-                </label>
-                <label className="z-checkbox">
-                  <input type="checkbox" name="critical" defaultChecked={selected.critical} />
-                  {l('התקן קריטי', 'Critical device')}
-                </label>
-                <button disabled={busy || stale}>{l('שמור', 'Save')}</button>
-                <button
-                  type="button"
-                  disabled={busy || stale}
-                  onClick={() =>
-                    act(
-                      () => post(`/engine/hosts/${selected.id}/update`, { paused: !selected.paused }),
-                      l('הניטור עודכן', 'Monitoring updated')
-                    )
-                  }
-                >
-                  {selected.paused ? l('חדש ניטור', 'Resume monitoring') : l('השהה ניטור', 'Pause monitoring')}
-                </button>
-              </form>
-              <RemoveDevice
-                device={selected}
-                busy={busy || stale}
-                l={l}
-                remove={async (confirm) => {
-                  if (
-                    await act(
-                      () => post('/engine/hosts/' + selected.id + '/delete', { confirm }),
-                      l('ההתקן נמחק', 'Device deleted')
-                    )
-                  )
-                    close();
-                }}
-              />
-            </details>
-          )}
+          <div hidden={panel!=='overview'}>
+            <DeviceMonitor device={selected} events={incidents} {...{ history, stale, l, language, stateName, time, onService }} />
+          </div>
+          {panel==='identity' && <DeviceIdentity device={selected} l={l} admin={admin && !wall}
+            review={()=>setModal({classify:true,focus:selected.id})} edit={()=>setPanel('edit')}/>}
+          {panel==='services' && <div className="z-device-services">
+            <DeviceServices key={selected.id} device={selected} {...{ l, language, time, post, act, busy, reload, stale }} admin={admin && !wall} />
+            <Telemetry device={selected} admin={admin && !wall} {...{ l, stale, post, explain }} />
+          </div>}
+          {admin && !wall && (panel==='edit' || modal.editing) && <div hidden={panel!=='edit'}>
+            {selected.status==='unknown' && !devices.some(d=>d.id===focus) && snapshot?.focused?.id!==focus ?
+              <small>{l('ממתין לנתוני ההתקן','Waiting for device details')}</small> :
+            <DeviceEditor suggestion={modal.device.alternative} key={selected.id} device={selected} busy={busy||stale} {...{groups,l}}
+              save={async changes=>{
+                if(!Object.keys(changes).length){close();return;}
+                const message=changes.category ? l('הועבר לקטגוריה','Moved to')+' · '+changes.category : l('נשמר','Saved');
+                if(await act(()=>post('/engine/hosts/'+selected.id+'/update',changes),message)) close();
+              }}
+              pause={()=>act(()=>post('/engine/hosts/'+selected.id+'/update',{paused:!selected.paused}),l('הניטור עודכן','Monitoring updated'))}
+              remove={async confirm=>{if(await act(()=>post('/engine/hosts/'+selected.id+'/delete',{confirm}),l('ההתקן נמחק','Device deleted')))close();}} />}
+          </div>}
         </Modal>
       )}
       </IconPreferences.Provider>
