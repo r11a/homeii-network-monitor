@@ -1,5 +1,12 @@
 # Changelog
 
+## 8.0.0-beta.6 — Device identification and neutral themes
+
+- Review a reported name, device manufacturer and model during discovery, manual entry or CSV import when available. Search these fields in the inventory and inspect their sources on the device card. Existing operator names are preserved.
+- Added offline 24, 28 and 36 bit network adapter matching, Zabbix inventory fields, discovery DNS and a warning for changed MAC addresses. Private addresses never imply a manufacturer.
+- Updated the optional Home Assistant integration. An explicitly enabled connection key permits temporary metadata for matching local devices. Existing read-only keys remain read-only.
+- Reworked both themes around graphite, porcelain, copper and muted category tints. Green is reserved for monitoring data and availability.
+
 ## 8.0.0-beta.5 — Incident management and network topology
 
 - Added incident ownership, handoff notes, acknowledgement timing, confirmed recovery history and configurable escalation. The updated optional Home Assistant integration can deliver background alerts.

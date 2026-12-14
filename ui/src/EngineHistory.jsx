@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
 import { api } from './api';
-import { Hardware, Status, Switcher } from './NetworkViews';
+import { Hardware, IdentityFacts, Status, Switcher } from './NetworkViews';
 
 export function Measures({ items }) {
   return (
@@ -41,7 +41,7 @@ export function HistoryGraphs({ history, overview = history, l, language, contro
       (p, i) => p[key] != null && samples[i - 1]?.[key] == null && samples[i + 1]?.[key] == null
     );
     const gradient = id + key;
-    const tone = bar ? 'var(--z-amber)' : 'var(--z-green)';
+    const tone = bar ? 'var(--z-amber)' : 'var(--z-detail)';
     return (
       <section className="z-plot">
         <div className="z-between">
@@ -201,6 +201,9 @@ export function DeviceMonitor({ device, history, stale, l, language, stateName, 
           <Hardware device={device} />
           <div className="z-copy">
             <bdi dir="ltr">{device.ip}</bdi>
+            {(device.manufacturer || device.model) && (
+              <small dir="auto">{[device.manufacturer, device.model].filter(Boolean).join(' · ')}</small>
+            )}
             <Status
               status={live && linked.length ? 'warn' : device.status}
               stale={stale}
@@ -251,9 +254,15 @@ export function DeviceMonitor({ device, history, stale, l, language, stateName, 
       <small>
         {l('בדיקת זמינות אחרונה', 'Last reachability check')} · {time(device.last_check)}
       </small>
+      {device.identity_changed && (
+        <div className="z-warning" role="status">
+          {l('כתובת ה־MAC השתנתה. כדאי לוודא שזה אותו התקן.', 'MAC changed. Check that this is the same device.')}
+        </div>
+      )}
       <details>
         <summary>{l('פרטי זיהוי', 'Identification')}</summary>
         <div className="z-copy">
+          <IdentityFacts device={device} l={l} />
           <span dir="ltr">MAC: {device.mac || '—'}</span>
           <span>
             {l('יצרן כרטיס רשת', 'Adapter vendor')} · {device.vendor || '—'}

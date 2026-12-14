@@ -36,6 +36,38 @@ it('offers manual entry with clear fields and submits the host', async () => {
   await waitFor(() => expect(api.mock.calls.some(([path, options]) => path === '/engine/hosts' && JSON.parse(options.body).name === 'New camera')).toBe(true));
 });
 
+it('previews matched hardware without overwriting manual entry or leaving stale details', async () => {
+  const original = api.getMockImplementation();
+  api.mockImplementation(async (path, options) => path === '/engine/identity?ip=192.0.2.15'
+    ? { ip:'192.0.2.15', suggested_name:'Panel', reported_name:'Panel', mac:'02:00:00:00:00:15', manufacturer:'Acme', model:'Touch 5', field_sources:{ model:'ha_mac' } }
+    : original(path, options));
+  render(<ZabbixWorkspace />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Add device' }));
+  const dialog = within(screen.getByRole('dialog'));
+  fireEvent.change(dialog.getByLabelText('IP address'), { target: { value:'192.0.2.15' } });
+  fireEvent.change(dialog.getByLabelText('Device name'), { target: { value:'Custom' } });
+  expect(await dialog.findByText('Touch 5')).toBeTruthy();
+  expect(dialog.getByText('Home Assistant · MAC')).toBeTruthy();
+  expect(dialog.getByLabelText('Device name').value).toBe('Custom');
+  fireEvent.change(dialog.getByLabelText('IP address'), { target: { value:'192.0.2.16' } });
+  expect(dialog.queryByText('Touch 5')).toBeNull();
+});
+
+it('finds a discovered model and preselects its reported name for review', async () => {
+  const original = api.getMockImplementation();
+  api.mockImplementation(async (path, options) => path === '/engine/discovery'
+    ? { devices:[{ ip:'192.0.2.15', name:'192.0.2.15', suggested_name:'Studio panel', manufacturer:'Acme', model:'Touch 5' }] }
+    : original(path, options));
+  render(<ZabbixWorkspace />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Setup' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Show discovered devices' }));
+  fireEvent.change(await screen.findByLabelText('Search discovered devices'), { target: { value:'Touch 5' } });
+  fireEvent.click(await screen.findByText('Studio panel'));
+  fireEvent.click(screen.getByRole('button', { name:'Continue (1)' }));
+  expect(screen.getByDisplayValue('Studio panel')).toBeTruthy();
+  expect(screen.getByText('Acme · Touch 5')).toBeTruthy();
+});
+
 it('shows identification details and labels device type as inferred', async () => {
   const original = api.getMockImplementation();
   api.mockImplementation(async (path, options) => path === '/engine/discovery'

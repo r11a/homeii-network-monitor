@@ -16,11 +16,13 @@ class HomeiiApiClient:
         self._base_url = base_url.rstrip("/")
         self._session = session
         self._headers = {'Authorization': f'Bearer {access_token}'} if access_token else {}
+        self.sync_identities = access_token.startswith('hii.identity.')
 
     async def _async_get_json(self, path: str) -> dict[str, Any]:
         url = f"{self._base_url}{path}"
         try:
-            async with self._session.get(url, timeout=10, headers=self._headers) as response:
+            async with self._session.get(url, timeout=10, headers=self._headers,
+                                         allow_redirects=not self.sync_identities) as response:
                 response.raise_for_status()
                 data = await response.json()
         except (ClientError, asyncio.TimeoutError, ValueError) as err:
@@ -34,6 +36,17 @@ class HomeiiApiClient:
 
     async def async_fetch_dashboard(self) -> dict[str, Any]:
         return await self._async_get_json("/api/ha/dashboard")
+
+    async def async_send_identities(self, records):
+        if not self.sync_identities:
+            return
+        try:
+            async with self._session.post(f"{self._base_url}/api/ha/identities", json=records,
+                    headers=self._headers, allow_redirects=False, timeout=5) as response:
+                if response.status != 200:
+                    raise HomeiiApiClientError("Identity sync rejected")
+        except (ClientError, asyncio.TimeoutError) as err:
+            raise HomeiiApiClientError("Identity sync unavailable") from err
 
     async def async_fetch_devices(self) -> dict[str, Any]:
         return await self._async_get_json("/api/devices")

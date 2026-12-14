@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from .config import APP_VERSION
+from .device_identity import discovery_identity, neighbors, targets
 from .device_metrics import metrics, setup_metrics
 from .incident_desk import IncidentDesk
 from .zabbix import Engine, EngineError
@@ -49,21 +50,7 @@ def preview_csv(data, snapshot):
     return {'rows':rows, 'rejected':rejected}
 
 
-def discovery_identity(result, core):
-    """Enrich proposals using local observations without inventing identities."""
-    neighbors = {row['ip']: row for row in core.read_proc_arp()}
-    devices = []
-    for device in result['devices']:
-        neighbor = neighbors.get(device['ip'], {})
-        mac = neighbor.get('mac', '')
-        hostname = device['name'] if device.get('name') != device['ip'] else ''
-        category = core.auto_category(hostname, '') if hostname else ''
-        devices.append({**device, 'hostname': hostname, 'mac': mac,
-                        'vendor': neighbor.get('vendor', '') if mac else '',
-                        'device_type': category, 'type_inferred': bool(category),
-                        'identity': 'local_neighbor' if mac else 'address_only',
-                        'identity_sources': (['discovery_dns'] if hostname else []) + (['local_arp'] if mac else [])})
-    return {**result, 'devices': devices}
+IDENTITY_PREFIX = 'hii.identity.'
 
 
 def engine(directory):
@@ -72,8 +59,9 @@ def engine(directory):
     return _engines[key]
 
 
-def valid_ha_token(header, directory):
+def valid_ha_token(header, directory, identity=False):
     if not header.startswith('Bearer '): return False
+    if identity and not header[7:].startswith(IDENTITY_PREFIX): return False
     try: digest = (Path(directory) / 'home-assistant-token.sha256').read_text().strip()
     except OSError: return False
     return hmac.compare_digest(digest, hashlib.sha256(header[7:].encode()).hexdigest())
@@ -86,7 +74,7 @@ def desk_for(core):
     return current.desk
 
 
-def ha_dashboard(directory, core=None):
+def ha_dashboard(directory, core=None, identity_sync=False):
     snapshot = engine(directory).snapshot()
     if snapshot['stale']:
         return JSONResponse({'error': 'monitoring_unavailable'}, status_code=503)
@@ -94,6 +82,11 @@ def ha_dashboard(directory, core=None):
     if core is not None:
         desk = desk_for(core)
         delivery = {'notifications': desk.enrich(snapshot, for_ha=True)['notifications'], 'source': desk.source}
+        if identity_sync:
+            delivery['identity_targets'] = targets(neighbors(core))
+    for d in snapshot['devices']:
+        d.pop('equipment', None)
+        d.pop('registered_mac', None)
     return {**delivery, 'status': {**snapshot['counts'], 'version': APP_VERSION, 'monitoring_stale': False, 'engine': 'zabbix',
                        'last_update': snapshot['updated_at'], 'open_alerts': len(snapshot['events'])},
             'devices': [{**d, 'device_id': 'zabbix-' + d['id'], 'display_name': d['name'],
@@ -136,10 +129,18 @@ def register_engine_routes(app, core, require_role):
     @app.get('/api/engine/devices')
     def devices(search: str = '', state: str = '', page: int = Query(1, ge=1), limit: int = Query(50, ge=1, le=100),
                 group: str | None = None, focus: str = ''):
-        result = current().inventory(search[:200], state, page, limit, group, focus)
-        if result.get('focused'):
-            result['focused'] = discovery_identity({'devices': [result['focused']]}, core)['devices'][0]
-        return desk.enrich(discovery_identity(result, core))
+        return desk.enrich(current().inventory(search[:200], state, page, limit, group, focus, enrich=enrich))
+
+    def enrich(snapshot):
+        return discovery_identity(snapshot, core, current().identities.current())
+
+    @app.get('/api/engine/identity')
+    def identify(ip: str = Query(..., max_length=64)):
+        try:
+            address = str(ipaddress.ip_address(str(ip).strip()))
+        except ValueError:
+            raise EngineError('invalid_ip') from None
+        return current().identities.lookup([address], core)[0]
 
     @app.get('/api/engine/rules')
     def rules(): return desk.rules()
@@ -176,7 +177,11 @@ def register_engine_routes(app, core, require_role):
     @app.post('/api/engine/import-preview')
     async def preview(request: Request):
         data = await body(request)
-        return preview_csv(data.get('csv'), await run_in_threadpool(current().snapshot))
+        result = preview_csv(data.get('csv'), await run_in_threadpool(current().snapshot))
+        found = await run_in_threadpool(current().identities.lookup, [r['ip'] for r in result['rows']], core)
+        result['rows'] = [{**row, 'suggested_name': d['suggested_name'], 'model': d['model'],
+                           'manufacturer': d['manufacturer'], 'mac': d['mac']} for row, d in zip(result['rows'], found)]
+        return result
 
     @app.get('/api/engine/hosts/{hostid}/metrics')
     def read_metrics(hostid: str): return metrics(current(), hostid)
@@ -191,7 +196,11 @@ def register_engine_routes(app, core, require_role):
 
     @app.post('/api/engine/hosts')
     async def create_host(request: Request):
-        return await run_in_threadpool(current().add_host, await body(request))
+        data = await body(request)
+        identity = await run_in_threadpool(identify, data.get('ip', ''))
+        if data.get('observed_mac') and identity['mac'] != data['observed_mac']:
+            raise EngineError('identity_changed')
+        return await run_in_threadpool(current().add_host, data, identity)
 
     @app.post('/api/engine/hosts/{hostid}/update')
     async def update_host(hostid: str, request: Request):
@@ -213,22 +222,47 @@ def register_engine_routes(app, core, require_role):
     @app.get('/api/engine/discovery')
     def discoveries(summary: bool = False):
         found = current().discoveries()
+        if not summary or any(d['name'] != d['ip'] for d in found['devices']):
+            found = enrich(found)
+            current().identities.remember_names(found['devices'])
+        else:
+            current().identities.remember_names([])
         if summary:
             return {'pending':len(found['devices']), 'truncated':found.get('truncated', False),
                     'networks':[r['iprange'] for r in found['rules'] if str(r['status'])=='0']}
-        return discovery_identity(found, core)
+        return found
 
     @app.post('/api/engine/discovery')
     async def discovery(request: Request):
         return await run_in_threadpool(current().discover, (await body(request)).get('network', ''))
 
     @app.post('/api/engine/ha-token')
-    def ha_token():
-        token = secrets.token_urlsafe(40)
+    def ha_token(identities: bool = False):
+        token = (IDENTITY_PREFIX if identities else '') + secrets.token_urlsafe(40)
         path = Path(core.BASE_DIR) / 'home-assistant-token.sha256'
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, 'w') as handle: handle.write(hashlib.sha256(token.encode()).hexdigest())
+        with current().lock:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'w') as handle: handle.write(hashlib.sha256(token.encode()).hexdigest())
+            current().identities.clear()
         return {'token': token}
+
+    @app.post('/api/ha/identities')
+    async def sync_identities(request: Request):
+        content = bytearray()
+        async for chunk in request.stream():
+            if len(content) + len(chunk) > 2097152:
+                return JSONResponse({'error': 'invalid_request'}, status_code=413)
+            content.extend(chunk)
+
+        def accept():
+            with current().lock:
+                if not valid_ha_token(request.headers.get('authorization', ''), core.BASE_DIR, identity=True):
+                    raise PermissionError('permission_denied')
+                try:
+                    return {'matched': current().identities.accept(json.loads(content), neighbors(core))}
+                except (ValueError, RecursionError):
+                    raise EngineError('invalid_request') from None
+        return await run_in_threadpool(accept)
 
     @app.post('/api/engine/legacy')
     def legacy():

@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Connect HOMEii Network Monitor",
-        "description": "Connect Home Assistant to the HOMEii addon API.",
+        "description": "Connect to your HOMEii add-on. An identity key shares matching local device names, manufacturers and models with that server. Use a read-only key for status only.",
         "data": {
           "url": "Addon URL",
           "access_token": "HOMEii connection key (8.x)", "scan_interval": "Refresh interval (seconds)"
@@ -11,7 +11,7 @@
       },
       "reconfigure": {
         "title": "Reconfigure HOMEii Network Monitor",
-        "description": "Update the addon API address and refresh interval.",
+        "description": "An identity key shares matching local device names, manufacturers and models with your HOMEii server. Use a read-only key for status only.",
         "data": {
           "url": "Addon URL",
           "access_token": "HOMEii connection key (8.x)", "scan_interval": "Refresh interval (seconds)"

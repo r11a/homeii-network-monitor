@@ -29,6 +29,7 @@ export default function EngineSettings({
   const [network, setNetwork] = useState('192.168.1.0/24');
   const [connection, setConnection] = useState({ url: '', username: '', password: '' });
   const [haToken, setHaToken] = useState('');
+  const [identities, setIdentities] = useState(false);
   const items = [
     ...(config?.configured ? [[Radar, 'discovery', l('גילוי התקנים', 'Discovery')]] : []),
     [Monitor, 'appearance', l('תצוגה ושפה', 'Appearance')],
@@ -259,10 +260,30 @@ export default function EngineSettings({
                 <h2>Home Assistant</h2>
                 <p>
                   {l(
-                    'צור מפתח חיבור והדבק אותו בשדה מפתח הגישה של האינטגרציה. המפתח מאפשר קריאת מצב בלבד.',
-                    'Generate a connection key and paste it into the integration access-key field. It grants read-only status access.'
+                    'הדביקו את המפתח באינטגרציית HOMEii. ברירת המחדל היא קריאת מצב בלבד.',
+                    'Paste the key into the HOMEii integration. New keys are read-only by default.'
                   )}
                 </p>
+                <label className="z-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={identities}
+                    disabled={busy}
+                    onChange={(e) => {
+                      setIdentities(e.target.checked);
+                      setHaToken('');
+                    }}
+                  />
+                  {l('לאפשר למפתח החדש גם סנכרון זיהוי', 'Allow device identification with the new key')}
+                </label>
+                {identities && (
+                  <small>
+                    {l(
+                      'אינטגרציה מעודכנת תשלח שמות, יצרנים ודגמים רק להתאמות ברשת המקומית. שמות ידניים יישמרו.',
+                      'The updated integration sends names, manufacturers and models for local matches only. Manual names are preserved.'
+                    )}
+                  </small>
+                )}
                 <button
                   disabled={busy}
                   onClick={() =>
@@ -272,7 +293,7 @@ export default function EngineSettings({
                           l('יצירת מפתח תבטל את המפתח הקיים. להמשיך?', 'This revokes the current key. Continue?')
                         )
                       )
-                        setHaToken((await post('/engine/ha-token')).token);
+                        setHaToken((await post('/engine/ha-token' + (identities ? '?identities=true' : ''))).token);
                     })
                   }
                 >

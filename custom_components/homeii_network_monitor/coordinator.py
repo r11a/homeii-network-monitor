@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import timedelta
 from typing import Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry, entity_registry
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import HomeiiApiClient, HomeiiApiClientError
 from .const import DOMAIN
+from .identity import registry_matches
 
 
 class HomeiiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -30,6 +33,23 @@ class HomeiiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._entry_id = entry_id
         self._store = Store(hass, 1, f"{DOMAIN}.notifications.{entry_id}")
         self._cursor = None
+        self._last_targets = None
+        self._last_identity_sync = 0
+
+    async def _sync_identities(self, dashboard):
+        targets = dashboard.get('identity_targets')
+        if not self.client.sync_identities or not isinstance(targets, dict) or len(targets) > 4096:
+            return
+        now = time.monotonic()
+        if targets == self._last_targets and now - self._last_identity_sync < 300:
+            return
+        registry = device_registry.async_get(self.hass)
+        entities = entity_registry.async_get(self.hass)
+        records = registry_matches(targets, registry.devices.values(), self.hass.states.async_all('sensor'),
+                                   lambda entity_id: getattr(entities.async_get(entity_id), 'device_id', None))
+        await self.client.async_send_identities(records)
+        self._last_targets = targets
+        self._last_identity_sync = now
 
     async def _deliver(self, data):
         if not data.get('notifications'):
@@ -62,6 +82,10 @@ class HomeiiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._deliver(dashboard)
         except Exception as err:
             self.logger.warning("Incident delivery will retry (%s)", type(err).__name__)
+        try:
+            await self._sync_identities(dashboard)
+        except Exception as err:
+            self.logger.warning("Device metadata will retry (%s)", type(err).__name__)
         return {
             "status": dashboard.get("status", {}),
             "devices": dashboard.get("devices", []),

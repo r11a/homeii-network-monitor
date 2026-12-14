@@ -38,6 +38,10 @@ const labels = {
   maintenance: ['בתחזוקה', 'Maintenance'],
 };
 const errors = {
+  identity_changed: [
+    'כתובת ה־MAC השתנתה. רעננו את הזיהוי לפני ההוספה.',
+    'MAC changed. Refresh identification before adding.',
+  ],
   invalid_csv: ['בחר קובץ CSV עם עמודת IP ועד 500 שורות.', 'Select a CSV with an IP column and up to 500 rows.'],
   invalid_oid: ['יש להזין לפחות מזהה OID מספרי תקין אחד.', 'Enter at least one valid numeric OID.'],
   community_required: ['נדרש שם קהילה לקריאה בלבד.', 'A read-only community is required.'],
@@ -226,6 +230,9 @@ export default function ZabbixWorkspace() {
     document.documentElement.dir = language === 'he' ? 'rtl' : 'ltr';
     document.documentElement.lang = language;
     document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'granite';
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute('content', theme === 'light' ? '#f4f3f2' : '#181719');
   }, [language, theme]);
   useEffect(() => {
     if (!auth?.authenticated) return;

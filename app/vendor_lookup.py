@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+from functools import lru_cache
 import inspect
+from pathlib import Path
+import re
 import threading
 
 try:
@@ -101,15 +105,38 @@ def _get_lookup_client():
         return _LOOKUP_CLIENT
 
 
+@lru_cache(maxsize=1)
+def _assignments(directory=Path('/usr/share/ieee-data')):
+    table = {}
+    for name in ('oui', 'mam', 'oui36', 'iab'):
+        try:
+            with (directory / (name + '.csv')).open(encoding='utf-8-sig', newline='') as stream:
+                for row in csv.DictReader(stream):
+                    prefix = row['Assignment'].lower()
+                    vendor = row['Organization Name'].strip()
+                    if len(prefix) in (6, 7, 9):
+                        table[prefix] = vendor if vendor.lower() not in ('ieee registration authority', 'private') else ''
+        except (OSError, KeyError, csv.Error, UnicodeError):
+            continue
+    return table
+
+
 def lookup_vendor(mac: str) -> str:
     normalized = _normalize_mac(mac)
-    if not normalized:
+    digits = normalized.replace(':', '')
+    if not re.fullmatch(r'[0-9a-f]{12}', digits) or int(digits[:2], 16) & 1 or not int(digits, 16):
+        return ""
+    if _is_local_admin_mac(normalized):
+        return "Private / Randomized"
+    # Resolve the longest assignment before any /24 cache. Never send MACs off-site.
+    table = _assignments()
+    if table:
+        for length in (9, 7, 6):
+            if digits[:length] in table:
+                return table[digits[:length]]
         return ""
     prefix = ":".join(normalized.split(":")[:3])
     if prefix in _CACHE:
-        return _CACHE[prefix]
-    if _is_local_admin_mac(normalized):
-        _CACHE[prefix] = "Private / Randomized"
         return _CACHE[prefix]
 
     vendor = _FALLBACK_VENDORS.get(prefix, "")

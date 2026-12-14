@@ -20,6 +20,9 @@ RUN curl -fsSL "https://cdn.zabbix.com/zabbix/sources/stable/7.0/zabbix-${ZABBIX
     && ./configure --enable-server --enable-ipv6 --with-postgresql --with-net-snmp --with-libcurl --with-openssl --with-libpcre2 \
        --prefix=/usr/local --sysconfdir=/etc/zabbix \
     && make -j2 && make install
+RUN curl --retry 3 -fsSL https://deb.debian.org/debian/pool/main/i/ieee-data/ieee-data_20260625_all.deb -o ieee.deb \
+    && echo "02aa2497d996577615f9cabe68678bf72976560709455abe7dbf5a8f6ae807a3  ieee.deb" | sha256sum -c - \
+    && dpkg-deb -x ieee.deb /ieee
 
 # One add-on image; all downloads happen at build time, never during startup.
 FROM debian:bookworm-slim
@@ -41,6 +44,8 @@ COPY --from=engine-builder /build/database/postgresql /opt/zabbix/database
 COPY deploy/icmp_ping.yaml /opt/zabbix/icmp_ping.yaml
 COPY --from=engine-builder /build/zabbix-source.tar.gz /usr/share/homeii/sources/zabbix-7.0.32.tar.gz
 COPY app /app/app
+COPY --from=engine-builder /ieee/usr/share/ieee-data/*.csv /usr/share/ieee-data/
+COPY --from=engine-builder /ieee/usr/share/doc/ieee-data/copyright /usr/share/doc/ieee-data/copyright
 COPY requirements.txt /app/requirements.txt
 COPY --from=ui-builder /build/dist /app/web
 COPY logo.png /app/web/logo.png

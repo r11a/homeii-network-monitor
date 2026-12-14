@@ -48,6 +48,30 @@ class EngineTests(unittest.TestCase):
         self.engine = zabbix.Engine(Path(self.tmp.name))
         self.engine.save_config(self.config)
 
+    def test_inventory_metadata_is_searchable_without_changing_the_user_label(self):
+        from app import core
+        from app.device_identity import discovery_identity
+        self.hosts[0]['inventory'] = {'model': 'Studio 500', 'vendor': 'Acme', 'name': 'Camera One'}
+        self.hosts[0]['interfaces'][0]['dns'] = 'front.local'
+        data = self.engine.inventory(search='Studio', focus='42', enrich=lambda s: discovery_identity(s, core))
+        self.assertEqual(data['total'], 1)
+        device = data['focused']
+        self.assertEqual(device['name'], 'Camera')
+        self.assertEqual(device['reported_name'], 'Camera One')
+        self.assertEqual(device['hostname'], 'front.local')
+        self.assertEqual(device['manufacturer'], 'Acme')
+        self.assertEqual(device['field_sources']['model'], 'zabbix')
+        self.assertNotIn('equipment', device)
+        self.assertIn('model', next(c[0]['params']['selectInventory'] for c in self.calls if c[0]['method']=='host.get'))
+
+    def test_enrollment_records_observed_identity_separately_from_manual_label(self):
+        identity = {'mac':'02:00:00:00:00:09', 'hostname':'front.local', 'suggested_name':'Front'}
+        self.assertEqual(self.engine.add_host({'ip':'192.0.2.9'}, identity)['name'], 'Front')
+        request = next(c[0]['params'] for c in self.calls if c[0]['method'] == 'host.create')
+        self.assertIn({'tag':'homeii.hostname', 'value':'front.local'}, request['tags'])
+        self.assertIn({'tag':'homeii.mac', 'value':identity['mac']}, request['tags'])
+        self.assertEqual(self.engine.add_host({'ip':'192.0.2.9','name':'Custom'}, identity)['name'], 'Custom')
+
     def test_snapshot_uses_stable_hostid_and_measured_state(self):
         first = self.engine.snapshot()
         self.assertEqual(first['devices'][0]['id'], '42')

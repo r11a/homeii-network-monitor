@@ -16,6 +16,8 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler
 import uuid
 
+from .device_identity import RegistryHints
+
 
 class EngineError(Exception):
     """Public, credential-free error code."""
@@ -135,6 +137,7 @@ class Engine:
         self.cached = None
         self.attempted = 0.0
         self.histories = {}
+        self.identities = RegistryHints()
 
     @property
     def config_path(self): return self.directory / 'zabbix-connection.json'
@@ -155,6 +158,7 @@ class Engine:
                 json.dump(config, handle)
             os.replace(temporary, self.config_path)
             self.cached = None; self.attempted = 0; self.histories.clear()
+            self.identities.clear()
 
     def public_config(self):
         config = self.config()
@@ -191,6 +195,7 @@ class Engine:
             try:
                 client = self.client()
                 hosts = client.call('host.get', {'output': ['hostid', 'host', 'name', 'status', 'maintenance_status'],
+                    'selectInventory': ['name', 'type', 'vendor', 'model', 'macaddress_a'],
                     'selectInterfaces': ['interfaceid', 'ip', 'dns', 'useip', 'main', 'type'],
                     'selectHostGroups': ['groupid', 'name'], 'selectTags': 'extend', 'limit': 10001})
                 if len(hosts) > 10000: raise EngineError('inventory_limit_exceeded')
@@ -223,6 +228,9 @@ class Engine:
                     interface = interfaces[0] if interfaces else {}
                     tags = {t['tag']: t['value'] for t in host.get('tags', [])}
                     devices.append({'id': host['hostid'], 'name': host.get('name') or host['host'],
+                        'equipment': host.get('inventory') or {},
+                        'hostname': interface.get('dns') or tags.get('homeii.hostname', ''),
+                        'registered_mac': tags.get('homeii.mac', ''),
                         'ip': interface.get('ip', '') if interface.get('useip', '1') == '1' else interface.get('dns', ''),
                         'groups': [g['name'] for g in host.get('hostgroups', [])],
                         'managed': bool(re.fullmatch(r'homeii-[a-f0-9]{32}', host.get('host', ''))),
@@ -269,8 +277,10 @@ class Engine:
         correlate(snapshot)
         return snapshot
 
-    def inventory(self, search='', state='', page=1, limit=50, group=None, focus=''):
+    def inventory(self, search='', state='', page=1, limit=50, group=None, focus='', enrich=None):
         snapshot = self.snapshot()
+        if enrich:
+            snapshot = enrich(snapshot)
         # Count the entire network before paging. A host can belong to several groups.
         groups = {}
         affected = {id_ for event in snapshot['events'] for id_ in event.get('hostids', [])}
@@ -291,7 +301,8 @@ class Engine:
         devices = [d for d in snapshot['devices'] if (not state or d['status'] == state or
                    (state == 'affected' and d['id'] in affected)) and
                    (group is None or group in (d['groups'] or [''])) and
-                   (not needle or needle in ' '.join([d['name'], d['ip'], d['location'], *d['groups']]).casefold())]
+                   (not needle or needle in ' '.join([d['name'], d['ip'], d['location'], *d['groups'],
+                    *(d.get(key, '') for key in ('hostname','reported_name','manufacturer','model','vendor','mac'))]).casefold())]
         rank = {'offline': 0, 'unknown': 1, 'maintenance': 2, 'paused': 3, 'online': 4}
         devices.sort(key=lambda d: (not d['critical'], rank[d['status']], d['name'].casefold(), d['id']))
         page = max(1, int(page)); limit = max(1, min(100, int(limit)))
@@ -370,10 +381,12 @@ class Engine:
             self.histories[cache_key] = result
             return result
 
-    def add_host(self, payload):
+    def add_host(self, payload, identity=None):
         try: ip = str(ipaddress.ip_address(str(payload.get('ip', '')).strip()))
         except ValueError: raise EngineError('invalid_ip') from None
-        name = str(payload.get('name') or ip).strip()[:128]
+        identity = identity or {}
+        name = (str(payload.get('name') or '').strip() or identity.get('suggested_name') or ip)[:128]
+        identity_tags = [{'tag': 'homeii.' + key, 'value': identity[key]} for key in ('mac','hostname') if identity.get(key)]
         group = str(payload.get('group') or 'HOMEii').strip()[:128]
         with self.lock:
             snapshot = self.snapshot(force=True)
@@ -386,7 +399,7 @@ class Engine:
             result = client.call('host.create', {'host': host_key(ip), 'name': name,
                 'interfaces': [{'type': 1, 'main': 1, 'useip': 1, 'ip': ip, 'dns': '', 'port': '10050'}],
                 'groups': [{'groupid': groupid}], 'templates': [{'templateid': templates[0]['templateid']}],
-                'tags': [{'tag': 'homeii.priority', 'value': 'critical' if payload.get('critical') is True else 'normal'},
+                'tags': identity_tags + [{'tag': 'homeii.priority', 'value': 'critical' if payload.get('critical') is True else 'normal'},
                          {'tag': 'homeii.location', 'value': str(payload.get('location', ''))[:255]}]})
             self.attempted = 0
             return {'id': result['hostids'][0], 'name': name, 'ip': ip}
@@ -422,9 +435,12 @@ class Engine:
                 update['host'] = host_key(ip)
                 update['interfaces'] = [{'interfaceid': i['interfaceid'], **({'ip': ip} if
                     i.get('useip') == '1' and i['ip'] == device['ip'] else {})} for i in interfaces]
-            if any(key in payload for key in ('location','critical','parent')):
+            moved = 'ip' in payload and ip != device['ip']
+            if moved or any(key in payload for key in ('location','critical','parent')):
                 edited = {'homeii.location','homeii.priority','homeii.parent'}
                 original = hosts[0].get('tags', [])
+                if moved:
+                    original = [t for t in original if t['tag'] not in ('homeii.mac', 'homeii.hostname')]
                 tags = {t['tag']: t['value'] for t in original if t['tag'] in edited}
                 if 'location' in payload: tags['homeii.location'] = str(payload['location'])[:255]
                 if 'critical' in payload: tags['homeii.priority'] = 'critical' if payload['critical'] is True else 'normal'

@@ -1,0 +1,152 @@
+"""Passive device identification. The operator's label is never evidence."""
+from collections import Counter
+import hashlib
+import re
+import time
+
+
+def mac_address(value):
+    text = re.sub('[:-]', '', str(value)).lower()
+    if not re.fullmatch('[0-9a-f]{12}', text) or not int(text, 16) or int(text[:2], 16) & 1:
+        return ''
+    return ':'.join(text[n:n+2] for n in range(0, 12, 2))
+
+
+def clean(value):
+    if not isinstance(value, str):
+        return ''
+    value = ' '.join(value.split())[:128]
+    if value.casefold() in ('-', 'unknown', 'n/a', 'none', 'unavailable', 'not specified', 'default string'):
+        return ''
+    return value
+
+
+def fingerprint(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def neighbors(core):
+    rows = {}
+    for row in core.read_proc_arp():
+        ip, mac = row['ip'], mac_address(row['mac'])
+        if not mac:
+            continue
+        if ip in rows and rows[ip].get('mac') != mac:
+            rows[ip] = {}
+        else:
+            rows[ip] = {**row, 'mac': mac}
+    # Proxy ARP or conflicting observations must not project one identity onto many devices.
+    counts = Counter(r.get('mac') for r in rows.values())
+    return {ip: r for ip, r in rows.items() if r and counts[r['mac']] == 1}
+
+
+def targets(rows):
+    return {fingerprint(r['mac']): fingerprint(ip) for ip, r in list(rows.items())[:4096]}
+
+
+class RegistryHints:
+    """Short-lived evidence per engine. No registry export on disk."""
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.batch = (0, {})
+        self.dns = (0, {})
+
+    def remember_names(self, proposals):
+        self.dns = (time.monotonic() + 600, {
+            (d['ip'], d['mac']): d['hostname'] for d in proposals if d['hostname']
+        })
+
+    def lookup(self, addresses, core):
+        rows = neighbors(core)
+        expires, names = self.dns
+        hints = self.current()
+        result = []
+        for ip in addresses:
+            mac = rows.get(ip, {}).get('mac', '')
+            dns = names.get((ip, mac), '') if expires > time.monotonic() else ''
+            result.append(resolve({'ip': ip, 'name': ip, 'hostname': dns}, core, rows, hints))
+        return result
+
+    def current(self):
+        expires, data = self.batch
+        return data if expires > time.monotonic() else {}
+
+    def accept(self, records, rows):
+        if not isinstance(records, dict) or len(records) > 4096:
+            raise ValueError
+        allowed = targets(rows)
+        accepted = {}
+        for key, record in records.items():
+            if not isinstance(record, dict) or record.get('via') not in ('mac', 'ip'):
+                raise ValueError
+            if key not in allowed or record.get('address') != allowed[key]:
+                continue
+            fields = ('name', 'manufacturer', 'model') if record['via'] == 'mac' else ('name',)
+            values = {k: clean(record.get(k)) for k in fields}
+            if any(values.values()):
+                accepted[key] = {**values, 'via': record['via'], 'address': allowed[key]}
+        self.batch = (time.monotonic() + 660, accepted)
+        return len(accepted)
+
+
+def resolve(device, core, rows, hints):
+    ip = device['ip']
+    row = rows.get(ip, {})
+    inventory = device.get('equipment') or {}
+    observed = row.get('mac', '')
+    recorded = mac_address(inventory.get('macaddress_a')) or mac_address(device.get('registered_mac'))
+    changed = bool(observed and recorded and observed != recorded)
+    mac = observed or recorded
+    hint = hints.get(fingerprint(observed), {}) if observed and hints else {}
+    if hint and hint.get('address') != fingerprint(ip):
+        hint = {}
+    if changed:
+        inventory = {}
+    dns = '' if changed else clean(device.get('hostname'))
+    if 'id' not in device and 'hostname' not in device:
+        dns = clean(device.get('name'))
+    if dns == ip:
+        dns = ''
+    vendor = row.get('vendor', '') if observed else (core.vendor_from_mac(mac) if mac else '')
+    private = bool(mac and core.is_local_admin_mac(mac))
+    if private or vendor in ('Private / Randomized', 'IEEE Registration Authority'):
+        vendor = ''
+    sources = {}
+    values = {}
+    # Never combine competing manufacturers into one apparent model.
+    maker = clean(inventory.get('vendor')).casefold()
+    other = hint.get('manufacturer', '').casefold()
+    if maker and other and maker != other:
+        hint = {}
+    for key, field in (('reported_name', 'name'), ('manufacturer', 'vendor'), ('model', 'model')):
+        value = clean(inventory.get(field))
+        source = 'zabbix'
+        if not value:
+            value = hint.get('name' if field == 'name' else key, '')
+            source = 'ha_' + hint.get('via', '')
+        if value and value != ip:
+            values[key], sources[key] = value, source
+        else:
+            values[key] = ''
+    if dns:
+        sources['hostname'] = 'interface_dns' if 'id' in device else 'discovery_dns'
+    label = values['reported_name']
+    # IP evidence is useful for review, never a persistent automatic rename.
+    suggestion = (label if sources.get('reported_name') != 'ha_ip' else '') or dns
+    clues = ' '.join([clean(inventory.get('type')), label, values['model'], dns]).strip()
+    category = core.auto_category(clues, '') if clues else ''
+    result = {**device, **values, 'hostname': dns, 'mac': mac, 'vendor': vendor, 'private_mac': private,
+              'suggested_name': suggestion, 'identity_changed': changed, 'field_sources': sources,
+              'identity': 'local_neighbor' if observed else 'inventory' if recorded else 'address_only',
+              'identity_sources': list(dict.fromkeys(sources.values())) + (['local_arp'] if observed else []),
+              'device_type': category, 'type_inferred': bool(category)}
+    result.pop('equipment', None)
+    result.pop('registered_mac', None)
+    return result
+
+
+def discovery_identity(result, core, hints=None):
+    rows = neighbors(core)
+    return {**result, 'devices': [resolve(d, core, rows, hints or {}) for d in result['devices']]}

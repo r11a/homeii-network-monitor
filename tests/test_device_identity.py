@@ -1,0 +1,137 @@
+"""Device identity tests use documentation addresses and synthetic registry entries."""
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from app import api, core, engine_routes, vendor_lookup
+from app.device_identity import RegistryHints, discovery_identity, neighbors, targets
+
+
+spec = spec_from_file_location('ha_identity', Path(__file__).parents[1] /
+                               'custom_components/homeii_network_monitor/identity.py')
+ha = module_from_spec(spec)
+spec.loader.exec_module(ha)
+
+IP = '192.0.2.11'
+MAC = '02:aa:bb:cc:dd:ee'
+ROW = {'ip': IP, 'mac': MAC, 'vendor': 'Private / Randomized'}
+HOST = {'id': '9', 'ip': IP, 'name': 'Operator label', 'groups': ['Lab'], 'status': 'online'}
+
+
+def entry(**changes):
+    return SimpleNamespace(**{'id': 'test', 'name': 'Tablet', 'name_by_user': 'Office tablet',
+        'disabled_by': None, 'identifiers': set(), 'connections': {('mac', MAC.upper().replace(':', '-'))},
+        'manufacturer': 'Maker', 'model': 'Tab 42', 'configuration_url': 'http://' + IP, **changes})
+
+
+def registry(*devices, sensors=()):
+    return ha.registry_matches(targets({IP: ROW}), devices, sensors, lambda _: 'test')
+
+
+def test_precise_vendor_lookup_uses_longest_match_before_cache(tmp_path):
+    for name, prefix, label in [('oui','001122','A'),('mam','0011223','B'),('oui36','001122345','C')]:
+        (tmp_path / (name + '.csv')).write_text(f'Assignment,Organization Name\n{prefix},{label}\n')
+    with patch.object(vendor_lookup, '_assignments', return_value=vendor_lookup._assignments(tmp_path)):
+        assert vendor_lookup.lookup_vendor('00:11:22:11:22:33') == 'A'
+        assert vendor_lookup.lookup_vendor('00:11:22:33:22:33') == 'B'
+        assert vendor_lookup.lookup_vendor('00:11:22:34:5f:33') == 'C'
+        assert vendor_lookup.lookup_vendor('00:11:22:33:22:33') == 'B'
+        assert vendor_lookup.lookup_vendor(MAC) == 'Private / Randomized'
+        assert not vendor_lookup.lookup_vendor('ff:ff:ff:ff:ff:ff')
+
+
+def test_only_unambiguous_enabled_hardware_is_shared():
+    assert not registry(entry(disabled_by='user'))
+    assert not registry(entry(identifiers={('homeii_network_monitor','abc')}))
+    assert not registry(entry(), entry(id='other'))
+    assert not registry(entry(connections={('bluetooth', MAC)}))
+    record, = registry(entry()).values()
+    assert set(record) == {'address', 'via', 'name', 'manufacturer', 'model'}
+    assert record['name'] == 'Office tablet' and record['via'] == 'mac'
+
+
+def test_ip_hint_needs_both_sensor_and_management_url_and_never_sets_hardware_or_name():
+    device = entry(connections=set())
+    sensor = SimpleNamespace(entity_id='sensor.test_ipv4_address', state=IP, attributes={})
+    assert not registry(device)
+    assert not registry(entry(connections=set(), configuration_url=None), sensors=[sensor])
+    records = registry(device, sensors=[sensor])
+    for r in records.values():
+        assert 'model' not in r and 'manufacturer' not in r
+        r.update(model='Ignore', manufacturer='Ignore')
+    hints = RegistryHints()
+    assert hints.accept(records, {IP: ROW}) == 1
+    with patch.object(core, 'read_proc_arp', return_value=[ROW]):
+        d = hints.lookup([IP], core)[0]
+    assert d['reported_name'] == 'Office tablet' and d['field_sources']['reported_name'] == 'ha_ip'
+    assert not d['model'] and not d['manufacturer'] and not d['suggested_name']
+
+
+def test_manual_label_is_not_a_hostname_and_adapter_is_not_equipment():
+    with patch.object(core, 'read_proc_arp', return_value=[ROW]):
+        d = discovery_identity({'devices': [HOST]}, core)['devices'][0]
+    assert not any(d[k] for k in ('hostname', 'reported_name', 'manufacturer', 'model', 'vendor', 'suggested_name'))
+    assert d['private_mac'] and d['name'] == HOST['name']
+
+
+def test_changed_mac_clears_old_inventory_and_discovery_and_ambiguous_neighbors():
+    hints = RegistryHints()
+    assert hints.accept(registry(entry()), {IP: ROW}) == 1
+    hints.remember_names([dict(ROW, hostname='saved.local')])
+    changed = dict(ROW, mac='02:aa:bb:cc:dd:ff')
+    previous = dict(HOST, registered_mac=MAC, hostname='saved.local', equipment={'model': 'Old'})
+    with patch.object(core, 'read_proc_arp', return_value=[changed]):
+        d = discovery_identity({'devices':[previous]}, core, hints.current())['devices'][0]
+        assert d['identity_changed'] and not d['hostname'] and not d['reported_name'] and not d['model']
+        assert not hints.lookup([IP], core)[0]['suggested_name']
+    for other in (changed, dict(ROW, ip='192.0.2.99')):
+        with patch.object(core, 'read_proc_arp', return_value=[ROW, other]):
+            assert not neighbors(core)
+
+
+def test_registry_rechecks_current_pair_and_expires():
+    hints = RegistryHints()
+    assert hints.accept(registry(entry()), {'192.0.2.12': ROW}) == 0
+    assert hints.accept(registry(entry()), {IP: ROW}) == 1
+    with patch.object(core, 'read_proc_arp', return_value=[ROW]):
+        d = hints.lookup([IP], core)[0]
+        assert d['suggested_name'] == 'Office tablet' and d['device_type'] == 'tablet'
+        assert d['model'] == 'Tab 42' and d['manufacturer'] == 'Maker'
+        hints.remember_names([dict(ROW, hostname='work.local')])
+        assert hints.lookup([IP], core)[0]['hostname'] == 'work.local'
+        with patch('app.device_identity.time.monotonic', return_value=float('inf')):
+            assert not hints.lookup([IP], core)[0]['suggested_name']
+
+
+def test_key_scope_rotation_preview_and_reassignment(tmp_path, monkeypatch):
+    for mod in (api, core):
+        monkeypatch.setattr(mod, 'BASE_DIR', tmp_path)
+        monkeypatch.setattr(mod, 'zabbix_enabled', lambda: True)
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [ROW])
+    monkeypatch.setattr(api, 'log_audit', lambda *args: None)
+    monkeypatch.setattr(api, 'session_user', lambda _: {'role':'admin','username':'Test'})
+    client = TestClient(api.app)
+    engine = engine_routes.engine(tmp_path)
+    engine.snapshot = lambda: dict(stale=False, counts={}, updated_at=1, devices=[], events=[])
+    endpoint = '/api/ha/identities'
+    def key(query=''):
+        token = client.post('/api/engine/ha-token' + query).json()['token']
+        return {'Authorization': 'Bearer ' + token}
+    assert client.post(endpoint, headers=key(), json={}).status_code == 403
+    scoped = key('?identities=true')
+    assert client.post(endpoint, headers=scoped, json=[]).status_code == 400
+    assert client.post(endpoint, headers=scoped, json=registry(entry())).json() == {'matched': 1}
+    assert client.get('/api/engine/identity?ip=' + IP).json()['suggested_name'] == 'Office tablet'
+    csv = client.post('/api/engine/import-preview', json={'csv': 'ip,name\n' + IP + ',Keep'}).json()['rows'][0]
+    assert csv['name'] == 'Keep' and csv['model'] == 'Tab 42' and csv['mac'] == MAC
+    with patch.object(engine, 'add_host') as create:
+        assert client.post('/api/engine/hosts', json={'ip': IP, 'observed_mac':'different'}).json()['error'] == 'identity_changed'
+        create.assert_not_called()
+    key()
+    assert not engine.identities.current()
+    assert client.post(endpoint, headers=scoped, json={}).status_code == 403
+    monkeypatch.setattr(api, 'session_user', lambda _: None)
+    assert client.get('/api/engine/identity?ip=' + IP).status_code == 401

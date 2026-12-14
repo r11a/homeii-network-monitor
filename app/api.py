@@ -383,6 +383,14 @@ async def enforce_api_permissions(request: Request, call_next):
             return JSONResponse({"error": str(exc)}, status_code=code)
         return None
 
+    if path == '/api/ha/identities':
+        from app.engine_routes import valid_ha_token
+        if (request.method != 'POST' or not zabbix_enabled() or
+                not valid_ha_token(request.headers.get('authorization', ''), BASE_DIR, identity=True)):
+            return JSONResponse({'error': 'permission_denied'}, status_code=403)
+        request.state.audit_actor = {'username': 'Home Assistant', 'role': 'identity_sync'}
+        return await call_next(request)
+
     if path == '/api/ha/dashboard' and zabbix_enabled():
         from app.engine_routes import valid_ha_token
         if request.method == 'GET' and valid_ha_token(request.headers.get('authorization', ''), BASE_DIR):
@@ -1030,11 +1038,12 @@ def api_ha_summary():
 
 
 @app.get("/api/ha/dashboard")
-def api_ha_dashboard():
+def api_ha_dashboard(request: Request):
     """Return one read-only, bounded snapshot for the native HA integration."""
     if zabbix_enabled():
-        from app.engine_routes import ha_dashboard
-        return ha_dashboard(BASE_DIR, _engine_core)
+        from app.engine_routes import ha_dashboard, valid_ha_token
+        return ha_dashboard(BASE_DIR, _engine_core, valid_ha_token(
+            request.headers.get('authorization', ''), BASE_DIR, identity=True))
     ensure_background_workers()
     status = status_payload()
     devices = get_devices(include_quarantined=True)

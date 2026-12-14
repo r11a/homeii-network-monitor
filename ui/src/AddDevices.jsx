@@ -1,7 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, CircleCheck, Info, Keyboard, Plus, Radar, RefreshCw } from 'lucide-react';
 import { api } from './api';
-import { Hardware, Pager, Switcher } from './NetworkViews';
+import { Hardware, IdentityFacts, Pager, Switcher } from './NetworkViews';
+
+function useAddressIdentity(ip) {
+  const [result, setResult] = useState(null);
+  useEffect(() => {
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip) && !ip.includes(':')) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      api('/engine/identity?ip=' + encodeURIComponent(ip))
+        .then((value) => {
+          if (current) setResult(value);
+        })
+        .catch(() => {
+          if (current) setResult(null);
+        });
+    }, 300);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [ip]);
+  return result?.ip === ip ? result : null;
+}
 
 function DiscoveryPicker({ l, time, explain, configure, review, selected, setSelected }) {
   const [result, setResult] = useState(null);
@@ -19,8 +41,8 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
     api('/engine/discovery')
       .then((data) => {
         if (cancelled) return;
-        const pending = new Set(data.devices.map((d) => d.ip));
-        setSelected((previous) => previous.filter((d) => pending.has(d.ip)));
+        const pending = new Map(data.devices.map((d) => [d.ip, d]));
+        setSelected((previous) => previous.filter((d) => pending.has(d.ip) && d.mac === pending.get(d.ip).mac));
         setResult(data);
         setPage(1);
       })
@@ -34,7 +56,10 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
 
   const query = search.trim().toLowerCase();
   const matching = (result?.devices || []).filter((d) =>
-    [d.name, d.ip, d.vendor, d.mac, d.device_type].join(' ').toLowerCase().includes(query)
+    [d.name, d.reported_name, d.hostname, d.manufacturer, d.model, d.ip, d.vendor, d.mac, d.device_type]
+      .join(' ')
+      .toLowerCase()
+      .includes(query)
   );
   const visible = matching.slice((page - 1) * size, page * size);
   const picked = new Set(selected.map((d) => d.ip));
@@ -45,7 +70,13 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
     const others = selected.filter((d) => !ips.has(d.ip));
     setSelected(
       checked
-        ? [...others, ...rows.map((d) => ({ ip: d.ip, name: d.hostname || (d.name === d.ip ? '' : d.name) || '' }))]
+        ? [
+            ...others,
+            ...rows.map((d) => ({
+              ...d,
+              name: d.suggested_name || d.hostname || (d.name === d.ip ? '' : d.name) || '',
+            })),
+          ]
         : others
     );
   }
@@ -112,8 +143,16 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
                   <input type="checkbox" checked={picked.has(d.ip)} onChange={(e) => toggle([d], e.target.checked)} />
                   <Hardware name={[d.device_type, d.name].join(' ')} />
                   <span>
-                    <strong dir="auto">{d.name || d.ip}</strong>
-                    <small dir="ltr">{[d.name !== d.ip && d.ip, d.vendor].filter(Boolean).join(' · ')}</small>
+                    <strong dir="auto">{d.suggested_name || d.name || d.ip}</strong>
+                    <small dir="ltr">
+                      {[
+                        (d.suggested_name || d.name !== d.ip) && d.ip,
+                        d.manufacturer || (!d.model && d.vendor),
+                        d.model,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </small>
                   </span>
                 </label>
                 <button
@@ -124,6 +163,7 @@ function DiscoveryPicker({ l, time, explain, configure, review, selected, setSel
                   <Info size={17} />
                 </button>
                 <span className="z-discovery-identity" hidden={details !== d.ip}>
+                  <IdentityFacts device={d} l={l} />
                   <small dir="ltr">MAC: {d.mac || '—'}</small>
                   <small>
                     {l('יצרן כרטיס הרשת', 'Network adapter vendor')}: {d.vendor || l('לא ידוע', 'Unknown')}
@@ -185,6 +225,7 @@ export default function AddDevices({
   const [csvError, setCsvError] = useState('');
   const [keep, setKeep] = useState(true);
   const [manual, setManual] = useState({ ip: '', name: '' });
+  const preview = useAddressIdentity(mode === 'manual' ? manual.ip.trim() : '');
   const [selected, setSelected] = useState([]);
   const [category, setCategory] = useState(group || 'HOMEii');
   const [custom, setCustom] = useState('');
@@ -233,11 +274,13 @@ export default function AddDevices({
       for (const row of rows) {
         if (cancel.current) break;
         const ip = row.ip.trim();
+        const identity = review ? row : preview;
         try {
           const groupName = imported && keep && row.group ? row.group : target;
           const saved = await post('/engine/hosts', {
             ip,
             name: row.name.trim(),
+            ...(identity?.mac ? { observed_mac: identity.mac } : {}),
             group: groupName,
             location: imported && keep ? row.location : location.trim(),
             critical: imported && keep ? row.critical : critical,
@@ -343,7 +386,7 @@ export default function AddDevices({
                 try {
                   const result = await post('/engine/import-preview', { csv: await file.text() });
                   setCsv(result);
-                  setSelected(result.rows);
+                  setSelected(result.rows.map((row) => ({ ...row, name: row.name || row.suggested_name || '' })));
                 } catch (err) {
                   setCsvError(err.message);
                 } finally {
@@ -415,6 +458,9 @@ export default function AddDevices({
                         }
                       />
                     </label>
+                    {(d.manufacturer || d.model) && (
+                      <small dir="auto">{[d.manufacturer, d.model].filter(Boolean).join(' · ')}</small>
+                    )}
                     {imported && (
                       <div className="z-between">
                         <small>
@@ -484,10 +530,21 @@ export default function AddDevices({
                   disabled={busy}
                   maxLength={128}
                   value={manual.name}
-                  placeholder={l('אופציונלי', 'Optional')}
+                  placeholder={preview?.suggested_name || l('אופציונלי', 'Optional')}
                   onChange={(e) => setManual({ ...manual, name: e.target.value })}
                 />
               </label>
+              {(preview?.mac || preview?.hostname) && (
+                <div className="z-detected" role="status">
+                  <IdentityFacts device={preview} l={l} />
+                  {preview.vendor && (
+                    <small>
+                      {l('יצרן כרטיס הרשת', 'Network adapter vendor')} · <bdi>{preview.vendor}</bdi>
+                    </small>
+                  )}
+                  {preview.mac && <small dir="ltr">MAC · {preview.mac}</small>}
+                </div>
+              )}
             </>
           )}
           {imported && (

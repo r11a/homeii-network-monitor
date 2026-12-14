@@ -862,7 +862,7 @@ def vendor_from_mac(mac: str) -> str:
 def auto_category(name: str, vendor: str = "") -> str:
     n = f"{name or ''} {vendor or ''}".lower()
     mapping = [
-        ("iphone", "mobile"), ("ipad", "tablet"), ("android", "mobile"),
+        ("iphone", "mobile"), ("ipad", "tablet"), ("tablet", "tablet"), ("android", "mobile"),
         ("galaxy", "mobile"), ("pixel", "mobile"),
         ("lg", "tv"), ("samsung", "tv"), ("bravia", "tv"), ("tv", "tv"),
         ("hik", "camera"), ("cam", "camera"), ("reolink", "camera"), ("axis", "camera"),

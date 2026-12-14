@@ -22,10 +22,47 @@ const types = [
   [/wi[- ]?fi|access.point|wireless|\bap\b|אלחוט|נקוד. גישה/i, 'wifi'],
   [/cam|cctv|מצלמ/i, 'camera'],
   [/server|nas|שרת/i, 'server'],
-  [/switch|router|network|נתב|מתג|תקשורת|תשתיות/i, 'switch'],
+  [/switch|router|network|נתב|מתג|תקשורת|תשתיות|רשת/i, 'switch'],
   [/smart|iot|sensor|חכם|חייש/i, 'smart'],
-  [/pc\b|computer|desktop|laptop|workstation|מחשב|עמד/i, 'desktop'],
+  [/pc\b|computer|desktop|laptop|workstation|מחשב|עמד|מדיה|media/i, 'desktop'],
+  [/security|access control|אבטחה|בקרת כניסה/i, 'security'],
+  [/unidentified|לזיהוי/i, 'unidentified'],
 ];
+
+export function IdentityFacts({ device, l }) {
+  const sources = {
+    zabbix: 'Zabbix',
+    ha_mac: 'Home Assistant · MAC',
+    ha_ip: l('הצעה לפי IP ב־Home Assistant', 'Home Assistant · IP hint'),
+    interface_dns: 'DNS',
+    discovery_dns: 'DNS',
+  };
+  const fields = [
+    ['reported_name', l('שם מדווח', 'Reported name')],
+    ['hostname', l('שם מארח', 'Hostname')],
+    ['manufacturer', l('יצרן המכשיר', 'Device manufacturer')],
+    ['model', l('דגם', 'Model')],
+  ];
+  const distinct = new Set(fields.filter(([key]) => device[key]).map(([key]) => device.field_sources?.[key]));
+  const shared = distinct.size === 1 && sources[[...distinct][0]];
+  return (
+    <>
+      {shared && (
+        <small className="z-fact">
+          <span>{shared}</span>
+        </small>
+      )}
+      {fields.map(([key, label]) =>
+        device[key] ? (
+          <small className="z-fact" key={key}>
+            {label} · <bdi>{device[key]}</bdi> {!shared && <span>{sources[device.field_sources?.[key]]}</span>}
+          </small>
+        ) : null
+      )}
+      {device.private_mac && <small>{l('כתובת MAC פרטית', 'Locally administered MAC')}</small>}
+    </>
+  );
+}
 
 // Illustrations indicate the category, never a verified device model.
 export function Hardware({ name = '', device }) {
@@ -36,9 +73,11 @@ export function Hardware({ name = '', device }) {
     const variant = variants.findIndex((re) => re?.test(text));
     if (variant >= 0) key += '-' + variant;
   }
+  const Icon = key === 'security' ? ShieldCheck : key === 'unidentified' ? CircleHelp : Network;
+  const image = art[`./hardware/${key}.webp`];
   return (
-    <span className="z-art" aria-hidden="true">
-      {key ? <img alt="" src={art[`./hardware/${key}.webp`]} /> : <Network strokeWidth={1.25} />}
+    <span className="z-art" data-kind={key} aria-hidden="true">
+      {image ? <img alt="" src={image} /> : <Icon strokeWidth={1.25} />}
     </span>
   );
 }

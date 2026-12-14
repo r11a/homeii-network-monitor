@@ -85,6 +85,16 @@ with urllib.request.urlopen(urllib.request.Request(base + '/api/ha/dashboard',
         headers={'Authorization': 'Bearer ' + token})) as response:
     dashboard = json.load(response)
 assert any(d['device_id'] == 'zabbix-' + host['id'] for d in dashboard['devices'])
+assert 'identity_targets' not in dashboard
+from app.vendor_lookup import lookup_vendor
+assert lookup_vendor('c8:5c:e2:71:00:00') == 'SYNERGY SYSTEMS AND SOLUTIONS'
+assert lookup_vendor('8c:1f:64:af:a1:00') == 'DATA ELECTRONIC DEVICES, INC'
+identity_token = request('/api/engine/ha-token?identities=true', {})['token']
+headers = {'Authorization': 'Bearer ' + identity_token, 'Content-Type': 'application/json'}
+with urllib.request.urlopen(urllib.request.Request(base + '/api/ha/dashboard', headers=headers)) as response:
+    assert isinstance(json.load(response)['identity_targets'], dict)
+with urllib.request.urlopen(urllib.request.Request(base + '/api/ha/identities', data=b'{}', headers=headers)) as response:
+    assert json.load(response)['matched'] == 0
 try:
     urllib.request.urlopen(base + '/api/ha/dashboard')
     raise AssertionError('Unauthenticated integration access accepted')
