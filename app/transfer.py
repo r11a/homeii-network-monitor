@@ -17,7 +17,7 @@ from .zabbix import EngineError, device_labels
 
 MAX_BYTES = 16 * 1024 * 1024
 FORMAT = 'homeii-monitor/1'
-FIELDS = ('name', 'location', 'icon', 'critical', 'paused', 'notes', 'pinned')
+FIELDS = ('name', 'location', 'icon', 'critical', 'paused', 'notes', 'pinned', 'labels')
 CHOICES = {
     'theme': ('light', 'dark'), 'language': ('he', 'en'), 'layout': ('list', 'tiles'),
     'view': ('tiles', 'map', 'links'), 'first': ('categories', 'events'),
@@ -105,7 +105,7 @@ class Transfer:
         check(scope in ('all','settings','devices'))
         data = {'format': FORMAT, 'version': APP_VERSION, 'created': int(time.time())}
         if scope != 'devices':
-            data['settings'] = {'rules': self.desk.rules(), 'daily': self.daily()}
+            data['settings'] = {'rules': self.desk.rules(), 'daily': self.daily(), 'categories':self.desk.categories()}
             if appearance is not None:
                 data['settings']['appearance'] = preferences(appearance)
         if scope != 'settings':
@@ -157,7 +157,9 @@ class Transfer:
             return [], legacy_settings(package), True
         check(package['format'] == FORMAT and ('devices' in package or 'settings' in package))
         settings = package.get('settings', {})
-        check(isinstance(settings, dict) and not set(settings) - {'appearance','rules','daily'})
+        check(isinstance(settings, dict) and not set(settings) - {'appearance','rules','daily','categories'})
+        if 'categories' in settings:
+            self.desk.validate_categories(settings['categories'])
         if 'rules' in settings:
             self.desk.validate_rules(settings['rules'])
         if 'appearance' in settings:
@@ -168,6 +170,8 @@ class Transfer:
         check(isinstance(rows, list) and len(rows) <= 10000)
         seen = {}
         for row in rows:
+            if isinstance(row,dict):
+                row.setdefault('labels','')
             check(isinstance(row, dict) and set(row) - {'profile'} ==
                   {*FIELDS, 'mac', 'ip', 'group', 'parent_ip', 'manufacturer', 'model'})
             ip = row['ip']
@@ -200,7 +204,8 @@ class Transfer:
         observed = neighbors(self.core) if rows else {}
         addresses = Counter(d['ip'] for d in hosts)
         registered = defaultdict(set)
-        for host in hosts:
+        reserved = {d['ip'] for d in self.engine.archived.values()}
+        for host in [*hosts, *self.engine.archived.values()]:
             for value in (host.get('registered_mac'), (host.get('equipment') or {}).get('macaddress_a')):
                 if mac_address(value):
                     registered[mac_address(value)].add(host['ip'])
@@ -215,7 +220,7 @@ class Transfer:
             current = device_row(host, by_id, profiles) if host else None
             live = observed.get(ip, {}).get('mac','')
             known = current['mac'] if current else ''
-            if (addresses[ip] > 1 or (mac and (incoming[mac] > 1 or registered[mac] - {ip}))
+            if (ip in reserved or addresses[ip] > 1 or (mac and (incoming[mac] > 1 or registered[mac] - {ip}))
                     or len({v for v in (mac, live, known) if v}) > 1):
                 mode = 'conflict'
             elif host and (not host['managed'] or len(host['groups']) > 1):
@@ -275,6 +280,8 @@ class Transfer:
                     self.guard.profile(host['id'], row['profile'], {'devices':[host]})
             except EngineError as exc:
                 failures.append({'ip':row['ip'], 'reason':str(exc)})
+        if 'categories' in settings:
+            self.desk.categories(settings['categories'])
         if 'rules' in settings:
             self.desk.rules(settings['rules'])
         if 'daily' in settings:

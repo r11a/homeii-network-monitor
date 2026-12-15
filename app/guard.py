@@ -439,7 +439,7 @@ class Guard(Sources):
     def _addresses(self, db, source, known, rows, now, rules):
         # Passive, unique local observations only. Never infer a move from a name or vendor.
         by_mac = {r['mac']: ip for ip, r in rows.items()}
-        occupied = {d['ip'] for d in known.values()}
+        occupied = {d['ip'] for d in [*known.values(), *self.engine.archived.values()]}
         bindings = {}
         for host, d in known.items():
             if not d.get('managed') or d['status'] in ('paused', 'maintenance'):
@@ -457,6 +457,9 @@ class Guard(Sources):
                     else (rows.get(d['ip'], {}).get('mac') if d['status'] == 'online' else '')
                 )
             if mac:
+                observed = rows.get(d['ip'],{}).get('mac')
+                if observed and observed != mac:
+                    self._flag(db, source, rules, host, d['name'], 'identity_changed', 'local', now, True)
                 bindings.setdefault(mac, []).append((d, old))
         moved = set()
         for mac, entries in bindings.items():

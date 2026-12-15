@@ -68,6 +68,9 @@ class IncidentDesk:
                   accepted INTEGER, closed INTEGER, announced INTEGER DEFAULT 0, escalated INTEGER DEFAULT 0,
                   PRIMARY KEY(source,id));
                 CREATE INDEX IF NOT EXISTS engine_open ON engine_cases(source,closed);
+                CREATE TABLE IF NOT EXISTS engine_subjects(
+                  source TEXT, event TEXT, host TEXT, PRIMARY KEY(source,event,host));
+                CREATE INDEX IF NOT EXISTS engine_device_events ON engine_subjects(source,host,event);
                 CREATE TABLE IF NOT EXISTS engine_log(
                   seq INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, id TEXT, stamp INTEGER,
                   action TEXT, actor TEXT, detail TEXT, notify INTEGER);
@@ -79,6 +82,53 @@ class IncidentDesk:
     def source(self):
         return hashlib.sha256(self.engine.public_config()['url'].encode()).hexdigest()[:16]
 
+    def categories(self, value=None):
+        key = 'groups.' + self.source
+        if value is None:
+            return json.loads(self.core.get_setting(key, '[]'))
+        self.validate_categories(value)
+        self.core.set_setting(key, json.dumps(value, ensure_ascii=False))
+        return value
+
+    @staticmethod
+    def validate_categories(items):
+        import re
+        if not isinstance(items,list) or len(items)>10000:
+            raise EngineError('invalid_request')
+        seen = set()
+        for row in items:
+            if (not isinstance(row,dict) or set(row)!={'name','icon','tone','label'}
+                    or not all(isinstance(v,str) and len(v)<=255 and v==v.strip() and '\x00' not in v for v in row.values())
+                    or row['name'] in seen or len(row['label'])>80
+                    or not re.fullmatch('[a-z0-9-]{0,32}',row['icon'])
+                    or row['tone'] not in ('','rose','gold','iris','clay','slate')):
+                raise EngineError('invalid_request')
+            seen.add(row['name'])
+
+    def track(self, host, action, detail):
+        # Device writes have already succeeded in Zabbix. A journal failure must not invite a retry.
+        try:
+            with closing(self.core.db()) as db, db:
+                self.record(db, self.source, 'device-'+host, int(time.time()), action, detail=detail)
+        except Exception as exc:
+            logging.warning('Device journal unavailable (%s)', type(exc).__name__)
+
+    def timeline(self, host='', page=1, addresses=False):
+        params = [self.source]
+        where = ['l.source=?']
+        if host:
+            where.append("""(l.id=? OR g.host=? OR l.id IN
+                         (SELECT event FROM engine_subjects WHERE source=l.source AND host=?))""")
+            params.extend(['device-'+host,host,host])
+        if addresses:
+            where.append("(l.action IN ('move','address','added') OR (l.action='open' AND g.code IN ('ip_changed','identity_changed')))")
+        with closing(self.core.db()) as db:
+            rows = db.execute("""SELECT l.seq,l.id,l.stamp,l.action,l.actor,l.detail,g.code,m.old_ip,m.new_ip
+                FROM engine_log l LEFT JOIN guard_cases g ON l.source=g.source AND l.id='guard-'||g.id
+                AND g.id=CAST(substr(l.id,7) AS INTEGER) LEFT JOIN guard_moves m ON m.case_id=g.id
+                WHERE """+' AND '.join(where)+' ORDER BY l.seq DESC LIMIT 7 OFFSET ?', (*params,(page-1)*6)).fetchall()
+        return {'entries':[dict(r) for r in rows[:6]], 'more':len(rows)>6}
+
     def rules(self, value=None):
         key = 'desk.' + self.source
         if value is None:
@@ -89,11 +139,40 @@ class IncidentDesk:
 
     @staticmethod
     def validate_rules(value):
-        if (not isinstance(value, dict) or set(value) != set(DEFAULT_RULES) or type(value['enabled']) is not bool or
+        if (not isinstance(value, dict) or set(value) - {'priorities'} != set(DEFAULT_RULES) or type(value['enabled']) is not bool or
                 type(value['recovery']) is not bool or type(value['minutes']) is not int or
                 not 1 <= value['minutes'] <= 1440 or type(value['severity']) is not int or
                 not 0 <= value['severity'] <= 5):
             raise EngineError('invalid_request')
+
+        priorities = value.get('priorities', [])
+        if not isinstance(priorities, list) or len(priorities)>50:
+            raise EngineError('invalid_request')
+        for rule in priorities:
+            if (not isinstance(rule, dict) or set(rule)!={'group','tag','critical','severity'} or
+                    type(rule['critical']) is not bool or type(rule['severity']) is not int or
+                    not 0 <= rule['severity'] <= 5 or any(not isinstance(rule[k],str) or len(rule[k])>255
+                    for k in ('group','tag'))):
+                raise EngineError('invalid_request')
+
+    @staticmethod
+    def prioritize(events, devices, rules):
+        if not rules.get('priorities'):
+            return
+        hosts = {d['id']:d for d in devices}
+        for event in events:
+            for host in event.get('hostids',[]):
+                d = hosts.get(host)
+                if not d:
+                    continue
+                for rule in rules['priorities']:
+                    if rule['critical'] and not d.get('critical'):
+                        continue
+                    if rule['group'] and rule['group'] not in d['groups']:
+                        continue
+                    if rule['tag'] and rule['tag'].casefold() not in {t.strip().casefold() for t in d.get('labels','').split(',')}:
+                        continue
+                    event['severity'] = max(event['severity'], rule['severity'])
 
     @staticmethod
     def record(conn, source, key, stamp, action, actor='', detail='', notify=False):
@@ -105,6 +184,7 @@ class IncidentDesk:
             return
         now = int(time.time())
         source, rules = self.source, self.rules()
+        self.prioritize(snapshot['events'], snapshot.get('devices', []), rules)
         active = {e['id']: e for e in snapshot['events']}
         with closing(self.core.db()) as conn:
             missing = [r[0] for r in conn.execute(
@@ -118,6 +198,8 @@ class IncidentDesk:
                     if not old:
                         conn.execute('INSERT OR IGNORE INTO engine_cases(source,id,name,opened) VALUES(?,?,?,?)',
                                      (source, key, event['name'], event['since']))
+                        conn.executemany('INSERT OR IGNORE INTO engine_subjects VALUES(?,?,?)',
+                                         [(source, key, host) for host in event.get('hostids',[])])
                     if event['acknowledged'] and not (old and old['accepted']):
                         conn.execute('UPDATE engine_cases SET accepted=? WHERE source=? AND id=? AND accepted IS NULL',
                                      (now, source, key))

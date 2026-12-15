@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Bell, DatabaseBackup, Home, ListChecks, Monitor, Radar, Server, Users } from 'lucide-react';
 import { Hardware, Switcher } from './NetworkViews';
+import InventoryTools from './InventoryTools';
 import TransferPanel from './TransferPanel';
 import EngineOperations from './EngineOperations';
 import { IncidentRules } from './IncidentDesk';
@@ -9,6 +10,7 @@ export default function EngineSettings({
   l,
   config,
   connected,
+  groups, categories, time,
   discovery,
   language,
   setLanguage,
@@ -38,6 +40,7 @@ export default function EngineSettings({
   const [identities, setIdentities] = useState(false);
   const items = [
     ...(config?.configured ? [[Radar, 'discovery', l('גילוי התקנים', 'Discovery')]] : []),
+    ...(config?.configured ? [[ListChecks, 'inventory', l('קטגוריות וסל מחזור','Categories and bin')]] : []),
     [Monitor, 'appearance', l('תצוגה ושפה', 'Appearance')],
     [Bell, 'notifications', l('התראות', 'Notifications')],
     [Server, 'engine', l('מנוע הניטור', 'Monitoring engine')],
@@ -73,6 +76,7 @@ export default function EngineSettings({
           ))}
         </div>
         <div className="z-stack">
+          {active==='inventory' && <InventoryTools {...{l,groups,categories,busy,act,post,time}}/>}
           {active === 'appearance' && (
             <section className="z-section z-stack">
               <h2>{l('תצוגה ושפה', 'Appearance')}</h2>
@@ -320,7 +324,7 @@ export default function EngineSettings({
           )}
           {active === 'notifications' && (
             <>
-              <IncidentRules {...{ l, post, act, busy }} />
+              <IncidentRules groups={groups} {...{ l, post, act, busy }} />
               <section className="z-section">
                 <Hardware name="desktop" />
                 <h2>{l('התראות בדפדפן', 'Browser notifications')}</h2>

@@ -229,6 +229,19 @@ def equipment_links(devices):
     return links
 
 
+def confidence(d):
+    """Strength of the identity match, not a probability of the inferred product type."""
+    if d.get('identity_changed') or d.get('video_conflict'):
+        return 'conflict'
+    sources = set(d.get('field_sources', {}).values())
+    if d.get('mac') and ('ha_mac' in sources or d.get('video_protocol') or
+                          ('zabbix' in sources and d.get('identity') == 'local_neighbor')):
+        return 'matched'
+    if d.get('mac') or d.get('hostname') or 'zabbix' in sources:
+        return 'partial'
+    return 'address'
+
+
 def proposal(d):
     changes = {}
     candidate = ''
@@ -250,7 +263,7 @@ def proposal(d):
         ('HA', sources & {'ha_mac','ha_ip'}), ('DNS', d['hostname']),
         ('Zabbix', 'zabbix' in sources), ('HOMEii', 'manual' in sources), ('MAC', d['vendor'])] if present)
     return {**{k:d[k] for k in ('id','ip','name','mac','groups','manufacturer','vendor','model','identity_changed')},
-            'changes':changes, 'candidate':candidate, 'source':', '.join(filter(None,[source,*d.get('video_sources',[])])),
+            'confidence':confidence(d), 'changes':changes, 'candidate':candidate, 'source':', '.join(filter(None,[source,*d.get('video_sources',[])])),
             'conflict':conflict, 'uncategorized':default_group(d['groups']),
             'alternative':alternative, 'estimated':not bool(d['suggested_group']),
             'video_hint':clue,
@@ -330,6 +343,7 @@ def resolve(device, core, rows, hints):
 
 
 def display_identity(device):
+    device['confidence'] = confidence(device)
     # Operator corrections are for display/search, never evidence for hardware matching.
     if not device.get('identity_changed'):
         for key, value in device.get('manual_identity', {}).items():

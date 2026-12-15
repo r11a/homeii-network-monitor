@@ -1,3 +1,4 @@
+import { confidenceLabel } from './NetworkViews';
 import { useEffect, useState } from 'react';
 import { ArrowDown, ChevronUp, Network, Trash2 } from 'lucide-react';
 import { api } from './api';
@@ -448,7 +449,7 @@ export function IdentityReview({ l, post, busy, setBusy, explain, refresh, openD
                         .join(' · ')}
                     </strong>
                     <small>
-                      {[d.ip, d.manufacturer || d.vendor, d.model, d.source, state].filter(Boolean).join(' · ')}
+                      {[d.ip, d.manufacturer || d.vendor, d.model, d.source, confidenceLabel(d.confidence,l), state].filter(Boolean).join(' · ')}
                     </small>
                     {d.alternative && (
                       <small>
@@ -596,6 +597,7 @@ export function DeviceEditor({
   pause,
   clone,
   remove,
+  trash,
   reviewed,
   recheck,
   post,
@@ -676,7 +678,7 @@ export function DeviceEditor({
     e.preventDefault();
     const data = new FormData(e.currentTarget);
     const changes = {};
-    for (const key of ['name', 'ip', 'location', 'icon', 'parent','notes']) {
+    for (const key of ['name', 'ip', 'location', 'icon', 'parent','notes','labels']) {
       if (data.has(key) && data.get(key).trim() !== (device[key] || '')) changes[key] = data.get(key).trim();
     }
     for (const key of ['manufacturer', 'model']) {
@@ -702,7 +704,7 @@ export function DeviceEditor({
                     ? explain(feedback)
                     : conflict
                       ? l('סתירה בזיהוי · בדקו את הפרטים ידנית', 'Identity conflict · verify manually')
-                      : [result?.manufacturer || result?.vendor, result?.model, result?.source]
+                      : [result?.manufacturer || result?.vendor, result?.model, result?.source, confidenceLabel(result?.confidence,l)]
                           .filter(Boolean)
                           .join(' · ') || l('לא נמצא זיהוי ודאי', 'No confirmed identity')}
               </strong>
@@ -828,6 +830,7 @@ export function DeviceEditor({
               <input type="checkbox" name="pinned" defaultChecked={device.pinned} />
               {l('נעיצה','Pin to top')}
             </label>
+            <input name="labels" maxLength={255} defaultValue={device.labels || ''} aria-label={l('תגיות','Tags')} placeholder={l('תגיות מופרדות בפסיק','Tags, comma-separated')}/>
             <input name="notes" maxLength={255} defaultValue={device.notes || ''} aria-label={l('הערות','Notes')} placeholder={l('הערות','Notes')}/>
           </div>
         </div>
@@ -842,12 +845,12 @@ export function DeviceEditor({
           </button>
         </div>
       </form>
-      <RemoveDevice {...{ device, busy, l, remove }} />
+      <RemoveDevice {...{ device, busy, l, remove, trash }} />
     </>
   );
 }
 
-export function RemoveDevice({ device, l, remove, busy }) {
+export function RemoveDevice({ device, l, remove, trash, busy }) {
   const [value, setValue] = useState('');
   if (!device.managed) return null;
   return (
@@ -855,6 +858,8 @@ export function RemoveDevice({ device, l, remove, busy }) {
       <summary>
         <Trash2 size={14} /> {l('מחיקת התקן', 'Delete device')}
       </summary>
+      <button type="button" disabled={busy} onClick={trash}><Trash2 size={15}/>{l('העברה לסל המחזור','Move to recycle bin')}</button>
+      <small>{l('שחזור דרך הגדרות ← קטגוריות וסל מחזור','Restore in Setup → Categories and bin')}</small>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -1003,6 +1008,7 @@ export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBu
           <option value="group">{l('קטגוריה', 'Category')}</option>
           <option value="manufacturer">{l('יצרן', 'Manufacturer')}</option>
           <option value="model">{l('דגם', 'Model')}</option>
+          <option value="labels">{l('תגיות','Tags')}</option>
           <option value="location">{l('מיקום', 'Location')}</option>
           <option value="critical">{l('חשיבות קריטית', 'Critical priority')}</option>
           <option value="pinned">{l('נעיצה','Pin to top')}</option>

@@ -885,3 +885,30 @@ it('opens discovery when the connection finishes loading after setup opens', asy
   ready({ configured: true, active: true });
   expect(await screen.findByRole('button', { name: 'Show discovered devices' })).toBeTruthy();
 });
+
+it('opens address history for the selected host and shows an observed move', async()=>{
+  const original=api.getMockImplementation();
+  api.mockImplementation(async(path,options)=>{
+    if(path.startsWith('/engine/timeline?')) return {entries:path.includes('addresses=true')?
+      [{seq:8,action:'open',code:'ip_changed',stamp:123,detail:'192.0.2.4 → 192.0.2.5'}]:[]};
+    return original(path,options);
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:/Camera/}));
+  fireEvent.click(screen.getByText('Timeline'));
+  fireEvent.click(screen.getByText('Address history'));
+  expect(await screen.findByText('New address detected')).toBeTruthy();
+  expect(api.mock.calls.some(([url])=>url.includes('timeline?host=42&page=1&addresses=true'))).toBe(true);
+});
+
+it('restores from the inventory bin using the exact listed host',async()=>{
+  const original=api.getMockImplementation();
+  api.mockImplementation(async(path,opts)=>path==='/engine/recycle-bin'?{rows:[{id:'7',ip:'192.0.2.7',name:'Lab 7'}]}:original(path,opts));
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Setup'}));
+  fireEvent.click(await screen.findByText('Categories and bin'));
+  fireEvent.click(screen.getByText('Recycle bin'));
+  fireEvent.click(await screen.findByText('Restore'));
+  expect(await screen.findByText('Device restored')).toBeTruthy();
+  expect(api).toHaveBeenCalledWith('/engine/recycle-bin/7',{method:'POST',body:JSON.stringify({action:'restore',confirm:'192.0.2.7'})});
+});

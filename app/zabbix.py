@@ -16,7 +16,7 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler
 import uuid
 
-from .device_identity import RegistryHints
+from .device_identity import RegistryHints, mac_address
 from .video_signals import VideoSignals
 
 
@@ -96,7 +96,7 @@ def interval_seconds(delay) -> int:
     return max(1, int(match[1]) * {'': 1, 's': 1, 'm': 60, 'h': 3600, 'd': 86400}[match[2]])
 
 
-LABEL_FIELDS = {'icon': 32, 'manufacturer': 128, 'model': 128, 'notes': 255}
+LABEL_FIELDS = {'labels': 255, 'icon': 32, 'manufacturer': 128, 'model': 128, 'notes': 255}
 
 
 def device_labels(payload):
@@ -176,6 +176,7 @@ class Engine:
         self.directory = directory
         self.lock = threading.RLock()
         self.cached = None
+        self.archived = {}
         self.attempted = 0.0
         self.histories = {}
         self.identities = RegistryHints()
@@ -201,6 +202,7 @@ class Engine:
             os.replace(temporary, self.config_path)
             self.cached = None; self.attempted = 0; self.histories.clear()
             self.identities.clear()
+            self.archived.clear()
 
     def public_config(self):
         config = self.config()
@@ -262,13 +264,20 @@ class Engine:
                     triggers = client.call('trigger.get', {'triggerids': list({p['objectid'] for p in problems[start:start+500]}),
                         'output': ['triggerid'], 'selectHosts': ['hostid']})
                     trigger_hosts.update({t['triggerid']: [h['hostid'] for h in t.get('hosts', [])] for t in triggers})
-                devices = []
+                devices, archived = [], {}
                 for host in hosts:
                     probes = by_host.get(host['hostid'], {})
                     ping = probes.get('icmpping', {})
                     interfaces = sorted(host.get('interfaces', []), key=lambda x: (x.get('main') != '1', x.get('type') != '1'))
                     interface = interfaces[0] if interfaces else {}
                     tags = {t['tag']: t['value'] for t in host.get('tags', [])}
+                    marker = re.fullmatch(r'(\d{1,12}):([01])', tags.get('homeii.trash',''))
+                    if (marker and host.get('status') == '1' and re.fullmatch(r'homeii-[a-f0-9]{32}', host['host'])):
+                        archived[host['hostid']] = {
+                            'id':host['hostid'], 'name':host.get('name') or host['host'], 'ip':interface.get('ip',''),
+                            'stamp':int(marker[1]), 'paused':marker[2]=='1', 'parent':tags.get('homeii.parent',''),
+                            'registered_mac':tags.get('homeii.mac','') or (host.get('inventory') or {}).get('macaddress_a','')}
+                        continue
                     devices.append({'id': host['hostid'], 'name': host.get('name') or host['host'],
                         'equipment': host.get('inventory') or {},
                         'hostname': interface.get('dns') or tags.get('homeii.hostname', ''),
@@ -285,6 +294,7 @@ class Engine:
                                   [g['name'] for g in host.get('hostgroups', [])],
                         'category_override': bool(tags.get('homeii.category')),
                         'icon': tags.get('homeii.icon', ''),
+                        'labels': tags.get('homeii.labels',''),
                         'notes': tags.get('homeii.notes', ''), 'pinned': tags.get('homeii.pinned') == '1',
                         'manual_identity': {k: tags['homeii.' + k] for k in ('manufacturer', 'model')
                                             if tags.get('homeii.' + k)},
@@ -301,6 +311,8 @@ class Engine:
                 events = [{'id': p['eventid'], 'name': p['name'], 'severity': int(p['severity']), 'since': int(p['clock']),
                            'acknowledged': p.get('acknowledged') == '1', 'suppressed': p.get('suppressed') == '1',
                            'hostids': trigger_hosts.get(p['objectid'], [])} for p in problems]
+                self.archived = archived
+                events = [e for e in events if not e['hostids'] or not all(i in archived for i in e['hostids'])]
                 self.cached = {'devices': devices, 'events': events, 'updated_at': now, 'stale': False, 'error': '',
                                'events_truncated': truncated, 'engine': 'zabbix'}
             except EngineError as exc:
@@ -367,7 +379,7 @@ class Engine:
                    (state == 'affected' and d['id'] in affected)) and
                    (group is None or group in (d['groups'] or [''])) and
                    (not needle or needle in ' '.join([d['name'], d['ip'], d['location'], *d['groups'],
-                    *(d.get(key, '') for key in ('hostname','reported_name','manufacturer','model','vendor','mac','notes'))]).casefold())]
+                    *(d.get(key, '') for key in ('hostname','reported_name','manufacturer','model','vendor','mac','notes','labels'))]).casefold())]
         rank = {'offline': 0, 'unknown': 1, 'maintenance': 2, 'paused': 3, 'online': 4}
         devices.sort(key=lambda d: (not d.get('pinned'), not d['critical'], rank[d['status']], d['name'].casefold(), d['id']))
         page = max(1, int(page)); limit = max(1, min(100, int(limit)))
@@ -446,6 +458,62 @@ class Engine:
             self.histories[cache_key] = result
             return result
 
+    def available(self, hosts, ip, mac='', exclude=''):
+        mac = mac_address(mac)
+        for d in [*hosts, *self.archived.values()]:
+            if d['id'] == exclude:
+                continue
+            if d['ip'] == ip or (mac and mac in (mac_address(d.get('registered_mac')),
+                    mac_address((d.get('equipment') or {}).get('macaddress_a')))):
+                if d['id'] in self.archived:
+                    raise EngineError('device_in_bin')
+                raise EngineError('duplicate_address' if d['ip'] == ip else 'identity_changed')
+
+    def recycle(self, hostid, payload, observed):
+        with self.lock:
+            snapshot = self.snapshot(force=True)
+            if snapshot['stale']:
+                raise EngineError('engine_unavailable')
+            active = {d['id']:d for d in snapshot['devices']}
+            action = payload.get('action')
+            if action not in ('trash','restore','purge'):
+                raise EngineError('invalid_request')
+            d = (active if action=='trash' else self.archived).get(hostid)
+            if not d or not d.get('managed', True):
+                raise EngineError('host_not_found')
+            if not d['ip'] or payload.get('confirm') != d['ip']:
+                raise EngineError('confirmation_required')
+            if action != 'restore' and any(n.get('parent') == hostid for n in [*active.values(), *self.archived.values()]):
+                raise EngineError('linked_host')
+            client = self.client()
+            if action == 'purge':
+                client.call('host.delete', [hostid])
+            else:
+                if action == 'restore':
+                    if d['parent'] and d['parent'] not in active:
+                        raise EngineError('invalid_parent')
+                    mac = mac_address(d['registered_mac'])
+                    live = observed.get(d['ip'],{}).get('mac')
+                    if mac and ((live and live != mac) or any(ip != d['ip'] and v['mac']==mac for ip,v in observed.items())):
+                        raise EngineError('identity_changed')
+                    self.available(active.values(), d['ip'], live or mac, hostid)
+                existing = client.call('host.get', {'hostids':[hostid], 'output':['hostid'], 'selectTags':'extend'})
+                if not existing:
+                    raise EngineError('host_not_found')
+                tags = [{'tag':t['tag'], 'value':t['value']} for t in existing[0].get('tags', [])
+                        if t['tag'] != 'homeii.trash' and str(t.get('automatic','0'))=='0']
+                if action == 'trash':
+                    tags.append({'tag':'homeii.trash','value':f"{int(time.time())}:{int(d['paused'])}"})
+                client.call('host.update', {'hostid':hostid, 'status':int(action=='trash' or d['paused']), 'tags':tags})
+            self.attempted = 0
+            self.histories.clear()
+            self.track(hostid, action, d['ip'])
+            return {'ok':True}
+
+    def track(self, host, action, detail):
+        if hasattr(self, 'desk'):
+            self.desk.track(host, action, detail)
+
     def add_host(self, payload, identity=None):
         try: ip = str(ipaddress.ip_address(str(payload.get('ip', '')).strip()))
         except ValueError: raise EngineError('invalid_ip') from None
@@ -462,11 +530,7 @@ class Engine:
         with self.lock:
             snapshot = self.snapshot(force=True)
             if snapshot['stale']: raise EngineError(snapshot['error'])
-            if any(d['ip'] == ip for d in snapshot['devices']): raise EngineError('duplicate_address')
-            if identity.get('video_protocol') and identity.get('mac') and any(
-                d.get('registered_mac') == identity['mac'] for d in snapshot['devices']
-            ):
-                raise EngineError('identity_changed')
+            self.available(snapshot['devices'], ip, identity.get('mac'))
             client = self.client()
             groupid = host_group(client, group)
             templates = client.call('template.get', {'filter': {'host': ['ICMP Ping']}, 'output': ['templateid']})
@@ -478,6 +542,7 @@ class Engine:
                 'tags': identity_tags + [{'tag': 'homeii.priority', 'value': 'critical' if payload.get('critical') is True else 'normal'},
                          {'tag': 'homeii.location', 'value': str(payload.get('location', ''))[:255]}]})
             self.attempted = 0
+            self.track(result['hostids'][0], 'added', ip)
             return {'id': result['hostids'][0], 'name': name, 'ip': ip, 'groups': [group]}
 
     def update_host(self, hostid, payload, *, verified_mac=None):
@@ -514,8 +579,7 @@ class Engine:
                 if not device['managed']: raise EngineError('external_host')
                 try: ip = str(ipaddress.ip_address(str(payload['ip']).strip()))
                 except ValueError: raise EngineError('invalid_ip') from None
-                if any(d['id'] != hostid and d['ip'] == ip for d in devices.values()):
-                    raise EngineError('duplicate_address')
+                self.available(devices.values(), ip, verified_mac, hostid)
                 interfaces = hosts[0].get('interfaces', [])
                 if not interfaces or not any(i.get('ip') == device['ip'] and i.get('useip') == '1' for i in interfaces):
                     raise EngineError('invalid_ip')
@@ -560,6 +624,13 @@ class Engine:
                 update['groups'] = [{'groupid': host_group(client, group)}]
             client.call('host.update', update)
             self.attempted = 0
+            if moved:
+                self.track(hostid, 'move' if verified_mac else 'address', device['ip']+' → '+ip)
+            if 'paused' in payload:
+                self.track(hostid, 'pause' if payload['paused'] else 'resume', device['ip'])
+            changed = sorted(set(payload) & {'name','location','icon','manufacturer','model','category','group','notes','labels','pinned','critical','parent'})
+            if changed:
+                self.track(hostid, 'edit', ', '.join(changed))
             self.histories.clear()
             return {'ok': True}
 
@@ -570,8 +641,9 @@ class Engine:
             device = next((d for d in snapshot['devices'] if d['id'] == hostid), None)
             if not device or not device['managed']: raise EngineError('external_host')
             if not device['ip'] or payload.get('confirm') != device['ip']: raise EngineError('confirmation_required')
-            if any(d.get('parent') == hostid for d in snapshot['devices']): raise EngineError('linked_host')
+            if any(d.get('parent') == hostid for d in [*snapshot['devices'], *self.archived.values()]): raise EngineError('linked_host')
             self.client().call('host.delete', [hostid])
+            self.track(hostid, 'purge', device['ip'])
             self.attempted = 0
             self.histories.clear()
             return {'ok': True}
@@ -632,7 +704,7 @@ class Engine:
             'selectDServices': ['ip', 'dns', 'status', 'lastup'], 'limit': 10001})
         snapshot = self.snapshot()
         if snapshot['stale']: raise EngineError(snapshot['error'])
-        existing = {d['ip'] for d in snapshot['devices']}
+        existing = {d['ip'] for d in [*snapshot['devices'], *self.archived.values()]}
         devices = {}
         for host in found:
             for service in host.get('dservices', []):

@@ -88,6 +88,15 @@ function ManufacturerMark({ name, l, edit }) {
   );
 }
 
+export function confidenceLabel(match, l) {
+  return ({
+    matched:l('התאמת זהות חזקה','Strong identity match'),
+    partial:l('זיהוי חלקי','Partial match'),
+    address:l('כתובת בלבד','Address only'),
+    conflict:l('זיהוי סותר','Conflicting evidence'),
+  })[match];
+}
+
 export function IdentityFacts({ device, l, admin = false }) {
   const sources = {
     zabbix: 'Zabbix',
@@ -123,6 +132,7 @@ export function IdentityFacts({ device, l, admin = false }) {
   const shared = distinct.size === 1 && origin([...distinct][0]);
   return (
     <>
+      {device.confidence && <small className="z-fact">{confidenceLabel(device.confidence,l)}</small>}
       {device.manufacturer && admin && (
         <ManufacturerMark key={device.manufacturer} name={device.manufacturer} edit={admin} l={l} />
       )}
@@ -247,11 +257,11 @@ export function Categories({
   setView,
   groupName,
   openDevice,
+  groups = snapshot?.groups || [],
   categoryPage = 1,
   setCategoryPage,
 }) {
   const counts = snapshot?.counts;
-  const groups = snapshot?.groups || [];
   const size = 6;
   const current = Math.min(categoryPage, Math.max(1, Math.ceil(groups.length / size)));
   const map = view === 'map' && groups.length > 0 && groups.length <= 6;
@@ -288,6 +298,7 @@ export function Categories({
             return (
               <button
                 key={group.name}
+                data-tone={group.tone}
                 className={`z-category z-${tone}`}
                 onClick={() => open(group.name)}
                 style={map ? { '--row': row, '--col': i % 2 ? 3 : 1 } : undefined}

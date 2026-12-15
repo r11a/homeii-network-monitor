@@ -114,6 +114,11 @@ if not os.environ.get('REQUIRE_PERSISTED'):
     restored = next(d for d in request('/api/engine/devices')['devices'] if d['ip']=='127.0.0.3')
     assert request('/api/engine/categories/check', {'group':'Lab'})['queued'] >= 1
     assert restored['parent']==host['id'] and restored['notes']=='CI restore' and restored['pinned']
+    bin_path = '/api/engine/recycle-bin'
+    for action in ('trash','restore'):
+        assert request(bin_path+'/'+restored['id'], {'action':action,'confirm':'127.0.0.3'})['ok']
+        assert bool(request(bin_path)['rows']) == (action=='trash')
+    assert request('/api/engine/devices?focus='+restored['id'])['focused']['notes']=='CI restore'
     assert request('/api/engine/hosts/'+restored['id']+'/delete', {'confirm':'127.0.0.3'})['ok']
 else:
     assert any(f['kind']=='before' for f in request('/api/engine/transfer/status', {})['files'])

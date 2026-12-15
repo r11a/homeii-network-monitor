@@ -1,4 +1,6 @@
 import { CategoryPicker, DeviceIconPicker, IconPreferences } from './EquipmentArt';
+import { orderedGroups } from './InventoryTools';
+import Timeline from './Timeline';
 import EngineOperations from './EngineOperations';
 import GuardCenter, { DeviceServices } from './GuardCenter';
 import AddDevices from './AddDevices';
@@ -41,6 +43,7 @@ const labels = {
   maintenance: ['בתחזוקה', 'Maintenance'],
 };
 const errors = {
+  device_in_bin: ['ההתקן שמור בסל המחזור. פתחו הגדרות ← קטגוריות וסל מחזור כדי לשחזר.','Device in recycle bin. Restore it from Setup → Categories and bin.'],
   invalid_backup: ['קובץ או פורמט גיבוי לא תקין.', 'Invalid or incompatible backup.'],
   backup_changed: ['המלאי או ההגדרות השתנו. טענו שוב את התצוגה המקדימה.', 'Inventory or settings changed. Preview again.'],
   backup_storage: ['לא ניתן לקרוא או לכתוב את הגיבוי. בדקו מקום פנוי והרשאות.', 'Backup storage unavailable. Check free space and permissions.'],
@@ -492,7 +495,9 @@ export default function ZabbixWorkspace() {
     }
     seenEvents.current = { ids, seq: feed?.at(-1)?.seq || 0 };
   }, [snapshot, stale, notifications, events]);
-  const groups = snapshot?.groups || [];
+  const categories = snapshot?.categories || [];
+  const groups = orderedGroups(snapshot?.groups || [], categories);
+  const styles = new Map(categories.map(g=>[g.name,g]));
   const devices = snapshot?.inventoryKey === inventoryKey ? snapshot.devices : [];
   const selected =
     modal?.device &&
@@ -500,7 +505,7 @@ export default function ZabbixWorkspace() {
       (snapshot?.focused?.id === focus
         ? snapshot.focused
         : { ...modal.device, status: 'unknown', latency_ms: null, loss_percent: null }));
-  const groupName = (name) => name || l('ללא קטגוריה', 'Ungrouped');
+  const groupName = (name) => styles.get(name)?.label || name || l('ללא קטגוריה', 'Ungrouped');
   function saveProfile(prefs) {
     localStorage.setItem(profileKey, JSON.stringify(prefs));
     setProfile(prefs);
@@ -605,7 +610,7 @@ export default function ZabbixWorkspace() {
     );
   return (
     <div className={rootClass} dir={language === 'he' ? 'rtl' : 'ltr'}>
-      <IconPreferences.Provider value={profile}>
+      <IconPreferences.Provider value={{...Object.fromEntries(categories.filter(c=>c.icon).map(c=>['icon.'+c.name,c.icon])),...profile}}>
       <header className="z-top">
         <div className="z-navigation-start">
           {trail.length > 0 && (
@@ -739,7 +744,7 @@ export default function ZabbixWorkspace() {
               }
               setReload(n=>n+1);
             }}
-            {...{setBusy, explain}}
+            {...{setBusy, explain, groups, categories, time}}
             discovery={discovery}
             connected={Boolean(snapshot?.updated_at && !stale && config?.active)}
             {...{
@@ -869,7 +874,7 @@ export default function ZabbixWorkspace() {
                   {groups.length > 0 && (
                     <div className="z-stack z-home-categories" style={{ order: profile.first === 'events' ? 1 : 0 }}>
                       <Categories
-                        {...{ snapshot, stale, l, view, setView, groupName, categoryPage, setCategoryPage }}
+                        {...{ snapshot, groups, stale, l, view, setView, groupName, categoryPage, setCategoryPage }}
                         openDevice={openDevice}
                         open={(name) => navigate('devices', name)}
                       />
@@ -877,6 +882,7 @@ export default function ZabbixWorkspace() {
                   )}
                 </>
               )}
+              {tab==='events' && canAcknowledge && <button className="z-open-log" onClick={()=>setModal({timeline:true})}>{l('ציר זמן','Timeline')}</button>}
               {snapshot && (tab === 'control' || tab === 'events') && (
                 <Incidents
                   key={tab}
@@ -939,6 +945,9 @@ export default function ZabbixWorkspace() {
           </form>
         </Modal>
       )}
+      {modal?.timeline && canAcknowledge && <Modal wide title={l('ציר זמן','Timeline')} l={l} close={close}>
+        <Timeline {...{time,l,reload}}/>
+      </Modal>}
       {modal?.profile && (
         <Modal title={l('התצוגה שלי', 'My view')} close={close} l={l}>
           <form
@@ -1032,6 +1041,7 @@ export default function ZabbixWorkspace() {
               ['overview',l('סקירה','Overview')],
               ['identity',l('זיהוי','Identity')],
               ['services',l('שירותים ומדדים','Services and metrics')],
+              ...(canAcknowledge ? [['timeline',l('ציר זמן','Timeline')]] : []),
               ...(admin ? [['edit',l('עריכת התקן','Edit device')]] : []),
             ]}/>
             {operator && panel==='overview' && (
@@ -1058,6 +1068,7 @@ export default function ZabbixWorkspace() {
               setModal(prev=>({...prev, editing:true, recheck:(prev.recheck||0)+1}));
               setPanel('edit');
             }} edit={()=>setPanel('edit')}/>}
+          {panel==='timeline' && canAcknowledge && <Timeline key={selected.id} host={selected.id} {...{time,l,reload}}/>}
           {panel==='services' && <div className="z-device-services">
             <DeviceServices key={selected.id} device={selected} {...{ l, language, time, post, act, busy, reload, stale }} admin={admin} />
             <Telemetry device={selected} admin={admin} {...{ l, stale, post, explain }} />
@@ -1075,6 +1086,7 @@ export default function ZabbixWorkspace() {
                 if(await act(()=>post('/engine/hosts/'+selected.id+'/update',changes),message)) close();
               }}
               pause={()=>act(()=>post('/engine/hosts/'+selected.id+'/update',{paused:!selected.paused}),l('הניטור עודכן','Monitoring updated'))}
+              trash={async()=>{if(await act(()=>post('/engine/recycle-bin/'+selected.id,{action:'trash',confirm:selected.ip}),l('הועבר לסל המחזור בהגדרות','Moved to recycle bin in Setup')))close();}}
               remove={async confirm=>{if(await act(()=>post('/engine/hosts/'+selected.id+'/delete',{confirm}),l('ההתקן נמחק','Device deleted')))close();}} />}
           </div>}
         </Modal>

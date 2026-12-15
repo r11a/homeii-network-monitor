@@ -932,3 +932,37 @@ def test_relay_never_dates_unstamped_archives_as_live_and_revocation_hides_site(
         g.branch(
             key['id'], {'stamp': now, 'online': 1, 'offline': 0, 'unknown': 0, 'issues': 0, 'total': 1}, now
         )
+
+
+def test_timeline_distinguishes_observed_and_approved_moves_and_detects_replacement(stack, monkeypatch):
+    g = guard(stack)
+    row = {'ip':stack.host['ip'], 'mac':'00:11:22:33:44:55'}
+    monkeypatch.setattr(core,'read_proc_arp',lambda:[row])
+    g.observe(stack.snap)
+    row['mac']='00:11:22:33:44:88'
+    g.observe(stack.snap)
+    assert g.dashboard(stack.snap)['findings'][0]['code']=='identity_changed'
+    row['ip']='192.0.2.99'
+    row['mac']='00:11:22:33:44:55'
+    g.observe(stack.snap)
+    g.desk.track('42','move','192.0.2.2 → 192.0.2.99')
+    g.desk.track('43','added','192.0.2.90')
+    path='/api/engine/timeline?host=42&addresses=true'
+    rows=stack.client.get(path).json()['entries']
+    assert [r['action'] for r in rows]==['move','open','open']
+    assert rows[1]['new_ip']=='192.0.2.99'
+    stack.actor['role']='viewer'
+    assert stack.client.get(path).status_code==403
+    assert stack.client.get('/api/engine/recycle-bin').status_code==403
+
+
+def test_shared_categories_versioned_and_portable(stack):
+    path='/api/engine/categories'
+    rows=[{'name':'Cameras','label':'שער','tone':'iris','icon':'dome'}]
+    assert stack.client.post(path,json={'previous':[], 'items':rows}).json()['items']==rows
+    assert stack.client.post(path,json={'previous':[], 'items':[]}).status_code==400
+    assert stack.client.post(path,json={'previous':rows,'items':rows*2}).status_code==400
+    cfg=stack.client.post('/api/engine/transfer/export',json={'scope':'settings'}).json()
+    assert cfg['settings']['categories']==rows
+    stack.actor['role']='user'
+    assert stack.client.post(path,json={'previous':rows,'items':[]}).status_code==403

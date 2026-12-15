@@ -219,3 +219,16 @@ def test_inventory_and_incident_load_with_5000_synthetic_devices(tmp_path):
     result=engine.inventory(group='Lab',page=4,limit=12,focus='4999')
     assert result['focused']['id']=='4999' and result['total']==5000 and len(result['devices'])==12
     assert result['groups'][0]['affected']==1000
+
+
+def test_notification_priorities_scope_and_only_raise_severity(journal):
+    rules = {**journal.rules(), 'priorities':[{'group':'Lab','critical':True,'tag':'Gate','severity':4}]}
+    journal.rules(rules)
+    data = example()
+    data['devices'][0].update(critical=True,labels='gate,front')
+    data['devices'][1].update(critical=True,labels='other')
+    journal.prioritize(data['events'],data['devices'],rules)
+    assert [e['severity'] for e in data['events']] == [4,2,3]
+    rules['priorities'][0]['severity'] = -1
+    with pytest.raises(EngineError):
+        journal.rules(rules)

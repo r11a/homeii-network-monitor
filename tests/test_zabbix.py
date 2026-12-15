@@ -48,6 +48,29 @@ class EngineTests(unittest.TestCase):
         self.engine = zabbix.Engine(Path(self.tmp.name))
         self.engine.save_config(self.config)
 
+    def test_recycle_reserves_ip_and_mac_and_keeps_host_and_prior_state(self):
+        host = self.hosts[0]
+        host.update(host=self.z.host_key('192.0.2.4'), status='1',
+                    tags=[{'tag':'homeii.mac','value':'00:11:22:33:44:55'},{'tag':'custom','value':'kept'}])
+        args = {'action':'trash','confirm':'192.0.2.4'}
+        self.engine.recycle('42', args, {})
+        update = self.calls[-1][0]['params']
+        host['tags'] = update['tags']
+        self.assertEqual(self.engine.snapshot(force=True)['devices'], [])
+        self.assertTrue(self.engine.archived['42']['paused'])
+        for ip in ('192.0.2.4','192.0.2.10'):
+            with self.assertRaisesRegex(self.z.EngineError, 'device_in_bin'):
+                self.engine.add_host({'ip':ip}, {'mac':'00:11:22:33:44:55'})
+        args['action']='restore'
+        with self.assertRaisesRegex(self.z.EngineError,'identity_changed'):
+            self.engine.recycle('42', args, {'192.0.2.4':{'mac':'00:11:22:33:44:88'}})
+        self.engine.recycle('42', args, {})
+        restore = self.calls[-1][0]['params']
+        self.assertEqual(restore['hostid'],'42')
+        self.assertEqual(restore['status'],1)
+        self.assertEqual(restore['tags'],update['tags'][:-1])
+        self.assertNotIn('host.delete', [c[0]['method'] for c in self.calls])
+
     def test_inventory_metadata_is_searchable_without_changing_the_user_label(self):
         from app import core
         from app.device_identity import discovery_identity

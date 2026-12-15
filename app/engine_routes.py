@@ -63,7 +63,7 @@ def preview_csv(data, snapshot, observed=None):
                 rejected.append({'line':index, 'reason':'identity_changed'})
                 continue
             from .zabbix import device_labels
-            extra = {key:field(entry,key) for key in ('notes','icon','manufacturer','model') if entry.get(key)}
+            extra = {key:field(entry,key) for key in ('notes','icon','manufacturer','model','labels') if entry.get(key)}
             if truth(entry.get('pinned','')):
                 extra['pinned'] = True
             if any(truth(entry.get(k,'')) for k in ('paused','maintenance','mute_alerts')):
@@ -199,10 +199,12 @@ def register_engine_routes(app, core, require_role):
         guard = guard_for(core) if can_review(actor) else None
         def overview(snapshot):
             result = enrich(snapshot)
+            desk.prioritize(result['events'], result['devices'], desk.rules())
             if guard:
                 guard.triage(result)
             return result
         result=desk.enrich(current().inventory(search[:200], state, page, limit, group, focus, enrich=overview))
+        result['categories'] = desk.categories()
         if actor['role']!='admin':
             for item in [*result['devices'],result.get('focused')]:
                 if item:
@@ -325,6 +327,7 @@ def register_engine_routes(app, core, require_role):
     async def preview(request: Request):
         data = await body(request)
         snapshot = await run_in_threadpool(current().snapshot)
+        snapshot = {**snapshot,'devices':[*snapshot['devices'], *current().archived.values()]}
         if 'kuma' in data:
             from .api import uptime_kuma_import_plan
             try:
@@ -347,7 +350,7 @@ def register_engine_routes(app, core, require_role):
         found = [enrich_video(d,catalog,signals) for d in found]
         result['rows'] = [{**row, 'suggested_name': d['suggested_name'], 'suggested_group':d['suggested_group'], 'model': row.get('model') or d['model'],
                            'manufacturer': row.get('manufacturer') or d['manufacturer'], 'mac': d['mac'],
-                           'labels': {k:row[k] for k in ('icon','notes','manufacturer','model','paused','pinned') if row.get(k)}} for row, d in zip(result['rows'], found)]
+                           'labels': {k:row[k] for k in ('icon','notes','manufacturer','model','paused','pinned','labels') if row.get(k)}} for row, d in zip(result['rows'], found)]
         return result
 
     @app.get('/api/engine/hosts/{hostid}/metrics')
@@ -404,6 +407,42 @@ def register_engine_routes(app, core, require_role):
                     raise EngineError('identity_changed')
                 return engine.update_host(hostid, {k:data[k] for k in ('name','group','parent') if k in data})
         return await run_in_threadpool(apply_review)
+
+    @app.post('/api/engine/categories')
+    async def categories(request: Request):
+        require_role(request,'admin')
+        payload = await body(request)
+        def save():
+            with current().lock:
+                if payload.get('previous') != desk.categories():
+                    raise EngineError('backup_changed')
+                desk.validate_categories(payload.get('items'))
+                return {'items':desk.categories(payload['items'])}
+        return await run_in_threadpool(save)
+
+    @app.get('/api/engine/recycle-bin')
+    def recycle_bin(request: Request):
+        require_role(request,'admin')
+        engine = current()
+        with engine.lock:
+            if engine.snapshot(force=True)['stale']:
+                raise EngineError('engine_unavailable')
+            return {'rows':[{k:d[k] for k in ('id','name','ip','paused','stamp')} for d in
+                            sorted(engine.archived.values(),key=lambda d:d['stamp'],reverse=True)]}
+
+    @app.post('/api/engine/recycle-bin/{hostid}')
+    async def recycle(hostid: str, request: Request):
+        require_role(request,'admin')
+        payload = await body(request)
+        return await run_in_threadpool(lambda: current().recycle(hostid, payload, neighbors(core)))
+
+    @app.get('/api/engine/timeline')
+    def timeline(request: Request, host: str = '', page: int = Query(1,ge=1,le=100000), addresses: bool = False):
+        from .guard_routes import guard_for, can_review
+        if not can_review(require_role(request, 'admin','user')):
+            raise PermissionError('permission_denied')
+        guard_for(core)
+        return JSONResponse(desk.timeline(host, page, addresses), headers={'Cache-Control':'no-store'})
 
     @app.post('/api/engine/categories/check')
     async def check_group(request: Request):
@@ -482,6 +521,8 @@ def register_engine_routes(app, core, require_role):
             current().identities.remember_names(found['devices'])
         else:
             current().identities.remember_names([])
+        reserved = {d['ip'] for d in current().archived.values()}
+        found['devices'] = [d for d in found['devices'] if d['ip'] not in reserved]
         if summary:
             return {'pending':len(found['devices']), 'truncated':found.get('truncated', False),
                     'networks':[r['iprange'] for r in found['rules'] if str(r['status'])=='0']}

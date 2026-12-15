@@ -157,7 +157,8 @@ export default function TransferPanel({
                   {names.appearance} · {Object.values(plan.settings.appearance).slice(0, 4).join(' · ')}
                 </small>
               )}
-              {plan.settings.rules && (
+              {plan.settings.categories && <small>{l('סגנון וסדר קטגוריות באתר','Site category styles and order')} · {plan.settings.categories.length}</small>}
+            {plan.settings.rules && (
                 <small>
                   {names.rules} · {plan.settings.rules.enabled ? l('פעיל', 'On') : l('כבוי', 'Off')} ·{' '}
                   {plan.settings.rules.minutes} {l('דקות', 'min')} · {l('חומרה', 'Severity')}{' '}

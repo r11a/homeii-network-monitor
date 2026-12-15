@@ -10,7 +10,7 @@ function duration(seconds, l) {
     : (minutes >= 60 ? Math.floor(minutes / 60) + l(' ש׳ ', ' h ') : '') + (minutes % 60) + l(' דק׳', ' min');
 }
 
-export function IncidentRules({ l, post, act, busy }) {
+export function IncidentRules({ l, post, act, busy, groups=[] }) {
   const [form, setForm] = useState(null);
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -20,6 +20,8 @@ export function IncidentRules({ l, post, act, busy }) {
   }, []);
   if (error) return <p role="alert">{l('טעינת ההגדרות נכשלה', 'Could not load rules')}</p>;
   if (!form) return null;
+  const priorities = form.priorities || [];
+  const update = (i, value) => setForm({...form, priorities:priorities.map((r,j)=>i===j?{...r,...value}:r)});
   return (
     <section className="z-section z-stack">
       <h2>
@@ -85,6 +87,23 @@ export function IncidentRules({ l, post, act, busy }) {
           />
           {l('התראה כשהתקלה נפתרה', 'Notify on recovery')}
         </label>
+        <details>
+          <summary>{l('תעדוף תקלות רשת','Network alert priorities')} · {priorities.length}</summary>
+          <small>{l('העלאת חומרה לפי קטגוריה, תגית או חשיבות לפני סינון התראות.','Raise severity by category, tag or critical status before filtering notifications.')}</small>
+          {priorities.map((r,i)=><div className="z-rule" key={i}>
+            <select aria-label={l('קטגוריה','Category')} value={r.group} onChange={e=>update(i,{group:e.target.value})}>
+              <option value="">{l('כל הקטגוריות','All categories')}</option>
+              {[...new Set([...groups.map(g=>g.name),r.group])].filter(Boolean).map(g=><option key={g}>{g}</option>)}
+            </select>
+            <input placeholder={l('תגית','Tag')} maxLength={255} value={r.tag} onChange={e=>update(i,{tag:e.target.value})}/>
+            <label className="z-checkbox"><input type="checkbox" checked={r.critical} onChange={e=>update(i,{critical:e.target.checked})}/>{l('קריטיים בלבד','Critical only')}</label>
+            <select aria-label={l('חומרה','Severity')} value={r.severity} onChange={e=>update(i,{severity:Number(e.target.value)})}>
+              {[0,1,2,3,4,5].map(n=><option key={n} value={n}>{l('חומרה','Severity')} {n}</option>)}
+            </select>
+            <button type="button" onClick={()=>setForm({...form,priorities:priorities.filter((_,j)=>i!==j)})}>{l('הסרה','Remove')}</button>
+          </div>)}
+          <button disabled={priorities.length>=50} type="button" onClick={()=>setForm({...form,priorities:[...priorities,{group:'',tag:'',critical:true,severity:4}]})}>{l('הוספת כלל','Add priority rule')}</button>
+        </details>
         <button disabled={busy}>{l('שמירת כללים', 'Save rules')}</button>
       </form>
     </section>

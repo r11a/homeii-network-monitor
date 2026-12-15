@@ -34,6 +34,7 @@ export function inventoryCsv(rows) {
       'MAC',
       'Hostname',
       'Vendor',
+      'Labels',
     ],
     ...rows.map((d) => [
       d.name,
@@ -54,6 +55,7 @@ export function inventoryCsv(rows) {
       d.mac,
       d.hostname,
       d.vendor,
+      d.labels,
     ]),
   ];
   return '\uFEFF' + values.map((r) => r.map(escape).join(',')).join('\r\n');
