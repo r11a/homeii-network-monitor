@@ -22,6 +22,15 @@
   .nt-map {display:grid;grid-template-columns:repeat(var(--cols),1fr);gap:4px;align-self:center;width:100%;max-width:min(32vh,310px);align-content:center}
   .nt-map button,.nt-legend i {min-height:0;height:auto;aspect-ratio:1;padding:0;border-radius:4px;background:color-mix(in srgb,var(--z-wire) 36%,var(--z-top));max-height:24px}
   .nt-legend i {width:10px;border-radius:3px}
+  .nt-map .nt-reserved,.nt-legend .nt-reserved {background:color-mix(in srgb,var(--z-detail) 58%,var(--z-panel))}
+  .nt-configure {width:100%}
+  .nt-dhcp {container-type:inline-size}
+  @container (width < 475px) {
+    .nt-inputs label:first-child {grid-column:1/-1}
+  }
+  .nt-dhcp textarea {width:100%;resize:vertical;font:inherit;font-size:14px;padding:10px;border:1px solid var(--z-line);border-radius:12px;background:var(--z-soft);color:var(--z-text)}
+  .nt-dhcp .nt-inputs {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:12px}
+  .nt-dhcp input {min-width:0;width:100%}
   .nt-map .nt-taken,.nt-legend .nt-taken {background:var(--z-copper)}
   .nt-map button:is(:hover,:focus-visible,[aria-pressed=true]) {outline:2px solid var(--z-detail);outline-offset:1px}
   .nt-extent {text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;color:var(--z-muted)}

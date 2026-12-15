@@ -151,6 +151,18 @@ export default function Connections({ data, l, act, post, busy, time }) {
   };
   return (
     <>
+      {data.pairings?.length>0 && <section className="z-section z-stack">
+        <h2>HOMEII Analytics</h2>
+        <p>{l('אשרו רק קוד זהה לזה שבמסך Analytics שפתחתם. החיבור מאפשר קריאה של כל המלאי, התקלות ומדדי השירות באתר.',
+          'Only approve a code matching your own Analytics window. Grants read-only site inventory, incidents and service metrics.')}</p>
+        {data.pairings.map(pair=><div className="z-between" key={pair.id}>
+          <div><strong dir="ltr">{pair.id.match(/.{4}/g).join(' ')}</strong><small>{l('בתוקף עד ','Expires ')}{time(pair.expires)}</small></div>
+          {pair.approved?<small>{l('אושר. השלימו ב־Analytics','Approved. Finish in Analytics')}</small>:
+            <button className="z-primary" disabled={busy} onClick={()=>act(()=>post('/engine/guard/pair/'+pair.id,{approve:true}))}>
+              {l('הקוד תואם · אישור','Codes match · Approve')}</button>}
+          <button disabled={busy} onClick={()=>act(()=>post('/engine/guard/pair/'+pair.id,{approve:false}))}>{l('ביטול','Cancel')}</button>
+        </div>)}
+      </section>}
       <section className="z-section z-stack">
         <h2>{l('חיבור מקור נתונים', 'Connect a data source')}</h2>
         <p>
@@ -179,6 +191,7 @@ export default function Connections({ data, l, act, post, busy, time }) {
           </select>
         </label>
         {help[kind] && <p>{l(...help[kind].slice(1))}</p>}
+        {kind.startsWith('analytics') && <p>{l('לצימוד מהיר התחילו ב־Analytics ← ניטור רשת ← חיבור. בקשות יופיעו כאן לאישור.','For quick pairing, start in Analytics → Network monitoring → Connection. Requests appear here.')}</p>}
         {kind.startsWith('analytics') && <code dir="ltr">GET /api/ha/dashboard · Authorization: Bearer …</code>}
         {kind === 'equipment' && (
           <details>

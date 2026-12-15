@@ -97,7 +97,68 @@ async function copyText(text) {
   }
 }
 
-function Addresses({ data, l, onDevice }) {
+function Dhcp({ data, l, close, refresh }) {
+  const {network,dhcp={}}=data;
+  const [fields,setFields]=useState({gateway:dhcp.gateway||'',start:dhcp.start||'',end:dhcp.end||''});
+  const [table,setTable]=useState((dhcp.leases||[]).join('\n'));
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [base,prefix]=network.split('/');
+  const edge=Number(prefix)<31?1:0;
+  const valid=ip=>ipNumber(ip)>=ipNumber(base)+edge && ipNumber(ip)<ipNumber(base)+2**(32-prefix)-edge;
+  const leases=new Set();
+  let invalidRow=0;
+  // Keep names and MACs in the browser. Accept tabular text or one IPv4 per line.
+  for(const [index,line] of table.split(/\r?\n/).entries()) {
+    if(!line.trim() || /^(?:hostname\s+mac address\s+ip|ip(?: address)?|static leases)$/i.test(line.trim()))continue;
+    const ips=line.match(/(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])/g)||[];
+    if(ips.length!==1 || !valid(ips[0])) { invalidRow=index+1; break; }
+    leases.add(ips[0]);
+  }
+  const {gateway,start,end}=fields;
+  const pool=start&&end?ipNumber(end)-ipNumber(start)+1:0;
+  const bad=(gateway&&!valid(gateway))||((start||end)&&(!valid(start)||!valid(end)||pool<1));
+  const warning=invalidRow?l('נדרשת כתובת אחת מהרשת בשורה ','Expected one subnet IP on line ')+invalidRow:
+    bad?l('בדקו את הכתובות ואת סדר הטווח','Check the subnet and the order of the range'):
+    leases.size>4096?l('עד 4,096 כתובות','Up to 4,096 addresses'):null;
+  async function save(event) {
+    event.preventDefault();
+    if(busy || warning)return;
+    setBusy(true);
+    setError('');
+    try {
+      await api('/tools/dhcp',{method:'POST',body:JSON.stringify({network,...fields,leases:[...leases],revision:dhcp.revision??null})});
+      refresh();
+    } catch(e) {
+      setError(e.status===409?l('הנתונים השתנו. רעננו לפני עריכה.','Settings changed. Refresh before editing.'):
+        l('השמירה נכשלה. בדקו שהרשת זמינה והכתובות תקינות.','Could not save. Check the network and addresses.'));
+      setBusy(false);
+    }
+  }
+  return <form className="nt-panel nt-ledger nt-dhcp" onSubmit={save}>
+    <div className="nt-row"><strong>{l('החרגות DHCP','DHCP exclusions')}</strong><bdi dir="ltr">{network}</bdi></div>
+    <small>{l('הזינו את טווח החלוקה מהנתב. הנתונים נשמרים במוניטור בלבד, ללא סנכרון אוטומטי.','Use the pool shown on the router. These settings stay in Monitor and do not sync automatically.')}</small>
+    <div className="nt-inputs">
+      {Object.entries({gateway:l('כתובת הנתב','Gateway'),start:l('תחילת הטווח','Pool start'),end:l('סוף הטווח','Pool end')}).map(([key,title])=>
+        <label key={key}>{title}<input dir="ltr" autoComplete="off" value={fields[key]} disabled={busy}
+          onChange={e=>setFields({...fields,[key]:e.target.value.trim()})}/></label>)}
+    </div>
+    <label>{l('קיבועים והקצאות נוספות','Reservations and additional leases')}
+      <textarea rows={4} dir="ltr" spellCheck={false} value={table} disabled={busy} maxLength={131072}
+        placeholder={l('הדבקת טבלת Static leases או כתובת אחת בכל שורה','Paste the Static leases table or one address per line')}
+        onChange={e=>setTable(e.target.value)}/>
+    </label>
+    {warning||error?<small role="alert" className="nt-failed">{warning||error}</small>:
+      <small>{l('כתובות בטווח','Pool size')} · {pool}　 {l('כתובות ברשימה','Listed IPs')} · {leases.size}</small>}
+    <div className="nt-row">
+      <button type="submit" className="z-primary" disabled={!!warning||busy}>{l('שמירה ועדכון המפה','Save and refresh map')}</button>
+      <button type="button" onClick={close} disabled={busy}>{l('ביטול','Cancel')}</button>
+    </div>
+  </form>;
+}
+
+function Addresses({ data, l, onDevice, refresh }) {
+  const [editing,setEditing]=useState(false);
   const [mode, setMode] = useState('free');
   const [search, setSearch] = useState('');
   const [page,setPage] = useState(1);
@@ -107,6 +168,9 @@ function Addresses({ data, l, onDevice }) {
   const [hover,setHover] = useState('');
   const {known,items,network,checked,available} = data;
   const knownIPs=useMemo(()=>Object.keys(known).sort((a,b)=>ipNumber(a)-ipNumber(b)),[known]);
+  const excluded=ip=>['gateway','pool','lease'].includes(known[ip]?.source);
+  const reserved=knownIPs.filter(excluded).length;
+  const configured=!!(data.dhcp?.gateway || data.dhcp?.start || data.dhcp?.leases?.length);
   const blocks=useMemo(()=>ranges(items),[items]);
   const [base, prefix]=network.split('/');
   const first=ipNumber(base) + (Number(prefix)<31?1:0);
@@ -119,17 +183,18 @@ function Addresses({ data, l, onDevice }) {
   const size=mode==='blocks'?5:12;
   const visible=rows.slice((page-1)*size, page*size);
   const names={
+    gateway:l('נתב','Gateway'),pool:l('טווח DHCP','DHCP pool'),lease:l('הקצאה מהנתב','Router lease'),
     monitored:l('בניטור','Monitored'), saved:l('שמור','Saved'), archived:l('סל מחזור','Archived'),
     discovered:l('התגלה ברשת','Discovered'), host:l('שרת הניטור','Monitoring host'), neighbor:'ARP',
   };
-  const describe=ip=>known[ip] ? [known[ip].name!==ip && known[ip].name,names[known[ip].source]].filter(Boolean).join(' · ') : l('פנויה לכאורה','Candidate');
+  const describe=ip=>known[ip] ? [known[ip].name!==ip && known[ip].name,names[known[ip].source],names[known[ip].dhcp]].filter(Boolean).join(' · ') : l('פנויה לכאורה','Candidate');
   const choose=(next,query='',exact='')=>{
     setMode(next);setPage(1);setSearch(query);setSelected(exact);setCopied('');
   };
   function exportRows(){
     const table=mode==='blocks'
       ? [[l('התחלה','First'),l('סוף','Last'),l('כמות','Count')],...rows.map(r=>[r.ip,r.end,r.count])]
-      : [['IP',l('מצב','Status'),l('שם','Name')],...rows.map(ip=>[ip,known[ip]?names[known[ip].source]:l('מועמדת להקצאה','Candidate'),known[ip]?.name])];
+      : [['IP',l('מצב','Status'),l('שם','Name')],...rows.map(ip=>[ip,known[ip]?[names[known[ip].source],names[known[ip].dhcp]].filter(Boolean).join(' · '):l('מועמדת להקצאה','Candidate'),known[ip]?.name])];
     download('homeii-'+base+'-'+mode+'.csv',csvTable(table),'text/csv;charset=utf-8');
   }
   const offset=(mapPage-1)*256;
@@ -146,11 +211,12 @@ function Addresses({ data, l, onDevice }) {
   return <div className="nt-split nt-addresses">
     <section className="nt-panel nt-capacity">
       <div className="nt-row">
-        <div><small>{l('תפוסת הרשת','Network usage')}</small>
+        <div><small>{configured?l('מוכרות ומוחרגות','Known or excluded'):l('תפוסת הרשת','Network usage')}</small>
           <strong dir="ltr">{Math.round(100*knownIPs.length/checked)}%</strong></div>
         <div className="nt-legend">
           <span><i/>{l('מועמדות','Candidates')} <b>{available}</b></span>
-          <span><i className="nt-taken"/>{l('בשימוש','In use')} <b>{knownIPs.length}</b></span>
+          <span><i className="nt-taken"/>{l('מוכרות','Known')} <b>{knownIPs.length-reserved}</b></span>
+          {configured&&<span><i className="nt-reserved"/>{l('החרגות נוספות','Other exclusions')} <b>{reserved}</b></span>}
         </div>
       </div>
       <div className="nt-map" dir="ltr" role="group" aria-label={l('מפת כתובות','Address map')}
@@ -158,7 +224,7 @@ function Addresses({ data, l, onDevice }) {
         {Array.from({length:mapSize},(_,i)=>{
           const ip=ipString(first+offset+i);
           return <button key={ip} type="button" aria-label={ip+' · '+describe(ip)} aria-pressed={ip===selected}
-            className={known[ip]?'nt-taken':''} tabIndex={i===0?0:-1}
+            className={excluded(ip)?'nt-reserved':known[ip]?'nt-taken':''} tabIndex={i===0?0:-1}
             onKeyDown={e=>moveFocus(e,i)} onFocus={()=>setHover(ip)}
             onMouseEnter={()=>setHover(ip)}
             onClick={()=>ip===selected?choose(mode):choose(known[ip]?'known':'free',ip,ip)}/>;
@@ -169,11 +235,15 @@ function Addresses({ data, l, onDevice }) {
           <bdi dir="ltr">{ipString(first+offset)} – {ipString(first+offset+mapSize-1)}</bdi>}
       </div>
       <Pager l={l} page={mapPage} size={256} total={checked} onChange={p=>{setMapPage(p);choose(mode);}}/>
+      <button type="button" className="nt-configure" onClick={()=>setEditing(!editing)} aria-expanded={editing}>
+        {editing?l('חזרה למפה','Back to map'):configured?l('עריכת DHCP','Edit DHCP'):l('הגדרת DHCP','Set up DHCP')}
+      </button>
     </section>
+    {editing?<Dhcp {...{data,l,refresh}} close={()=>setEditing(false)}/>:
     <section className="nt-panel nt-ledger">
       <div className="nt-row">
         <Switcher label={l('סוג כתובות','Address view')} value={mode} onChange={next=>choose(next)}
-          items={[[ 'free',l('פנויות','Candidates') ],['blocks',l('טווחים רציפים','Ranges')],['known',l('בשימוש','In use')]]}/>
+          items={[[ 'free',l('פנויות','Candidates') ],['blocks',l('טווחים רציפים','Ranges')],['known',configured?l('מוחרגות','Excluded'):l('בשימוש','In use')]]}/>
         <button className="nt-export" disabled={!rows.length} onClick={exportRows} aria-label={l('ייצוא התוצאות ל־CSV','Export results to CSV')}>
           <Download size={15}/><span>CSV</span>
         </button>
@@ -207,9 +277,11 @@ function Addresses({ data, l, onDevice }) {
       </div>
       <p className="nt-advice"><CircleAlert size={15}/><span>
         {data.partial && <b>{l('מידע הגילוי חלקי. ','Discovery data is incomplete. ')}</b>}
-        {l('לפי המלאי וטבלת השכנים. לפני הקצאה בדקו בנתב את טווח ה־DHCP והכתובות השמורות.','Based on inventory and neighbors. Check DHCP leases, pool and reservations before assigning an IP.')}
+        {configured?<>{data.dhcp.start&&<><bdi dir="ltr">DHCP {data.dhcp.start} – {data.dhcp.end}</bdi>{' · '}</>}
+          {l('עדכון ידני','Manual update')} · <bdi>{new Date(data.dhcp.revision).toLocaleDateString()}</bdi>
+          {' · '}{l('ודאו זמינות בנתב לפני הקצאה.','Verify on the router before assignment.')}</>:l('לפי המלאי וטבלת השכנים. לפני הקצאה בדקו בנתב את טווח ה־DHCP והכתובות השמורות.','Based on inventory and neighbors. Check DHCP leases, pool and reservations before assigning an IP.')}
       </span></p>
-    </section>
+    </section>}
   </div>;
 }
 
@@ -360,7 +432,7 @@ export default function NetworkTools({ l, devices, onDevice, stale }) {
     </div>
     {address ? (failed||stale?<p className="nt-failed" role="alert">{stale?l('הניטור אינו עדכני. רעננו את המלאי.','Monitoring is stale. Refresh the inventory.'):message}</p>:
       pending||!ledger?<div className="z-loading" role="status">{l('טוען מפת כתובות…','Loading addresses…')}</div>:
-      <Addresses data={ledger} key={report.token} {...{l,onDevice}}/>) :
+      <Addresses data={ledger} refresh={()=>run('free_ips',ledger.network)} key={report.token} {...{l,onDevice}}/>) :
     tool==='subnet'?<Subnet l={l} network={ledger?.network||'192.168.1.0/24'}/>:
     <div className="nt-split">
       <form className="nt-panel nt-fields" onSubmit={e=>{e.preventDefault();if(!busy&&valid)run(tool);}}>

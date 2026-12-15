@@ -2,7 +2,7 @@
 
 # HOMEII NETWORK MONITOR PRO
 
-**8.0.1** · Local monitoring for Home Assistant with an integrated Zabbix engine and PostgreSQL. Hebrew RTL and English, supported on AMD64 and ARM64.
+**8.0.2** · Local monitoring for Home Assistant with an integrated Zabbix engine and PostgreSQL. Hebrew RTL and English, supported on AMD64 and ARM64.
 
 [מדריך בעברית](DOCS.md) · [Release notes](CHANGELOG.md) · [Install in Home Assistant](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fr11a%2Fhomeii-network-monitor)
 

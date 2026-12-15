@@ -311,6 +311,10 @@
   .z-dialog>.z-switch { width:100%; }
   .z-dialog>.z-switch button { flex:1; white-space:nowrap; padding-inline:6px; }
   .z-add { gap:13px; }
+  .z-import-review { display:grid; gap:9px; grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr)); }
+  .z-import-review>div { display:grid; align-content:space-between; gap:5px; padding:12px 14px; background:var(--z-soft); border-radius:16px; }
+  .z-import-review button { padding:4px 12px; min-height:32px; font-size:13px; }
+  .z-import-review strong { color:var(--z-detail); }
   .z-transfer .z-switch { justify-self:start; }
   .z-transfer-actions,.z-extra-fields { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
   .z-transfer-actions select,.z-extra-fields input[name="notes"] { flex:1 1 145px; width:auto; }

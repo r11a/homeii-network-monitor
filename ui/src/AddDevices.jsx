@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, CircleCheck, Info, Keyboard, Plus, Radar, RefreshCw } from 'lucide-react';
 import { api } from './api';
 import { IconChoice } from './EquipmentArt';
-import { download, inventoryCsv } from './inventoryFiles';
+import { download, inventoryCsv, csvTable } from './inventoryFiles';
 import { Hardware, IdentityFacts, Pager, Switcher } from './NetworkViews';
 
 function useAddressIdentity(ip) {
@@ -473,6 +473,8 @@ export default function AddDevices({
   const [csv, setCsv] = useState(null);
   const [csvError, setCsvError] = useState('');
   const [keep, setKeep] = useState(true);
+  const [policy,setPolicy] = useState('add');
+  const [reviewPage,setReviewPage] = useState(1);
   const [manual, setManual] = useState({ ip: '', name: '', icon:template?.icon || '',
     manufacturer:template?.manual_identity?.manufacturer || '', model:template?.manual_identity?.model || '' });
   const preview = useAddressIdentity(mode === 'manual' ? manual.ip.trim() : '');
@@ -500,6 +502,19 @@ export default function AddDevices({
   const imported = mode === 'imported';
   const review = mode === 'review' || imported;
   const rows = review ? selected : [manual];
+  const updating = imported && rows.some(r=>r.expected);
+  const updatesOnly = updating && rows.every(r=>r.expected);
+  const currentPage = Math.min(reviewPage, Math.max(1,Math.ceil(rows.length/4)));
+  const importedRows = csv ? [
+    ...(policy==='add'?[]:csv.updates||[]),
+    ...(policy==='update'?[]:csv.rows),
+  ] : [];
+  function reviewFile() {
+    setSelected(importedRows.map(row=>({...row,name:row.name||row.suggested_name||''})));
+    setReviewPage(1);
+    setKeep(true);
+    changeMode('imported');
+  }
   function changeMode(next) {
     if (next === 'video' || next === 'discovery') setSelected([]);
     if (next === 'csv' || (['video', 'discovery'].includes(next) && csv)) {
@@ -513,7 +528,7 @@ export default function AddDevices({
   }
   async function submit(event) {
     event.preventDefault();
-    if (busy || !target || !rows.length || rows.some((d) => !d.ip.trim())) return;
+    if (busy || (!target && !updatesOnly) || !rows.length || rows.some((d) => !d.ip.trim())) return;
     setBusy(true);
     cancel.current = false;
     setStop(false);
@@ -529,6 +544,12 @@ export default function AddDevices({
         const identity = review ? row : preview;
         try {
           const groupName = imported && keep && row.group ? row.group : destination(identity);
+          if(imported && row.expected) {
+            await post('/engine/hosts/'+row.id+'/update',{expected:row.expected,import_match:true,...row.changes});
+            added.push({id:row.id,ip,name:row.name,groups:row.changes.category?[row.changes.category]:row.expected.groups,updated:true});
+            setProgress(n=>n+1);
+            continue;
+          }
           const saved = await post('/engine/hosts', {
             ip,
             name: row.name.trim(),
@@ -555,7 +576,7 @@ export default function AddDevices({
           if (
             e.status === 401 ||
             e.status === 403 ||
-            !['duplicate_address', 'duplicate_device_name', 'invalid_ip', 'engine_request_rejected'].includes(e.message)
+            !['duplicate_address', 'duplicate_device_name', 'invalid_ip', 'engine_request_rejected', 'identity_changed', 'host_not_found'].includes(e.message)
           )
             break;
         }
@@ -577,17 +598,18 @@ export default function AddDevices({
   if (done) {
     const first = completed[0];
     const single = completed.length === 1;
+    const updated = completed.filter(item=>item.updated).length;
     const commonGroup = completed.every((d) => d.groups.includes(first.groups[0])) ? first.groups[0] : null;
     return (
       <div className="z-added" role="status">
         <CircleCheck size={40} />
         <h2>
-          {single
+          {updated ? l('עודכנו '+updated+' · נוספו '+(completed.length-updated),updated+' updated · '+(completed.length-updated)+' added') : single
             ? l('ההתקן נוסף לניטור', 'Device added')
             : l(`נוספו ${completed.length} התקנים לניטור`, `${completed.length} devices added`)}
         </h2>
         {single && <strong dir="auto">{first.name || first.ip}</strong>}
-        <p>{l('ממתינים למדידה הראשונה', 'Waiting for the first measurement')}</p>
+        {!updated && <p>{l('ממתינים למדידה הראשונה', 'Waiting for the first measurement')}</p>}
         <div className="z-between">
           <button
             className="z-primary"
@@ -644,6 +666,8 @@ export default function AddDevices({
               onChange={async (e) => {
                 const file = e.target.files[0];
                 setCsvError('');
+                setSelected([]);
+                setCompleted([]);
                 setCsv(null);
                 if (!file) return;
                 const kuma = /\.json$/i.test(file.name || '');
@@ -653,9 +677,9 @@ export default function AddDevices({
                 }
                 setBusy(true);
                 try {
-                  const result = await post('/engine/import-preview', { [kuma?'kuma':'csv']: await file.text() });
+                  const result = await post('/engine/import-preview', { [kuma?'kuma':'csv']: await file.text(), ...(!kuma && {match_existing:true}) });
                   setCsv(result);
-                  setSelected(result.rows.map((row) => ({ ...row, name: row.name || row.suggested_name || '' })));
+                  setPolicy(result.updates?.length?'update':'add');
                 } catch (err) {
                   setCsvError(err.message);
                 } finally {
@@ -666,7 +690,8 @@ export default function AddDevices({
             />
           </label>
           <div className="z-between">
-            <small>{l('ב־CSV נדרשת רק כתובת IP. מ־Kuma יועברו כתובות IP לניטור זמינות.', 'Only IP is required in CSV. Kuma IP monitors import as reachability checks.')}</small>
+            <small>{l('התאמה לפי IP. שדות ריקים נשמרים בהתקן קיים.','Match by IP. Blank fields keep existing values.')}</small>
+            <button onClick={()=>download('homeii-devices.csv',csvTable([[l('שם התקן','Name'),l('כתובת IP','IP'),l('קטגוריה','Category')]]),'text/csv;charset=utf-8')}>{l('תבנית פשוטה','Simple template')}</button>
             <button onClick={()=>download('homeii-template.csv',inventoryCsv([]),'text/csv;charset=utf-8')}>{l('תבנית CSV','CSV template')}</button>
           </div>
           {csv?.summary && <small>{l('רשומות שלא נוספו','Records excluded')} · {csv.summary.monitors-csv.summary.new_devices}</small>}
@@ -677,8 +702,16 @@ export default function AddDevices({
           )}
           {csv && (
             <>
+              {csv.updates && <>
+                <Switcher label={l('פעולת ייבוא','Import action')} value={policy} onChange={setPolicy}
+                  items={[[ 'update', l('עדכון קיימים','Update existing')+' · '+csv.updates.length ],
+                    ['add',l('הוספת חדשים','Add new')+' · '+csv.rows.length],
+                    ['both',l('עדכון והוספה','Update and add')]]}/>
+                <small>{l('בעדכון ישתנו רק השם והקטגוריה. התקנים שהתגלו וטרם מנוטרים נחשבים חדשים.','Updates change name and category only. Unmonitored discoveries count as new.')}</small>
+              </>}
               <strong>
-                {csv.rows.length} {l('התקנים זמינים לייבוא', 'ready for import')}
+                {importedRows.length} {l('התקנים זמינים לייבוא', 'ready for import')}
+                {!!csv.unchanged && <small> · {csv.unchanged} {l('ללא שינוי','unchanged')}</small>}
               </strong>
               {!!csv.rejected.length && (
                 <details>
@@ -694,8 +727,8 @@ export default function AddDevices({
                   </div>
                 </details>
               )}
-              <button className="z-primary" disabled={!csv.rows.length} onClick={() => changeMode('imported')}>
-                {l('בדיקה לפני הוספה', 'Review import')}
+              <button className="z-primary" disabled={!importedRows.length} onClick={reviewFile}>
+                {l('בדיקה לפני שמירה', 'Review import')}
               </button>
             </>
           )}
@@ -718,14 +751,19 @@ export default function AddDevices({
             <>
               <div className="z-between">
                 <strong>{l(`נבחרו ${rows.length}`, `${rows.length} selected`)}</strong>
-                <button type="button" disabled={busy} onClick={() => setMode(imported ? 'csv' : fromPicker)}>
+                <button type="button" disabled={busy} onClick={() => imported && completed.length ? changeMode('csv') : setMode(imported ? 'csv' : fromPicker)}>
                   {l('שינוי בחירה', 'Change selection')}
                 </button>
               </div>
-              <div className="z-candidates">
-                {rows.map((d) => (
+              {imported && <Pager page={currentPage} total={rows.length} size={4} onChange={setReviewPage} l={l}/>}
+              <div className={imported?'z-import-review':'z-candidates'}>
+                {(imported?rows.slice((currentPage-1)*4,currentPage*4):rows).map((d) => (
                   <div key={d.ip}>
-                    <label className="z-review">
+                    {d.expected?<div className="z-copy">
+                      <strong>{l('עדכון','Update')} · <bdi>{d.ip}</bdi></strong>
+                      {d.changes.name && <small>{l('שם','Name')} · <bdi>{d.expected.name}</bdi> › <bdi>{d.changes.name}</bdi></small>}
+                      {d.changes.category && <small>{l('קטגוריה','Category')} · <bdi>{d.expected.groups.join(', ')||'—'}</bdi> › <bdi>{d.changes.category}</bdi></small>}
+                    </div>:<label className="z-review">
                       <bdi>{d.ip}</bdi>
                       <input
                         dir="auto"
@@ -737,7 +775,7 @@ export default function AddDevices({
                           setSelected(rows.map((row) => (row.ip === d.ip ? { ...row, name: e.target.value } : row)))
                         }
                       />
-                    </label>
+                    </label>}
                     {imported && d.labels?.paused && <small>{l('יתווסף במצב מושהה', 'Will start paused')}</small>}
                     {(d.manufacturer || d.model) && (
                       <small dir="auto">{[d.manufacturer, d.model].filter(Boolean).join(' · ')}</small>
@@ -746,11 +784,12 @@ export default function AddDevices({
                     {imported && (
                       <div className="z-between">
                         <small>
-                          {keep
+                          {d.expected?(!d.expected.mac && l('התאמה לפי IP בלבד','IP-only match')): <>
+                            {d.detected?l('הוספת התקן שהתגלה','Add discovery'):l('הוספה','Add')} · {keep
                             ? [d.group || destination(d), d.location, d.critical && l('קריטי', 'Critical')]
                                 .filter(Boolean)
                                 .join(' · ')
-                            : destination(d)}
+                            : destination(d)}</>}
                         </small>
                         <button
                           type="button"
@@ -771,7 +810,7 @@ export default function AddDevices({
               </div>
               {completed.length > 0 && (
                 <small role="status">
-                  {l(`נוספו בהצלחה ${completed.length} התקנים`, `${completed.length} added successfully`)}
+                  {l(`נשמרו בהצלחה ${completed.length} התקנים`, `${completed.length} saved successfully`)}
                 </small>
               )}
             </>
@@ -830,10 +869,11 @@ export default function AddDevices({
               )}
             </>
           )}
+          {!updatesOnly && <>
           {imported && (
             <label className="z-checkbox">
               <input type="checkbox" checked={keep} disabled={busy} onChange={(e) => setKeep(e.target.checked)} />
-              {l('שמירה על הקטגוריה, המיקום והחשיבות מהקובץ', 'Keep category, location and priority from file')}
+              {l('להתקנים חדשים בלבד · שמירת הקטגוריה, המיקום והחשיבות מהקובץ', 'New devices only · Keep category, location and priority from file')}
             </label>
           )}
           <label>
@@ -907,13 +947,14 @@ export default function AddDevices({
               </label>
             </details>
           )}
-          <button className="z-primary" disabled={busy || !target || !rows.length || (!review && !manual.ip.trim())}>
+          </>}
+          <button className="z-primary" disabled={busy || (!target && !updatesOnly) || !rows.length || (!review && !manual.ip.trim())}>
             {busy ? (
-              l(`מוסיף ${progress} / ${rows.length}`, `Adding ${progress} / ${rows.length}`)
+              l(`שומר ${progress} / ${rows.length}`, `Saving ${progress} / ${rows.length}`)
             ) : (
               <>
                 <Check size={17} />
-                {rows.length > 1
+                {updating?l('שמירת השינויים · '+rows.length,'Apply changes · '+rows.length):rows.length > 1
                   ? l(`התחל ניטור של ${rows.length} התקנים`, `Monitor ${rows.length} devices`)
                   : l('שמור והתחל ניטור', 'Save and monitor')}
               </>

@@ -2070,10 +2070,14 @@ def free_ips_diagnostics(target: str = "", network: str = "") -> dict[str, Any]:
             known[ip] = {"source": source, "name": row.get("name") or row.get("reported_name") or ""}
             if source == "monitored":
                 known[ip]["id"] = row["id"]
+    from app.dhcp import exclusions, normalize
+    policy = json.loads(get_setting('dhcp:' + cidr, '{}'))
+    if policy:
+        exclusions(normalize(subnet, policy), known)
     free = [ip for host in subnet.hosts() if (ip := str(host)) not in known]
     return {
         "ok": True, "status": "healthy" if free and not partial else "degraded",
-        "network": cidr, "networks": networks, "partial": partial,
+        "network": cidr, "networks": networks, "partial": partial, "dhcp": policy,
         "netmask": str(subnet.netmask), "broadcast": str(subnet.broadcast_address) if subnet.prefixlen < 31 else "",
         "available": len(free), "checked": len(free) + len(known),
         "items": free, "known": known, "truncated": False,

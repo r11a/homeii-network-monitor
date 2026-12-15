@@ -1135,3 +1135,76 @@ it('keeps a failed subnet refresh visible when switching tools and retries the r
   const requests=api.mock.calls.filter(([path])=>path==='/tools/run');
   expect(JSON.parse(requests.at(-1)[1].body).network).toBe(nets[1]);
 });
+
+it('keeps lease names and MACs local and refreshes the map with manual exclusions',async()=>{
+  let policy;
+  diagnostics(()=>({ok:true,network:'192.0.2.0/30',checked:2,available:policy?0:2,
+    items:policy?[]:['192.0.2.1','192.0.2.2'],dhcp:policy,
+    known:policy?{'192.0.2.1':{source:'gateway'},'192.0.2.2':{source:'lease'}}:{}}));
+  const original=api.getMockImplementation();
+  api.mockImplementation(async(path,opts)=>{
+    if(path!=='/tools/dhcp')return original(path,opts);
+    policy={...JSON.parse(opts.body),revision:Date.now()};
+    return {ok:true};
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Diagnostics'}));
+  fireEvent.click(await screen.findByText('Set up DHCP'));
+  fireEvent.change(screen.getByLabelText('Gateway'),{target:{value:'192.0.2.1'}});
+  const table=screen.getByLabelText('Reservations and additional leases');
+  fireEvent.change(table,{target:{value:'192.0.2.3'}});
+  expect(screen.getByText('Save and refresh map').disabled).toBe(true);
+  fireEvent.change(table,{target:{value:'Hostname\tMAC address\tIP\nDoor\t02:00:00:00:00:01\t192.0.2.2'}});
+  fireEvent.click(screen.getByText('Save and refresh map'));
+  await screen.findByText('No candidates in this subnet');
+  expect(policy.leases).toEqual(['192.0.2.2']);
+  expect(JSON.stringify(policy)).not.toMatch(/Door|02:00/);
+  expect(screen.getByLabelText('192.0.2.2 · Router lease')).toBeTruthy();
+});
+
+it('previews a combined CSV but writes only approved edits when update is selected',async()=>{
+  const original=api.getMockImplementation();
+  const expected={name:'Before',groups:['Old'],ip:'192.0.2.4',mac:''};
+  api.mockImplementation(async(path,opts)=>{
+    if(path==='/engine/import-preview')return {updates:[{id:'42',ip:expected.ip,expected,name:'After',changes:{name:'After'}}],
+      rows:[{name:'Door',ip:'192.0.2.88',group:'Gate',detected:true}],rejected:[]};
+    if(path.endsWith('/42/update'))return {ok:true};
+    return original(path,opts);
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Add device'}));
+  const dialog=within(screen.getByRole('dialog'));
+  fireEvent.click(dialog.getByText('Import'));
+  fireEvent.change(dialog.getByLabelText(/Version 7 or 8 CSV/),{target:{files:[{size:50,name:'list.csv',text:async()=>'IP,Name\n192.0.2.4,After\n192.0.2.88,Door'}]}});
+  fireEvent.click(await dialog.findByText('Update and add'));
+  fireEvent.click(dialog.getByText('Review import'));
+  expect(dialog.getByText('After')).toBeTruthy();
+  expect(dialog.getByText(/Add discovery/)).toBeTruthy();
+  fireEvent.click(dialog.getByText('Change selection'));
+  fireEvent.click(dialog.getByText(/Update existing/));
+  fireEvent.click(dialog.getByText('Review import'));
+  expect(api.mock.calls.some(([p])=>p.endsWith('/42/update'))).toBe(false);
+  fireEvent.click(dialog.getByText('Apply changes · 1'));
+  await dialog.findByText('1 updated · 0 added');
+  expect(api.mock.calls.some(([p])=>p==='/engine/hosts')).toBe(false);
+  expect(JSON.parse(api.mock.calls.find(([p])=>p.endsWith('/42/update'))[1].body)).toEqual({name:'After',expected,import_match:true});
+});
+
+it('requires an explicit decision on a matching Analytics code',async()=>{
+  guardData();
+  const original=api.getMockImplementation();
+  const path='/engine/guard/pair/12345678ABCD';
+  api.mockImplementation(async(p,opts)=>{
+    if(p===path)return {ok:true};
+    const data=await original(p,opts);
+    if(p==='/engine/guard')data.pairings=[{id:'12345678ABCD',expires:Date.now()/1000+300,approved:false}];
+    return data;
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:/Security/}));
+  fireEvent.click(await screen.findByText('Connect sources'));
+  expect(await screen.findByText('1234 5678 ABCD')).toBeTruthy();
+  expect(api.mock.calls.some(([p])=>p===path)).toBe(false);
+  fireEvent.click(screen.getByText('Codes match · Approve'));
+  await waitFor(()=>expect(api.mock.calls.some(([p,o])=>p===path&&JSON.parse(o.body).approve)).toBe(true));
+});

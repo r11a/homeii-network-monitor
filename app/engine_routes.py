@@ -24,11 +24,19 @@ from .zabbix import Engine, EngineError
 _engines = {}
 
 
-def preview_csv(data, snapshot, observed=None):
-    if snapshot.get('stale'): raise EngineError(snapshot['error'])
+def preview_csv(data, snapshot, observed=None, matches=None):
+    if snapshot.get('stale'): raise EngineError(snapshot.get('error') or 'engine_unavailable')
     if not isinstance(data, str) or len(data)>512000: raise EngineError('invalid_csv')
     seen = {d['ip'] for d in snapshot['devices']}
-    rows, rejected = [], []
+    rows, rejected, updates, unchanged = [], [], [], 0
+    file_ips = set()
+    by_ip = {}
+    for device in matches or []:
+        ip = device['ip']
+        by_ip[ip] = None if ip in by_ip else device
+    aliases = {'שם התקן':'name', 'שם ההתקן':'name', 'שם':'name', 'device name':'name',
+               'כתובת התקן':'ip', 'כתובת ההתקן':'ip', 'כתובת ip':'ip', 'כתובת':'ip',
+               'ip address':'ip', 'address':'ip', 'קטגוריה':'category', 'קבוצה':'group', 'כתובת mac':'mac'}
     observed = observed or {}
     known = {mac_address(d.get('registered_mac')) for d in snapshot['devices']}
     known.update(mac_address((d.get('equipment') or {}).get('macaddress_a')) for d in snapshot['devices'])
@@ -39,12 +47,21 @@ def preview_csv(data, snapshot, observed=None):
         value = entry.get(key,'')
         return value[1:] if len(value)>1 and value[0]=="'" and value[1] in '=+-@' else value
     try:
-        reader = csv.DictReader(io.StringIO(data.lstrip('\ufeff')), strict=True)
-        if not reader.fieldnames or 'ip' not in [f.lower().strip() for f in reader.fieldnames]:
+        text = data.lstrip('\ufeff')
+        first = text.partition('\n')[0]
+        delimiter = max((',', ';', '\t'), key=first.count)
+        reader = csv.DictReader(io.StringIO(text), strict=True, delimiter=delimiter)
+        keys = [f.strip().lower() for f in reader.fieldnames or []]
+        keys = [aliases.get(k,k) for k in keys]
+        if 'ip' not in keys or len(keys)!=len(set(keys)):
             raise EngineError('invalid_csv')
+        reader.fieldnames = keys
         for index, raw in enumerate(reader, 2):
             if index > 501: raise EngineError('invalid_csv')
-            entry = {k.lower().strip(): (v or '').strip() for k, v in raw.items() if k}
+            if None in raw:
+                rejected.append({'line':index, 'reason':'invalid_csv'})
+                continue
+            entry = {k: (v or '').strip() for k, v in raw.items() if k}
             if (entry.get('approved') and not truth(entry['approved'])) or any(
                     truth(entry.get(k,'')) for k in ('ignored','quarantined')):
                 rejected.append({'line': index, 'reason':'inactive_device'})
@@ -53,9 +70,32 @@ def preview_csv(data, snapshot, observed=None):
             except ValueError:
                 rejected.append({'line': index, 'reason': 'invalid_ip'})
                 continue
-            if address in seen:
+            name = (field(entry,'name') or field(entry,'display_name') or field(entry,'hostname'))[:128]
+            group = (field(entry,'group') or field(entry,'category') or field(entry,'groups').split(', ')[0])[:128]
+            device = by_ip.get(address)
+            if device and address not in file_ips:
+                file_ips.add(address)
+                expected = mac_address(entry.get('mac'))
+                if (device.get('identity_changed') or device.get('video_conflict') or
+                    live.get(device.get('mac'), address) != address or
+                    (entry.get('mac') and (not expected or expected != device.get('mac') or live.get(expected,address)!=address))):
+                    rejected.append({'line':index, 'reason':'identity_changed'})
+                    continue
+                changes = {}
+                if name and name != device['name']:
+                    changes['name'] = name
+                if group and group not in device['groups']:
+                    changes['category'] = group
+                if not changes:
+                    unchanged += 1
+                    continue
+                updates.append({'id':device['id'], 'ip':address, 'name':name or device['name'], 'group':group,
+                                'changes': changes, 'expected':{k:device[k] for k in ('ip','mac','name','groups')}})
+                continue
+            if address in seen or address in file_ips:
                 rejected.append({'line': index, 'reason':'duplicate_address'})
                 continue
+            file_ips.add(address)
             # A file is evidence for comparison only. Registration uses the local identity.
             expected = mac_address(entry.get('mac'))
             actual = observed.get(address, {}).get('mac')
@@ -76,13 +116,16 @@ def preview_csv(data, snapshot, observed=None):
                 continue
             seen.add(address)
             known.update((expected, actual))
-            rows.append({'ip':address, 'name':(field(entry,'name') or field(entry,'display_name') or field(entry,'hostname'))[:128],
+            rows.append({'ip':address, 'name':name,
                          'location':field(entry,'location')[:255],
-                         'group':(field(entry,'group') or field(entry,'category') or field(entry,'groups').split(', ')[0])[:128],
+                         'group':group,
                          'critical':truth(entry.get('critical','')), **extra})
     except csv.Error:
         raise EngineError('invalid_csv') from None
-    return {'rows':rows, 'rejected':rejected}
+    result = {'rows':rows, 'rejected':rejected}
+    if matches is not None:
+        result.update(updates=updates, unchanged=unchanged)
+    return result
 
 
 IDENTITY_PREFIX = 'hii.identity.'
@@ -346,6 +389,9 @@ def register_engine_routes(app, core, require_role):
     async def preview(request: Request):
         data = await body(request)
         snapshot = await run_in_threadpool(current().snapshot)
+        matches = None
+        if data.get('match_existing') is True and 'csv' in data and 'kuma' not in data:
+            matches = (await run_in_threadpool(enrich,snapshot))['devices']
         snapshot = {**snapshot,'devices':[*snapshot['devices'], *current().archived.values()]}
         if 'kuma' in data:
             from .api import uptime_kuma_import_plan
@@ -362,7 +408,14 @@ def register_engine_routes(app, core, require_role):
                               for d in plan['devices'] if not d['existing']],
                       'rejected':[], 'summary':plan['summary']}
         else:
-            result = preview_csv(data.get('csv'), snapshot, await run_in_threadpool(neighbors, core))
+            result = preview_csv(data.get('csv'), snapshot, await run_in_threadpool(neighbors, core), matches)
+            if matches is not None and result['rows']:
+                try:
+                    detected = {d['ip'] for d in (await run_in_threadpool(current().discoveries))['devices']}
+                except EngineError:
+                    detected = set()
+                for row in result['rows']:
+                    row['detected'] = row['ip'] in detected
         found = await run_in_threadpool(current().identities.lookup, [r['ip'] for r in result['rows']], core)
         catalog = await run_in_threadpool(load,current(),desk.source)
         signals = current().video.snapshot()[0]
@@ -401,6 +454,8 @@ def register_engine_routes(app, core, require_role):
         data = await body(request)
         engine = current()
         if 'expected' not in data:
+            if 'import_match' in data:
+                raise EngineError('invalid_request')
             return await run_in_threadpool(engine.update_host, hostid, data)
 
         def apply_review():
@@ -409,6 +464,19 @@ def register_engine_routes(app, core, require_role):
                 if snapshot['stale']:
                     raise EngineError('engine_unavailable')
                 host = next((d for d in snapshot['devices'] if d['id'] == hostid), None)
+                if host and data.get('import_match') is True:
+                    current_host = enrich({'devices':[host]})['devices'][0]
+                    if (current_host['identity_changed'] or current_host.get('video_conflict') or
+                            any(other['id'] != hostid and other['ip'] == host['ip'] for other in snapshot['devices']) or
+                            (current_host['mac'] and any(ip != host['ip'] and row['mac'] == current_host['mac']
+                                                         for ip,row in neighbors(core).items())) or
+                            data['expected'] != {k:current_host[k] for k in ('ip','mac','name','groups')}):
+                        raise EngineError('identity_changed')
+                    changes = {k:data[k] for k in ('name','category') if k in data}
+                    if (not changes or set(data)-{'expected','import_match','name','category'} or
+                            any(not isinstance(v,str) or not v.strip() or len(v)>128 for v in changes.values())):
+                        raise EngineError('invalid_request')
+                    return engine.update_host(hostid, changes)
                 if not host or not host['managed']:
                     raise EngineError('host_not_found')
                 if 'parent' in data:

@@ -27,10 +27,10 @@ def register_guard(app, core, require_role):
     def guard():
         return guard_for(core)
 
-    async def body(request):
+    async def body(request, limit=524288):
         raw = bytearray()
         async for chunk in request.stream():
-            if len(raw) + len(chunk) > 524288:
+            if len(raw) + len(chunk) > limit:
                 raise EngineError('invalid_request')
             raw.extend(chunk)
         try:
@@ -62,6 +62,7 @@ def register_guard(app, core, require_role):
         report['sites'] = g.sites(user['username'], admin, days=days)
         if admin:
             report['keys'] = g.keys()
+            report['pairings'] = g.pairings()
         return report
 
     @app.get('/api/engine/guard/history/{host}/{metric}')
@@ -71,6 +72,18 @@ def register_guard(app, core, require_role):
         if metric in POLICY and not can_review(require_role(request, 'admin', 'user', 'viewer', 'control')):
             raise PermissionError('permission_denied')
         return guard().history(host, metric)
+
+    @app.post('/api/analytics/pair')
+    async def request_pair(request: Request):
+        data = await body(request, 256)
+        result = await run_in_threadpool(guard().request_pairing,data.get('digest'))
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+
+    @app.post('/api/engine/guard/pair/{code}')
+    async def decide_pair(code: str, request: Request):
+        require_role(request,'admin')
+        data = await body(request, 128)
+        return await run_in_threadpool(guard().decide_pairing,code,data.get('approve'))
 
     @app.post('/api/engine/guard/keys')
     async def create_key(request: Request):

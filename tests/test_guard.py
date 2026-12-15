@@ -1143,3 +1143,98 @@ def test_address_map_empty_and_partial_inventory(stack, monkeypatch):
     assert result['partial'] and result['items']==[] and result['available']==0
     assert core.free_ips_diagnostics(network='0.0.0.0/0')['error']=='network_too_large'
     assert core.free_ips_diagnostics(network='::/0')['error']=='invalid_network'
+
+
+def test_dhcp_excludes_pool_and_static_leases_per_network(stack, monkeypatch):
+    from app import local_host
+    monkeypatch.setattr(core, 'get_networks', lambda: ['192.0.2.0/24','198.51.100.0/30'])
+    monkeypatch.setattr(core, 'arp_scan_networks', lambda: [])
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [])
+    monkeypatch.setattr(local_host, 'local_host', lambda: {})
+    stack.engine.discoveries = lambda: {'devices':[], 'rules':[]}
+    data = dict(network='192.0.2.0/24',gateway='192.0.2.1',start='192.0.2.100',end='192.0.2.249',
+                leases=['192.0.2.2','192.0.2.3','192.0.2.130','192.0.2.3'],revision=None)
+
+    def save(**options):
+        return stack.client.post('/api/tools/dhcp',json={**data,**options}).status_code
+
+    for bad in (dict(leases=['192.0.2.255']),dict(leases=['198.51.100.1']),dict(start='192.0.2.250'),
+                dict(start=''),dict(gateway='192.0.2.0'),dict(network='203.0.113.0/24')):
+        assert save(**bad) == 400
+    assert save() == 200 and save() == 409
+    result = core.free_ips_diagnostics()
+    assert result['items'] == ['192.0.2.'+str(n) for n in [*range(4,100), *range(250,255)]]
+    assert result['known']['192.0.2.2']['id'] == '42'
+    assert result['known']['192.0.2.130']['source'] == 'lease'
+    assert result['known']['192.0.2.249']['source'] == 'pool'
+    assert core.free_ips_diagnostics(network='198.51.100.0/30')['available'] == 2
+    assert save(revision=result['dhcp']['revision'],leases=[],gateway='',start='',end='') == 200
+    assert core.free_ips_diagnostics()['available'] == 253
+    stack.actor['role'] = 'viewer'
+    assert save() == 403
+
+
+def test_reviewed_csv_updates_only_the_matching_device(stack, monkeypatch):
+    monkeypatch.setattr(core,'read_proc_arp',lambda:[])
+    stack.engine.discoveries = lambda: {'devices':[{'ip':'192.0.2.3'}],'rules':[]}
+    calls = []
+    stack.engine.update_host = lambda hid, values: calls.append((hid,values)) or {'ok':True}
+    csv = ('\ufeffשם התקן;כתובת התקן;קטגוריה\nכניסה;192.0.2.2;מצלמות\n'
+           'אינטרקום;192.0.2.3;דלתות\nduplicate;192.0.2.2;other\n')
+    preview = stack.client.post('/api/engine/import-preview',json={'csv':csv,'match_existing':True}).json()
+    assert not calls and preview['rows'][0]['detected']
+    assert preview['rejected'] == [{'line':4,'reason':'duplicate_address'}]
+    update, = preview['updates']
+    assert update['changes'] == {'name':'כניסה','category':'מצלמות'}
+    path = '/api/engine/hosts/42/update'
+    body = {**update['changes'],'expected':update['expected'],'import_match':True}
+    assert stack.client.post(path,json={**body,'ip':'192.0.2.7'}).status_code >= 400
+    stack.snap['devices'].append(dict(stack.host,id='43'))
+    assert stack.client.post(path,json=body).json()['error'] == 'identity_changed'
+    stack.snap['devices'].pop()
+    stack.host['ip'] = '192.0.2.8'
+    assert stack.client.post(path,json=body).json()['error'] == 'identity_changed'
+    assert not calls
+    stack.host['ip'] = '192.0.2.2'
+    assert stack.client.post(path,json=body).status_code == 200
+    assert calls == [('42',update['changes'])]
+    stack.host.update(name='כניסה',groups=['מצלמות'])
+    result = stack.client.post('/api/engine/import-preview',json={'csv':csv,'match_existing':True}).json()
+    assert result['unchanged'] == 1 and not result['updates']
+
+
+def test_pairing_requires_local_request_admin_and_original_secret(stack):
+    import hashlib
+    c = TestClient(api.app, client=('127.0.0.1', 50123))
+    secret = 'hm.' + 'a' * 48
+    digest = hashlib.sha256(secret.encode()).hexdigest()
+    path = '/api/analytics/pair'
+    auth = {'Authorization':'Bearer ' + secret}
+    assert c.post(path,json={'digest':digest},headers={'Origin':'http://example.org'}).status_code == 403
+    assert c.post(path,json={'digest':secret}).status_code >= 400
+    response = c.post(path,json={'digest':digest}).json()
+    code = hashlib.sha256(('HOMEII/1/'+digest).encode()).hexdigest()[:12].upper()
+    assert response == {'code':code,'protocol':'homeii-pair/1','ttl':300}
+    assert c.get('/api/ha/dashboard',headers=auth).status_code == 403
+    request = '/api/engine/guard/pair/' + code
+    g = guard(stack)
+    assert digest not in str(g.pairings())
+    stack.actor['role'] = 'viewer'
+    assert c.post(request,json={'approve':True}).status_code == 403
+    stack.actor['role'] = 'admin'
+    assert c.post(request,json={'approve':True}).status_code == 200
+    assert c.get('/api/ha/dashboard',headers={'Authorization':'Bearer hm.'+digest}).status_code == 403
+    assert c.get('/api/ha/dashboard',headers=auth).json()['schema'] == 'homeii-analytics/2'
+    assert not g.pairings()
+    assert c.post('/api/guard/receive',json={},headers=auth).status_code == 403
+    g.revoke(g.keys()[0]['id'])
+    assert c.get('/api/ha/dashboard',headers=auth).status_code == 403
+    assert c.post(path,json={'digest':digest}).status_code >= 400
+    code = g.request_pairing('0'*64)['code']
+    g.decide_pairing(code,True)
+    with pytest.MonkeyPatch.context() as clock:
+        later = time.time()+301
+        clock.setattr(time,'time',lambda:later)
+        assert not g.pairings()
+        with pytest.raises(EngineError):
+            g.decide_pairing(code,False)

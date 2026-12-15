@@ -243,6 +243,21 @@ def api_settings():
         conn.close()
 
 
+@app.post("/api/tools/dhcp")
+async def api_dhcp(request: Request):
+    from app import core, dhcp
+    require_role(request, "admin")
+    try:
+        data = await request.json()
+        if not isinstance(data, dict) or set(data) != {"network", "gateway", "start", "end", "leases", "revision"}:
+            raise ValueError
+        if not await run_in_threadpool(dhcp.save, core, data):
+            return JSONResponse({"error": "dhcp_changed"}, status_code=409)
+    except ValueError:
+        return JSONResponse({"error": "invalid_dhcp"}, status_code=400)
+    return {"ok": True}
+
+
 @app.post("/api/tools/run")
 async def api_tools_run(request: Request):
     # Slow diagnostics must not stall the live monitoring endpoints.
@@ -386,6 +401,17 @@ async def enforce_api_permissions(request: Request, call_next):
             code = 401 if str(exc) == "authentication_required" else 403
             return JSONResponse({"error": str(exc)}, status_code=code)
         return None
+
+    if path == '/api/analytics/pair' and request.method == 'POST':
+        # No user session, no dashboard access. The only operation is asking the local admin to approve a verifier.
+        try:
+            peer = ip_address(request.client.host)
+            if (not zabbix_enabled() or not (peer.is_private or peer.is_loopback) or
+                    request.headers.get('origin') or request.headers.get('content-type','').split(';')[0]!='application/json'):
+                return JSONResponse({'error':'permission_denied'},status_code=403)
+        except (AttributeError, ValueError):
+            return JSONResponse({'error':'permission_denied'},status_code=403)
+        return await call_next(request)
 
     if path.startswith('/api/guard/'):
         from app.guard_routes import guard_for

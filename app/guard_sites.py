@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import hashlib
+import re
 import secrets
 import time
 
@@ -24,6 +25,8 @@ def init_sites(db):
         CREATE TABLE IF NOT EXISTS guard_keys(
           source TEXT, id TEXT PRIMARY KEY, kind TEXT, label TEXT, customer TEXT, digest TEXT UNIQUE,
           target REAL, updated INTEGER DEFAULT 0, revoked INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS guard_pairing(
+          source TEXT, id TEXT PRIMARY KEY, digest TEXT UNIQUE, expires INTEGER, approved INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS guard_access(
           id TEXT, reader TEXT, PRIMARY KEY(id,reader));
         CREATE TABLE IF NOT EXISTS guard_branches(
@@ -61,13 +64,56 @@ class Sources:
             db.executemany('INSERT INTO guard_access VALUES(?,?)', [(key, r) for r in readers if r])
         return {'id': key, 'token': secret}
 
+    def request_pairing(self, digest):
+        # Analytics keeps the random credential. Only its verifier ever reaches the pending queue.
+        if not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}',digest):
+            invalid()
+        now, source = int(time.time()), self.source
+        code = hashlib.sha256(('HOMEII/1/'+digest).encode()).hexdigest()[:12].upper()
+        with closing(self.core.db()) as db, db:
+            db.execute('DELETE FROM guard_pairing WHERE expires<=?', (now,))
+            if (db.execute('SELECT COUNT(*) FROM guard_pairing WHERE source=?',(source,)).fetchone()[0]>=5
+                    or db.execute('SELECT 1 FROM guard_keys WHERE digest=?',(digest,)).fetchone()
+                    or not db.execute('INSERT OR IGNORE INTO guard_pairing(source,id,digest,expires) VALUES(?,?,?,?)',
+                                      (source,code,digest,now+300)).rowcount):
+                invalid()
+        return {'protocol':'homeii-pair/1','code':code,'ttl':300}
+
+    def pairings(self):
+        with closing(self.core.db()) as db:
+            return [dict(row) for row in db.execute(
+                'SELECT id,expires,approved FROM guard_pairing WHERE source=? AND expires>? ORDER BY expires DESC',
+                (self.source,int(time.time())))]
+
+    def decide_pairing(self, code, approve):
+        if type(approve) is not bool:
+            invalid()
+        with closing(self.core.db()) as db, db:
+            action = ('UPDATE guard_pairing SET approved=1 WHERE approved=0 AND ' if approve
+                      else 'DELETE FROM guard_pairing WHERE ')
+            if not db.execute(action+'source=? AND id=? AND expires>?',(self.source,code,int(time.time()))).rowcount:
+                invalid()
+        return {'ok':True}
+
     def authorize(self, header, export, analytics=False):
         if not header.startswith('Bearer hm.'):
             return None
+        digest = hashlib.sha256(header[7:].encode()).hexdigest()
         with closing(self.core.db()) as db:
+            if analytics:
+                # Activation requires the original secret and consumes the approved request atomically.
+                pending = db.execute('SELECT id FROM guard_pairing WHERE source=? AND digest=? AND approved=1',
+                                     (self.source,digest)).fetchone()
+                if pending:
+                    with db:
+                        if db.execute('DELETE FROM guard_pairing WHERE source=? AND digest=? AND approved=1 AND expires>?',
+                                      (self.source,digest,int(time.time()))).rowcount:
+                            db.execute('INSERT OR IGNORE INTO guard_keys(source,id,kind,label,customer,digest,target) VALUES(?,?,?,?,?,?,?)',
+                                       (self.source,secrets.token_hex(12),'analytics_services',
+                                        'HOMEII Analytics · '+pending['id'], '',digest,99.9))
             row = db.execute(
                 'SELECT id,kind FROM guard_keys WHERE source=? AND digest=? AND revoked=0',
-                (self.source, hashlib.sha256(header[7:].encode()).hexdigest()),
+                (self.source, digest),
             ).fetchone()
             if row and (row['kind'] == 'export') == export and (row['kind'] in ('analytics','analytics_services')) == analytics:
                 if analytics:
