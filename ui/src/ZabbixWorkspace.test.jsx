@@ -790,8 +790,11 @@ it('previews compatible v7 settings, requires confirmation and applies preferenc
   await screen.findByText(/Restore complete/);
   const write=requests.find(([path])=>path.endsWith('/restore'));
   expect(write[1]).toMatchObject({package:file,update:false,token:'reviewed'});
-  expect(localStorage.getItem('homeii-engine-layout')).toBe('list');
-  expect(localStorage.getItem('homeii-engine-theme')).toBe('light');
+  // The preference effects run after React commits the restore confirmation.
+  await waitFor(()=>{
+    expect(localStorage.getItem('homeii-engine-layout')).toBe('list');
+    expect(localStorage.getItem('homeii-engine-theme')).toBe('light');
+  });
 });
 
 it('adds an identified device manually in a single create request',async()=>{
