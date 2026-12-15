@@ -2022,49 +2022,61 @@ def speedtest_diagnostics() -> dict[str, Any]:
     }
 
 
-def free_ips_diagnostics(target: str = "") -> dict[str, Any]:
-    cidr = infer_assigned_network(target) if target and looks_like_ip(target) else ""
-    if not cidr:
-        networks = get_networks()
-        cidr = networks[0] if networks else ""
-    if not cidr:
-        return {"ok": False, "status": "down", "network": "", "available": 0, "checked": 0, "items": [], "error": "No monitored network available"}
-    try:
-        network = ipaddress.ip_network(cidr, strict=False)
-    except Exception:
-        return {"ok": False, "status": "down", "network": cidr, "available": 0, "checked": 0, "items": [], "error": "Invalid network"}
+def free_ips_diagnostics(target: str = "", network: str = "") -> dict[str, Any]:
+    """Build a passive address ledger. Unknown addresses are not DHCP guarantees."""
+    from app.local_host import local_host
+    from app.engine_routes import engine
+    from app.zabbix import EngineError
 
-    used_ips: set[str] = set()
-    for device in get_devices(include_ignored=True):
-        ip = str(device.get("ip", "") or "").strip()
-        if not ip:
-            continue
+    networks = get_networks()
+    sources = []
+    partial = False
+    if zabbix_enabled():
+        monitor = engine(BASE_DIR)
+        snapshot = monitor.snapshot()
+        if snapshot.get("stale"):
+            return {"ok": False, "status": "down", "error": "inventory_stale"}
+        sources.extend([("monitored", snapshot["devices"]), ("archived", monitor.archived.values())])
         try:
-            if ipaddress.ip_address(ip) in network:
-                used_ips.add(ip)
-        except Exception:
-            continue
-    for item in arp_scan_networks() + read_proc_arp():
-        ip = str(item.get("ip", "") or "").strip()
-        if not ip:
-            continue
-        try:
-            if ipaddress.ip_address(ip) in network:
-                used_ips.add(ip)
-        except Exception:
-            continue
-
-    all_hosts = [str(host) for host in network.hosts()]
-    free_hosts = [ip for ip in all_hosts if ip not in used_ips]
-    max_items = 128
+            found = monitor.discoveries()
+            sources.append(("discovered", found["devices"]))
+            partial = bool(found.get("truncated"))
+            networks = normalize_networks([*networks, *(rule["iprange"] for rule in found["rules"]
+                                            if str(rule["status"]) == "0" and "/" in rule["iprange"])])
+        except EngineError:
+            partial = True
+    sources.extend([("host", [local_host()]), ("saved", get_devices(include_ignored=True, include_quarantined=True)),
+                    ("neighbor", arp_scan_networks() + read_proc_arp())])
+    networks = [cidr for cidr in networks if ":" not in cidr]
+    cidr = network or (infer_assigned_network_for_list(target, networks) if target else next(iter(networks), ""))
+    if not networks or cidr not in networks:
+        return {"ok": False, "status": "down", "networks": networks, "error": "invalid_network"}
+    subnet = ipaddress.IPv4Network(cidr)
+    # Bound enumeration even for a misconfigured /0. Never imply a partial list is complete.
+    if subnet.num_addresses > 65536:
+        return {"ok": False, "status": "down", "networks": networks, "network": cidr, "error": "network_too_large"}
+    known = {}
+    for source, rows in sources:
+        for row in rows:
+            ip = row.get("ip", "")
+            if ip in known:
+                continue
+            try:
+                address = ipaddress.IPv4Address(ip)
+            except ValueError:
+                continue
+            if address not in subnet or (subnet.prefixlen < 31 and address in (subnet.network_address, subnet.broadcast_address)):
+                continue
+            known[ip] = {"source": source, "name": row.get("name") or row.get("reported_name") or ""}
+            if source == "monitored":
+                known[ip]["id"] = row["id"]
+    free = [ip for host in subnet.hosts() if (ip := str(host)) not in known]
     return {
-        "ok": True,
-        "status": "healthy" if free_hosts else "degraded",
-        "network": cidr,
-        "available": len(free_hosts),
-        "checked": len(all_hosts),
-        "items": free_hosts[:max_items],
-        "truncated": len(free_hosts) > max_items,
+        "ok": True, "status": "healthy" if free and not partial else "degraded",
+        "network": cidr, "networks": networks, "partial": partial,
+        "netmask": str(subnet.netmask), "broadcast": str(subnet.broadcast_address) if subnet.prefixlen < 31 else "",
+        "available": len(free), "checked": len(free) + len(known),
+        "items": free, "known": known, "truncated": False,
     }
 
 

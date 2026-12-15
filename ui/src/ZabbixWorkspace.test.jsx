@@ -1018,3 +1018,120 @@ it('prioritizes a recorder reporting storage issues over generic recording advic
   expect(await screen.findByText(/Recorder storage alert/)).toBeTruthy();
   expect(screen.getByText('620 s')).toBeTruthy();
 });
+
+function diagnostics(handler) {
+  const original = api.getMockImplementation();
+  api.mockImplementation(async (path, options) => {
+    if(path!=='/tools/run') return original(path, options);
+    const payload=JSON.parse(options.body);
+    const tool=payload.tools[0];
+    return {tools:{[tool]:handler(tool,payload)}};
+  });
+}
+
+it('shows every candidate beyond 128, copies a full IP, and explains occupied addresses',async()=>{
+  const items=Array.from({length:253},(_,i)=>'192.0.2.'+(i+2));
+  diagnostics(()=>({ok:true,network:'192.0.2.0/24',checked:254,available:253,items,
+    known:{'192.0.2.1':{name:'Lobby router',source:'monitored',id:'42'}}}));
+  const writeText=vi.fn().mockResolvedValue(undefined);
+  const old=Object.getOwnPropertyDescriptor(navigator,'clipboard');
+  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}});
+  try {
+    render(<ZabbixWorkspace/>);
+    fireEvent.click(await screen.findByRole('button',{name:'Diagnostics'}));
+    const field=await screen.findByLabelText('Search addresses');
+    fireEvent.change(field,{target:{value:'254'}});
+    fireEvent.click(screen.getByLabelText('Copy 192.0.2.254'));
+    await screen.findByText(/Copied/);
+    expect(writeText).toHaveBeenCalledWith('192.0.2.254');
+    fireEvent.click(screen.getByText('Ranges'));
+    expect(screen.getByText('192.0.2.2 – 192.0.2.254')).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(/192.0.2.1 · Lobby router/));
+    expect(screen.getByText('Lobby router · Monitored')).toBeTruthy();
+    fireEvent.click(screen.getByText('Lobby router · Monitored'));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+  } finally {
+    if(old) Object.defineProperty(navigator,'clipboard',old);
+    else delete navigator.clipboard;
+  }
+});
+
+it('does not retain stale address suggestions and handles a full subnet separately',async()=>{
+  let attempts=0;
+  diagnostics(()=>++attempts===1?{ok:true,items:[],available:0,checked:2,network:'192.0.2.0/30',
+    known:{'192.0.2.1':{source:'neighbor'},'192.0.2.2':{source:'host'}}}:{ok:false,error:'inventory_stale'});
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Diagnostics'}));
+  await screen.findByText('No candidates in this subnet');
+  expect(screen.getByLabelText('Export results to CSV').disabled).toBe(true);
+  fireEvent.click(screen.getByLabelText('Refresh addresses'));
+  expect(await screen.findByText(/Inventory is stale/)).toBeTruthy();
+  expect(screen.queryByLabelText('Address map')).toBeNull();
+});
+
+it('calculates subnet boundaries locally and keeps ping results bound to the measured IP',async()=>{
+  diagnostics(tool=>tool==='ping'?{status:'healthy',transmitted:4,received:4,loss_pct:0,latency_avg_ms:2.4}:
+    {ok:true,network:'192.0.2.0/30',checked:2,available:2,items:['192.0.2.1','192.0.2.2'],known:{}});
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Diagnostics'}));
+  await screen.findByLabelText('Copy 192.0.2.2');
+  fireEvent.click(screen.getByText('Subnet'));
+  expect(screen.getByText('255.255.255.252')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Prefix length'),{target:{value:'31'}});
+  expect(screen.getByText('192.0.2.1')).toBeTruthy();
+  expect(api.mock.calls.filter(([path])=>path==='/tools/run')).toHaveLength(1);
+  fireEvent.click(screen.getByText('Ping'));
+  const input=screen.getByLabelText('Target address');
+  fireEvent.change(input,{target:{value:'192.0.2.1'}});
+  fireEvent.click(screen.getByText('Run test'));
+  await screen.findByText('Response time');
+  fireEvent.change(input,{target:{value:'192.0.2.2'}});
+  expect(screen.queryByText('Response time')).toBeNull();
+});
+
+it('keeps disconnects and moves visible across tabs with working shortcuts and back navigation',async()=>{
+  const original=api.getMockImplementation();
+  api.mockImplementation(async(path,options)=>{
+    const data=await original(path,options);
+    if(path.startsWith('/engine/devices')){
+      data.moves={count:1,name:'Camera'};
+      data.counts.offline=1;
+      data.events=[{id:'1',name:'Camera',diagnosis:{code:'local_path'},severity:1,hostids:['42'],hosts:{'42':'Camera'},since:10},
+        {id:'2',name:'Other',severity:5,since:11}];
+      data.service_events=[{id:'guard-1',case_id:1,service:'ip_changed',name:'Camera',severity:2,since:12,
+        label:['שינוי כתובת IP','IP address changed'],old_ip:'192.0.2.4',new_ip:'192.0.2.8'}];
+    }
+    return data;
+  });
+  render(<ZabbixWorkspace/>);
+  await screen.findByText('Device disconnected');
+  expect(screen.queryByText('Other')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'Reports'}));
+  expect(screen.getByRole('button',{name:/192.0.2.4 → 192.0.2.8/})).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:/Disconnected · 1/}));
+  await waitFor(()=>expect(api.mock.calls.some(([path])=>path.includes('state=offline'))).toBe(true));
+  fireEvent.click(screen.getByRole('button',{name:'Back'}));
+  expect(screen.getByRole('button',{name:'Reports'}).getAttribute('aria-current')).toBe('page');
+  fireEvent.click(screen.getByRole('button',{name:'Options'}));
+  expect(screen.getByText('Sign out')).toBeTruthy();
+  fireEvent.keyDown(screen.getByText('Sign out'),{key:'Escape'});
+  expect(screen.queryByText('Sign out')).toBeNull();
+});
+
+it('keeps a failed subnet refresh visible when switching tools and retries the requested network',async()=>{
+  const nets=['192.0.2.0/30','198.51.100.0/30'];
+  diagnostics((id,body)=> id==='free_ips' && body.network===nets[1] ? {ok:false,error:'inventory_stale'} :
+    {ok:true,network:nets[0],networks:nets,checked:2,available:2,items:['192.0.2.1','192.0.2.2'],known:{}});
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Diagnostics'}));
+  fireEvent.change(await screen.findByLabelText('Network'),{target:{value:nets[1]}});
+  await screen.findByText(/Inventory is stale/);
+  fireEvent.click(screen.getByText('DNS'));
+  fireEvent.change(screen.getByLabelText('Target address'),{target:{value:'192.0.2.1'}});
+  fireEvent.click(screen.getByText('Free addresses'));
+  expect(screen.queryByLabelText('Copy 192.0.2.1')).toBeNull();
+  fireEvent.click(screen.getByLabelText('Refresh addresses'));
+  await screen.findByText(/Inventory is stale/);
+  const requests=api.mock.calls.filter(([path])=>path==='/tools/run');
+  expect(JSON.parse(requests.at(-1)[1].body).network).toBe(nets[1]);
+});

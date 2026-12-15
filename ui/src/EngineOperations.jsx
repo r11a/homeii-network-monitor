@@ -3,7 +3,8 @@ import { ChartNoAxesCombined, Download, Search } from 'lucide-react';
 import { HistoryGraphs, Measures } from './EngineHistory';
 import { Dial, Hardware, Pager, Status } from './NetworkViews';
 import { api } from './api';
-import { Tools, UserManagement } from './App';
+import { UserManagement } from './App';
+import NetworkTools from './NetworkTools';
 import { AuditLog } from './Operations';
 import { exportInventory, csvTable, download } from './inventoryFiles';
 import { translator } from './i18n';
@@ -81,7 +82,7 @@ function SlaReport({ rows, period, sla, change, l, close, generate }) {
   </section>;
 }
 
-export default function EngineOperations({ tab, language, user, l, stateName, stale, groups, devices }) {
+export default function EngineOperations({ tab, language, user, l, stateName, stale, groups, devices, onDevice }) {
   const [rows, setRows] = useState([]);
   const [fleet,setFleet] = useState(null);
   const [error, setError] = useState('');
@@ -135,7 +136,7 @@ export default function EngineOperations({ tab, language, user, l, stateName, st
     };
   }, [tab, stale]);
   if (tab === 'tools')
-    return <Tools data={{ devices: devices.map((d) => ({ ...d, display_name: d.name })) }} t={t} />;
+    return <NetworkTools {...{ l, devices, onDevice, stale }} />;
   if (tab === 'users') return <UserManagement t={t} currentUser={user} />;
   if (tab === 'audit') return <AuditLog t={t} language={language} />;
   const filtered = rows.filter(

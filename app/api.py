@@ -245,7 +245,11 @@ def api_settings():
 
 @app.post("/api/tools/run")
 async def api_tools_run(request: Request):
-    payload = await request.json()
+    # Slow diagnostics must not stall the live monitoring endpoints.
+    return await run_in_threadpool(run_tools, await request.json())
+
+
+def run_tools(payload: dict):
     target = str(payload.get("target", "") or "").strip()
     requested_tools = payload.get("tools", ["ping", "trace", "ports", "dns"])
     if not isinstance(requested_tools, list):
@@ -281,7 +285,7 @@ async def api_tools_run(request: Request):
     if "speed" in selected_tools or "all" in selected_tools:
         result["tools"]["speed"] = speedtest_diagnostics()
     if "free_ips" in selected_tools:
-        result["tools"]["free_ips"] = free_ips_diagnostics(target)
+        result["tools"]["free_ips"] = free_ips_diagnostics(target, str(payload.get("network") or ""))
 
     status_rank = {"healthy": 0, "degraded": 1, "down": 2}
     overall = "healthy"

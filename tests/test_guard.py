@@ -76,6 +76,9 @@ def test_address_move_is_remembered_deduplicated_and_rechecked(stack, monkeypatc
     (notice,) = g.desk.enrich(stack.snap, for_ha=True)['notifications']
     assert notice['old_ip'] == stack.host['ip'] and notice['new_ip'] == row['ip']
     assert g.pending_moves()['count'] == 1
+    g.triage(stack.snap)
+    move, = stack.snap['service_events']
+    assert (move['old_ip'], move['new_ip']) == ('192.0.2.2', '192.0.2.90')
     stack.actor['role'] = 'user'
     assert stack.client.post(path, json={}).status_code == 403
     stack.actor['role'] = 'admin'
@@ -1100,3 +1103,43 @@ def test_video_evidence_distinguishes_signal_recording_disk_and_expiry(stack):
     assert g.dashboard(stack.snap,now+3600)['devices'][0]['video_status']['stream']=='stale'
     stack.host['status']='paused'
     assert g.dashboard(stack.snap,now)['devices'][0]['video_status']['recording']=='unknown'
+
+
+def test_address_map_uses_full_inventory_and_never_truncates(stack, monkeypatch):
+    from app import local_host
+    monkeypatch.setattr(core, 'get_networks', lambda: ['192.0.2.0/24', '198.51.100.0/30'])
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [{'ip': '192.0.2.3'}])
+    monkeypatch.setattr(core, 'arp_scan_networks', lambda: [{'ip': '192.0.2.2'}, {'ip': '192.0.2.255'}])
+    monkeypatch.setattr(local_host, 'local_host', lambda: {'ip': '192.0.2.1'})
+    stack.host['status'] = 'offline'
+    stack.engine.archived = {'7': {'ip': '192.0.2.4'}}
+    stack.engine.discoveries = lambda: {'devices': [{'ip': '192.0.2.5'}], 'rules': []}
+
+    def run(**opts):
+        result = stack.client.post('/api/tools/run', json={'tools': ['free_ips'], **opts})
+        return result.json()['tools']['free_ips']
+
+    result = run()
+    assert result['checked'] == 254 and result['available'] == 249 and not result['truncated']
+    assert result['items'] == ['192.0.2.' + str(i) for i in range(6,255)]
+    assert result['known']['192.0.2.2'] == {'source':'monitored', 'name':'Camera 1', 'id':'42'}
+    assert run(network='198.51.100.0/30')['items'] == ['198.51.100.1','198.51.100.2']
+    assert run(target='198.51.100.1')['checked'] == 2
+    assert not run(network='203.0.113.0/24')['ok']
+    stack.snap['stale'] = True
+    assert run()['error'] == 'inventory_stale'
+    stack.actor['role'] = 'viewer'
+    assert stack.client.post('/api/tools/run',json={'tools':['free_ips']}).status_code == 403
+
+
+def test_address_map_empty_and_partial_inventory(stack, monkeypatch):
+    from app import local_host
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [])
+    monkeypatch.setattr(core, 'arp_scan_networks', lambda: [])
+    monkeypatch.setattr(core, 'get_networks', lambda: ['192.0.2.0/30','0.0.0.0/0','::/0'])
+    monkeypatch.setattr(local_host, 'local_host', lambda: {'ip': '192.0.2.1'})
+    stack.engine.discoveries = lambda: {'devices': [], 'rules': [], 'truncated': True}
+    result = core.free_ips_diagnostics()
+    assert result['partial'] and result['items']==[] and result['available']==0
+    assert core.free_ips_diagnostics(network='0.0.0.0/0')['error']=='network_too_large'
+    assert core.free_ips_diagnostics(network='::/0')['error']=='invalid_network'

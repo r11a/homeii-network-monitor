@@ -122,7 +122,7 @@ class Guard(Sources):
         with closing(self.core.db()) as db:
             cases = db.execute(
                 """SELECT c.id,c.host,c.name,c.code,c.origin,c.opened,c.updated,c.severity,c.owner,c.escalated,
-                   c.value,c.threshold,c.baseline,m.new_ip,
+                   c.value,c.threshold,c.baseline,m.old_ip,m.new_ip,
                    COUNT(*) OVER () AS total FROM guard_cases c LEFT JOIN guard_moves m ON c.id=m.case_id
                    WHERE c.source=? AND c.closed IS NULL
                    ORDER BY severity DESC, escalated DESC, opened, id LIMIT 500""",
@@ -169,6 +169,8 @@ class Guard(Sources):
                 'hostids': [row['host']] if host else [],
                 'hosts': {row['host']: host['name']} if host else {},
             }
+            if row['code'] == 'ip_changed':
+                event.update(old_ip=row['old_ip'], new_ip=row['new_ip'])
             if field and field['rule'] != 'event' and not row['code'].startswith('missing.'):
                 event['reading_stale'] = not 0 <= now - row['updated'] <= field['ttl']
                 if not snapshot.get('stale') and not event['reading_stale']:

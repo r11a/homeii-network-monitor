@@ -18,6 +18,11 @@ import {
   CircleHelp,
   LayoutGrid,
   LogOut,
+  ArrowRightLeft,
+  ChevronDown,
+  Ellipsis,
+  Languages,
+  Unplug,
   Maximize,
   Minimize,
   Moon,
@@ -181,6 +186,30 @@ function Modal({ wide, title, children, close, l, locked = false, back, inactive
   );
 }
 
+function HeaderMenu({ label, icon: Icon, current, children, showLabel=false }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef(null);
+  useEffect(()=>{
+    if(!open) return;
+    const outside = (e)=>{ if(!root.current?.contains(e.target)) setOpen(false); };
+    document.addEventListener('pointerdown',outside);
+    return ()=>document.removeEventListener('pointerdown',outside);
+  },[open]);
+  return <div className="z-header-menu" ref={root}
+    onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setOpen(false);}}
+    onKeyDown={e=>{
+      if(e.key==='Escape' && open){
+        e.preventDefault();
+        setOpen(false);
+        root.current.firstElementChild.focus();
+      }
+    }}>
+    <button aria-label={label} aria-expanded={open} aria-current={current?'page':undefined}
+      title={label} onClick={()=>setOpen(!open)}>{showLabel && <span>{label}</span>}<Icon size={showLabel?14:19}/></button>
+    {open && <div className="z-header-options" onClick={()=>setOpen(false)}>{children}</div>}
+  </div>;
+}
+
 function usePreference(key, initial) {
   const [value, setValue] = useState(() => localStorage.getItem(key) || initial);
   useEffect(() => {
@@ -219,7 +248,7 @@ export default function ZabbixWorkspace() {
   }, [profileKey]);
   const [config, setConfig] = useState(null);
   const [tab, setTab] = useState('control');
-  const [showMoves, setShowMoves] = useState(false);
+  const [showMoves, setShowMoves] = useState(0);
   const [panel, setPanel] = useState('overview');
   const [serviceCase, setServiceCase] = useState(null);
   const [snapshot, setSnapshot] = useState(null);
@@ -589,7 +618,7 @@ export default function ZabbixWorkspace() {
       setTrail((stack) => [...stack.slice(-19), previous]);
     }
     setActionError('');
-    setShowMoves(false);
+    setShowMoves(0);
     setServiceCase(null);
     setTab(key);
     setGroup(category);
@@ -660,6 +689,21 @@ export default function ZabbixWorkspace() {
         ]
       : []),
   ];
+  const compactNav = width < 720 && nav.length > 4;
+  const more = compactNav ? nav.slice(3) : [];
+  const extra = more.find(([,key])=>tab===key);
+  const navButton = ([Icon,key,name])=>(
+    <button key={key} onClick={()=>navigate(key)} aria-current={tab===key?'page':undefined}>
+      <Icon size={17}/><span>{name}</span>
+      {key==='events' && !stale && incidentCount>0 && <b>{incidentCount}{(snapshot?.events_truncated || snapshot?.services_truncated)?'+':''}</b>}
+      {key==='guard' && !stale && snapshot?.guard_count>0 && <b>{snapshot.guard_count}</b>}
+    </button>
+  );
+  const moveCount = canAcknowledge ? snapshot?.moves?.count || 0 : 0;
+  const lastMove = incidents.reduce((latest,e)=>e.service==='ip_changed' && e.new_ip &&
+    (!latest || e.since>latest.since) ? e : latest,null);
+  const disconnected = incidents.find(e=>e.diagnosis && !e.suppressed && !e.related_to);
+  const offlineName = disconnected?.hosts?.[disconnected.hostids?.[0]];
   const rootClass = `z-workspace z-${theme} ${fullScreen ? 'z-full-screen' : ''}`;
   const screenLabel = fullScreen ? l('יציאה ממסך מלא', 'Exit full screen') : l('מסך מלא', 'Full screen');
   if (!auth)
@@ -679,39 +723,25 @@ export default function ZabbixWorkspace() {
       <IconPreferences.Provider value={{...Object.fromEntries(categories.filter(c=>c.icon).map(c=>['icon.'+c.name,c.icon])),...profile}}>
       <header className="z-top">
         <div className="z-navigation-start">
-          {trail.length > 0 && (
-            <button className="z-go-back" onClick={back} title={nav.find(([,key]) => key === trail.at(-1).tab)?.[2]}>
-              <ArrowLeft size={17} /><span>{l('חזרה', 'Back')}</span>
-            </button>
-          )}
           <button className="z-brand" dir="ltr" aria-label="HOMEII NETWORK MONITOR PRO" title="HOMEII NETWORK MONITOR PRO" onClick={() => navigate('control')}>
             HOME<span>II</span><b>PRO</b>
           </button>
+          {trail.length>0 && (
+            <button className="z-go-back" onClick={back} aria-label={l('חזרה','Back')}
+              title={l('חזרה אל ','Back to ')+nav.find(([,key])=>key===trail.at(-1).tab)?.[2]}>
+              <ArrowLeft size={17}/>
+            </button>
+          )}
         </div>
         {!fullScreen && (
           <nav className="z-nav" aria-label={l('ניווט ראשי', 'Main navigation')}>
-            {nav.map(([Icon, key, name]) => (
-              <button key={key} onClick={() => navigate(key)} aria-current={tab === key ? 'page' : undefined}>
-                <Icon size={17} />
-                <span>{name}</span>
-                {key === 'events' && !stale && incidentCount > 0 && <b>{incidentCount}{(snapshot?.events_truncated || snapshot?.services_truncated) ? '+' : ''}</b>}
-                {key === 'guard' && !stale && snapshot?.guard_count > 0 && <b>{snapshot.guard_count}</b>}
-              </button>
-            ))}
+            {(compactNav?nav.slice(0,3):nav).map(navButton)}
+            {compactNav && <HeaderMenu label={extra?.[2]||l('עוד','More')} icon={ChevronDown} showLabel current={!!extra}>
+              {more.map(navButton)}
+            </HeaderMenu>}
           </nav>
         )}
         <div className="z-top-actions">
-          <button
-            aria-label={l('החלפת ערכת צבעים', 'Switch theme')}
-            onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}
-          >
-            {theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}
-          </button>
-          {!fullScreen && (
-            <button onClick={() => setLanguage(language === 'he' ? 'en' : 'he')}>
-              {language === 'he' ? 'EN' : 'עברית'}
-            </button>
-          )}
           <button
             className="z-full-toggle"
             title={screenLabel}
@@ -726,16 +756,18 @@ export default function ZabbixWorkspace() {
               <SlidersHorizontal size={17} />
             </button>
           )}
-          {!fullScreen && (
-            <button
-              aria-label={l('יציאה', 'Sign out')}
-              onClick={async () => {
-                if (await act(() => post('/auth/logout'))) window.dispatchEvent(new Event('homeii-session-expired'));
-              }}
-            >
-              <LogOut size={17} />
+          {!fullScreen && <HeaderMenu label={l('אפשרויות','Options')} icon={Ellipsis}>
+            <button onClick={()=>setTheme(theme==='light'?'dark':'light')}>
+              {theme==='light'?<Moon size={17}/>:<Sun size={17}/>}
+              {theme==='light'?l('מצב כהה','Dark mode'):l('מצב בהיר','Light mode')}
             </button>
-          )}
+            <button onClick={()=>setLanguage(language==='he'?'en':'he')}>
+              <Languages size={17}/>{language==='he'?'English':'עברית'}
+            </button>
+            <button onClick={async()=>{
+              if(await act(()=>post('/auth/logout')))window.dispatchEvent(new Event('homeii-session-expired'));
+            }}><LogOut size={17}/>{l('יציאה','Sign out')}</button>
+          </HeaderMenu>}
         </div>
       </header>
       <main className="z-main z-stack" data-view={tab} data-desk={desk}>
@@ -757,6 +789,20 @@ export default function ZabbixWorkspace() {
               'הנתונים אינם עדכניים. המצב האחרון אינו אישור לתקינות.',
               'Data is stale. Last known state is not proof of availability.'
             )}
+          </div>
+        )}
+        {!stale && (counts.offline>0 || moveCount>0) && (
+          <div className="z-priority" aria-live="polite">
+            {counts.offline>0 && <button className="z-disconnect" onClick={()=>navigate('devices',null,'offline')}>
+              <Unplug size={17}/><strong>{l('ניתוקים','Disconnected')} · {counts.offline}</strong>
+              {offlineName && <bdi>{offlineName}</bdi>}
+              <ArrowLeft size={16}/>
+            </button>}
+            {moveCount>0 && <button className="z-move" onClick={()=>{navigate('guard');setShowMoves(showMoves+1);}}>
+              <ArrowRightLeft size={17}/><strong>{l('שינוי כתובת IP','IP address changed')} · <bdi>{moveCount}</bdi></strong>
+              <bdi dir="ltr">{lastMove?.old_ip ? lastMove.old_ip+' → '+lastMove.new_ip : snapshot.moves.name}</bdi>
+              <ArrowLeft size={16}/>
+            </button>}
           </div>
         )}
         {notice && (
@@ -834,7 +880,7 @@ export default function ZabbixWorkspace() {
             user={auth.user}
           />
         ) : tab === 'guard' && config?.configured ? (
-          <GuardCenter
+          <GuardCenter key={showMoves}
             showMoves={showMoves}
             serviceCase={serviceCase}
             clearServiceCase={()=>setServiceCase(null)}
@@ -855,7 +901,7 @@ export default function ZabbixWorkspace() {
             }}
           />
         ) : tab === 'reports' || (tab === 'tools' && admin) ? (
-          <EngineOperations {...{ tab, language, l, stateName, stale, groups, devices }} user={auth.user} />
+          <EngineOperations {...{ tab, language, l, stateName, stale, groups, devices, onDevice }} user={auth.user} />
         ) : (
           config?.configured && (
             <>
@@ -870,6 +916,7 @@ export default function ZabbixWorkspace() {
                     <RefreshCw size={16} />
                   </button>
                 </div>
+                {tab==='events' && canAcknowledge && <button className="z-open-log" onClick={()=>setModal({timeline:true})}>{l('ציר זמן','Timeline')}</button>}
                 {fullScreen && rotationPages>1 && !search && (
                   <button aria-pressed={rotate} onClick={()=>setRotate(!rotate)}>
                     {rotate?l('עצירת מעבר אוטומטי','Stop rotation'):l('מעבר אוטומטי · 15 שניות','Rotate every 15 seconds')}
@@ -901,21 +948,6 @@ export default function ZabbixWorkspace() {
                   </div>
                 )}
               </div>
-              {canAcknowledge && !stale && tab === 'control' && snapshot?.moves?.count > 0 && (
-                <button
-                  className="z-pending"
-                  onClick={() => {
-                    navigate('guard');
-                    setShowMoves(true);
-                  }}
-                >
-                  <Radar size={18} />
-                  <strong>
-                    {l('שינוי כתובת IP', 'IP address changed')} · {snapshot.moves.count}
-                  </strong>
-                  <bdi dir="ltr">{snapshot.moves.name}</bdi>
-                </button>
-              )}
               {admin && !stale && (tab==='devices'||(tab==='control' && desk==='installer' && !fullScreen)) && discovery?.pending > 0 && (
                 <button className="z-pending" onClick={() => add('discovery')}>
                   <Radar size={18} />
@@ -959,7 +991,6 @@ export default function ZabbixWorkspace() {
                   )}
                 </>
               )}
-              {tab==='events' && canAcknowledge && <button className="z-open-log" onClick={()=>setModal({timeline:true})}>{l('ציר זמן','Timeline')}</button>}
               {snapshot && (tab === 'control' || tab === 'events') && (
                 <Incidents
                   key={tab}

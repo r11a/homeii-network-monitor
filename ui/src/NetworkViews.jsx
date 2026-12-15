@@ -1,6 +1,8 @@
 import { useEffect, useId, useState } from 'react';
 import {
   Activity,
+  ArrowRightLeft,
+  Unplug,
   Bell,
   Check,
   ChevronLeft,
@@ -402,8 +404,10 @@ export function Incidents({
     setFilter(value);
     setPage(1);
   };
+  const urgent = (e) => !stale && !e.suppressed && !e.related_to && !e.reading_stale &&
+    (e.service==='ip_changed' ? 'move' : e.diagnosis ? 'disconnect' : '');
   const priority = (e) =>
-    Number(!e.suppressed) * 32 +
+    Number(!e.suppressed) * 64 + Number(!!urgent(e)) * 32 +
     Number(e.severity || 0) * 4 +
     Number(Boolean(e.escalated && !e.acknowledged)) * 2 +
     Number(!e.acknowledged);
@@ -462,19 +466,24 @@ export function Incidents({
           )}
           <div className={compact ? 'z-incidents' : 'z-stack'}>
             {rows.slice((current - 1) * size, current * size).map((e) => {
-              const critical = e.severity >= 4;
-              const Icon = critical ? TriangleAlert : e.severity > 1 ? Activity : Bell;
+              const kind = urgent(e);
+              const critical = kind || e.severity >= 4;
+              const Icon = kind==='move' ? ArrowRightLeft : kind==='disconnect' ? Unplug : critical ? TriangleAlert : e.severity > 1 ? Activity : Bell;
               return (
                 <article
                   key={e.id}
+                  data-priority={kind || undefined}
                   className={'z-event z-' + (stale || e.suppressed ? 'unknown' : critical ? 'offline' : 'warn')}
                 >
                   <span className="z-bubble">
                     <Icon size={21} />
                   </span>
                   <div className="z-grow">
-                    <strong dir="auto">{e.service ? serviceTitle(e.service, l(...e.label), l) : e.name}</strong>
-                    {e.service && (
+                    <strong dir="auto">{kind==='disconnect' ? l('ניתוק התקן','Device disconnected') : e.service ? serviceTitle(e.service, l(...e.label), l) : e.name}</strong>
+                    {kind==='disconnect' && !e.hostids?.length && <small dir="auto">{e.name}</small>}
+                    {kind==='move' && e.old_ip && e.new_ip
+                      ? <small><bdi dir="ltr">{e.old_ip} → {e.new_ip}</bdi>{compact && <bdi> · {e.hosts?.[e.hostids?.[0]]}</bdi>}</small>
+                      : e.service && (
                       <small>
                         <bdi>{e.name}</bdi> · {e.origin}
                         {e.reading_stale && l(' · דיווח ישן, נדרש אימות', ' · Old reading, verify status')}
