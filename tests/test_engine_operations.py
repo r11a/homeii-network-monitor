@@ -232,3 +232,17 @@ def test_notification_priorities_scope_and_only_raise_severity(journal):
     rules['priorities'][0]['severity'] = -1
     with pytest.raises(EngineError):
         journal.rules(rules)
+
+
+def test_summary_only_reads_availability_and_does_not_poison_device_graphs(tmp_path):
+    engine=Engine(tmp_path)
+    engine.snapshot=Mock(return_value={'stale':False,'devices':[{'id':'1','itemid':'10','check_interval':60,
+        'metric_items':{'icmppingsec':'11'}}]})
+    client=Mock()
+    engine.client=lambda:client
+    now=int(time.time())
+    client.call.return_value=[{'clock':now-90,'value':'1'},{'clock':now-30,'value':'0'}]
+    result=engine.history('1',summary=True)
+    assert result['successes']==1 and result['samples']==2 and result['coverage']<1
+    assert 'series' not in result and client.call.call_count==1
+    assert engine.history('1')['series'] and client.call.call_count==3

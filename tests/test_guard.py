@@ -1012,3 +1012,30 @@ def test_topology_does_not_apply_suggestions_or_form_cycles(stack):
     assert 'suggested' not in g.topology(snapshot,False)['nodes'][0]
     b['switch']=a['name']
     assert all('suggested' not in n for n in g.topology(snapshot,True)['nodes'])
+
+def test_learned_identity_conflict_is_deduplicated_after_review(stack, monkeypatch):
+    g = guard(stack)
+    row = {'ip':stack.host['ip'], 'mac':'00:11:22:33:44:55'}
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [row])
+    g.observe(stack.snap)
+    row['mac'] = '00:11:22:33:44:88'
+    g.observe(stack.snap)
+    case, = g.dashboard(stack.snap)['findings']
+    assert case['code'] == 'identity_changed'
+    assert stack.client.get('/api/engine/identity-review').json()['rows'][0]['identity_changed']
+    g.review(case['id'], 'operator', {'action':'close', 'note':'Checked replacement'})
+    g.observe(stack.snap)
+    assert not g.dashboard(stack.snap)['findings']
+    row['mac'] = '00:11:22:33:44:77'
+    g.observe(stack.snap)
+    assert g.dashboard(stack.snap)['findings'][0]['id'] != case['id']
+
+def test_retired_device_stops_escalation_without_a_false_recovery(stack):
+    g = guard(stack)
+    now = int(time.time())
+    g.ingest('switch', [point(now, load=99)], stack.snap, now)
+    assert g.count() == 1
+    g.desk.track('42', 'trash', stack.host['ip'])
+    assert g.count() == 0
+    entries = g.desk.timeline('42')['entries']
+    assert [e['action'] for e in entries] == ['trash','open']

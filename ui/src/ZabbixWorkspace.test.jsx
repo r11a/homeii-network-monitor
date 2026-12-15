@@ -930,3 +930,39 @@ it('shows reported PoE, load and required link failures without a long port list
   expect(screen.getByTitle('1 · DOWN')).toBeTruthy();
   expect(screen.queryByTitle('2 · UP')).toBeNull();
 });
+
+it('keeps admin actions in Devices when an installer chooses the operator desk',async()=>{
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'My view'}));
+  fireEvent.change(screen.getByLabelText('Workspace'),{target:{value:'operator'}});
+  fireEvent.click(screen.getByRole('button',{name:'Save for my account in this browser'}));
+  expect(await screen.findByRole('button',{name:'Pending · 0'})).toBeTruthy();
+  expect(document.querySelector('main').dataset.desk).toBe('operator');
+  expect(screen.queryByRole('button',{name:'Add device'})).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'Devices'}));
+  expect(await screen.findByRole('button',{name:'Add device'})).toBeTruthy();
+});
+
+it('generates the fleet SLA for matching devices only and retains the filter on return',async()=>{
+  const original=api.getMockImplementation();
+  api.mockImplementation(async(path,options)=>{
+    if(path.endsWith('&summary=true')) return {successes:99,samples:100,coverage:75,availability:99};
+    const data=await original(path,options);
+    if(path.startsWith('/engine/devices')){
+      data.devices.push({...data.devices[0],id:'43',name:'Gate',ip:'192.0.2.5',groups:['Doors']});
+      data.total=2;
+    }
+    return data;
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Reports'}));
+  await screen.findByRole('button',{name:'SLA report · 2'});
+  fireEvent.change(screen.getByLabelText('Search devices'),{target:{value:'Camera'}});
+  fireEvent.click(await screen.findByRole('button',{name:'SLA report · 1'}));
+  expect(await screen.findByText('99.000%')).toBeTruthy();
+  expect(screen.getByText(/Coverage · 75%/)).toBeTruthy();
+  expect(screen.getByRole('button',{name:'Export SLA CSV'}).disabled).toBe(false);
+  expect(api.mock.calls.filter(([path])=>path.endsWith('&summary=true'))).toEqual([['/engine/hosts/42/history?days=1&summary=true']]);
+  fireEvent.click(screen.getByRole('button',{name:'Back to reports'}));
+  expect(screen.getByLabelText('Search devices').value).toBe('Camera');
+});

@@ -109,7 +109,15 @@ class IncidentDesk:
         # Device writes have already succeeded in Zabbix. A journal failure must not invite a retry.
         try:
             with closing(self.core.db()) as db, db:
-                self.record(db, self.source, 'device-'+host, int(time.time()), action, detail=detail)
+                source, now = self.source, int(time.time())
+                self.record(db, source, 'device-'+host, now, action, detail=detail)
+                # Stop paging for removed equipment without announcing a service recovery.
+                if action in ('trash', 'purge') and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='guard_cases'"
+                ).fetchone():
+                    db.execute('UPDATE guard_cases SET closed=? WHERE source=? AND host=? AND closed IS NULL',
+                               (now, source, host))
+                    db.execute("UPDATE guard_bindings SET destination='' WHERE source=? AND host=?", (source, host))
         except Exception as exc:
             logging.warning('Device journal unavailable (%s)', type(exc).__name__)
 

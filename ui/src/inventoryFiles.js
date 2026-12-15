@@ -7,13 +7,17 @@ export function download(name, text, type = 'application/json') {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function inventoryCsv(rows) {
+export function csvTable(values) {
   const escape = (v) =>
     '"' +
     String(v ?? '')
       .replaceAll('"', '""')
       .replace(/^\s*[=+@-]/, "'$&") +
     '"';
+  return '\uFEFF' + values.map((r) => r.map(escape).join(',')).join('\r\n');
+}
+
+export function inventoryCsv(rows) {
   const values = [
     [
       'Name',
@@ -58,7 +62,7 @@ export function inventoryCsv(rows) {
       d.labels,
     ]),
   ];
-  return '\uFEFF' + values.map((r) => r.map(escape).join(',')).join('\r\n');
+  return csvTable(values);
 }
 
 export function exportInventory(rows) {

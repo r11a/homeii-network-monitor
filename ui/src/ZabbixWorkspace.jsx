@@ -43,6 +43,7 @@ const labels = {
   maintenance: ['בתחזוקה', 'Maintenance'],
 };
 const errors = {
+  sound_unavailable: ['הדפדפן חסם הפעלת צליל. אפשר לנסות שוב מתוך התצוגה שלי.','Sound was blocked. Try again in My view.'],
   device_in_bin: ['ההתקן שמור בסל המחזור. פתחו הגדרות ← קטגוריות וסל מחזור כדי לשחזר.','Device in recycle bin. Restore it from Setup → Categories and bin.'],
   invalid_backup: ['קובץ או פורמט גיבוי לא תקין.', 'Invalid or incompatible backup.'],
   backup_changed: ['המלאי או ההגדרות השתנו. טענו שוב את התצוגה המקדימה.', 'Inventory or settings changed. Preview again.'],
@@ -188,6 +189,17 @@ function usePreference(key, initial) {
   return [value, setValue];
 }
 
+function chime(context, tone) {
+  if(!context || !tone || tone==='off')return;
+  const osc=context.createOscillator(), gain=context.createGain(), t=context.currentTime;
+  osc.frequency.value=tone==='alarm'?740:523;
+  osc.frequency.setValueAtTime(tone==='alarm'?988:659,t+0.14);
+  gain.gain.setValueAtTime(0.001,t);
+  gain.gain.exponentialRampToValueAtTime(0.065,t+0.025);
+  gain.gain.exponentialRampToValueAtTime(0.001,t+0.5);
+  osc.connect(gain); gain.connect(context.destination); osc.start(t);osc.stop(t+0.51);
+}
+
 export default function ZabbixWorkspace() {
   const [language, setLanguage] = usePreference('homeii-engine-language', 'he');
   const l = (he, en) => (language === 'he' ? he : en);
@@ -252,6 +264,47 @@ export default function ZabbixWorkspace() {
   const seenEvents = useRef(null);
   const [notifications, setNotifications] = useState(() => localStorage.getItem('homeii-notifications') === '1');
   const [fullScreen, setFullScreen] = useState(false);
+  const [rotate, setRotate] = useState(false);
+  const audio = useRef(null);
+  function sound(tone, preview=true) {
+    if(!tone || tone==='off')return;
+    try {
+      audio.current ??= new AudioContext();
+      const ctx=audio.current;
+      ctx.resume().then(()=>{if(preview)chime(ctx,tone);}).catch(()=>setActionError('sound_unavailable'));
+    } catch {setActionError('sound_unavailable');}
+  }
+  useEffect(()=>{
+    if (!profile.sound || profile.sound==='off') return;
+    // Browsers require a fresh user gesture to resume sound after reloading the desk.
+    function unlock(){
+      remove();
+      if(audio.current?.state!=='running')sound(profile.sound,false);
+    }
+    function remove(){
+      window.removeEventListener('pointerdown',unlock);
+      window.removeEventListener('keydown',unlock);
+    }
+    window.addEventListener('pointerdown',unlock);
+    window.addEventListener('keydown',unlock);
+    return remove;
+  },[profile.sound]);
+  useEffect(()=>()=>{audio.current?.close();},[]);
+  useEffect(()=>{
+    if(!fullScreen || !navigator.wakeLock)return;
+    let active=true, lock;
+    async function request(){
+      if(document.hidden || (lock && !lock.released))return;
+      try {
+        const next=await navigator.wakeLock.request('screen');
+        if(active)lock=next;
+        else await next.release();
+      } catch { /* Some embedded browsers do not grant screen wake locks. */ }
+    }
+    request();
+    document.addEventListener('visibilitychange',request);
+    return ()=>{active=false;document.removeEventListener('visibilitychange',request);lock?.release().catch(()=>{});};
+  },[fullScreen]);
   const [trail, setTrail] = useState([]);
   useEffect(() => {
     const sync = () => setFullScreen(document.fullscreenElement === document.documentElement);
@@ -266,6 +319,7 @@ export default function ZabbixWorkspace() {
   }, []);
   function toggleFullScreen() {
     if (fullScreen) return exitFullScreen();
+    setRotate(false);
     setFullScreen(true);
     // Embedded HA panels may disallow the fullscreen API. Keep the expanded app layout.
     if (document.fullscreenEnabled && document.documentElement.requestFullscreen) {
@@ -283,6 +337,8 @@ export default function ZabbixWorkspace() {
   const admin = auth?.user?.role === 'admin';
   const operator = admin || auth?.user?.role === 'user';
   const canAcknowledge = admin || (operator && auth?.user?.can_manage_alerts);
+  const defaultDesk=admin?'installer':(canAcknowledge || auth?.user?.role==='control')?'operator':'simple';
+  const desk=profile.desk && profile.desk!=='auto' && (profile.desk!=='installer'||admin)?profile.desk:defaultDesk;
   const explain = (code) =>
     (errors[code] || [
       'הפעולה לא הושלמה. בדוק את החיבור ונסה שוב.',
@@ -470,12 +526,7 @@ export default function ZabbixWorkspace() {
     if (!snapshot || stale) return;
     const ids = new Set(events.map((e) => e.id + '-' + Number(!!e.escalated)));
     const feed = snapshot.browser_feed;
-    if (
-      seenEvents.current &&
-      notifications &&
-      typeof Notification !== 'undefined' &&
-      Notification.permission === 'granted'
-    ) {
+    if (seenEvents.current) {
       const messages = Array.isArray(feed)
         ? feed.filter((n) => n.seq > seenEvents.current.seq)
         : events
@@ -483,7 +534,9 @@ export default function ZabbixWorkspace() {
               (e) => !seenEvents.current.ids.has(e.id + '-' + Number(!!e.escalated)) && !e.suppressed && !e.related_to
             )
             .map((e) => ({ ...e, detail: e.name }));
-      messages.forEach((e) => {
+      if(messages.some(e=>e.action!=='recovered')) chime(audio.current,profile.sound);
+      const alerts = messages.length>2 ? [{id:'summary',detail:messages.length+' '+l('עדכונים במרכז התקלות','incident updates')}] : messages;
+      if(notifications && typeof Notification!=='undefined' && Notification.permission==='granted')alerts.forEach((e) => {
         const title =
           e.action === 'recovered' ? l('נפתרה', 'Recovered') : e.action === 'escalate' ? l('הסלמה', 'Escalated') : '';
         try {
@@ -493,10 +546,22 @@ export default function ZabbixWorkspace() {
         }
       });
     }
-    seenEvents.current = { ids, seq: feed?.at(-1)?.seq || 0 };
-  }, [snapshot, stale, notifications, events]);
+    seenEvents.current = { ids, seq: feed?.at(-1)?.seq || seenEvents.current?.seq || 0 };
+  }, [snapshot, stale, notifications, events,profile.sound]);
   const categories = snapshot?.categories || [];
   const groups = orderedGroups(snapshot?.groups || [], categories);
+  const rotationPages = tab==='control' && view==='tiles' ? Math.ceil(groups.length/6) :
+    tab==='devices' ? Math.ceil((snapshot?.total || 0)/pageSize) : 0;
+  useEffect(()=>{
+    if(!fullScreen || !rotate || modal || busy || stale || rotationPages<2 || search)return;
+    const timer=setInterval(()=>{
+      if(document.hidden || ['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName))return;
+      const advance=current => current>=rotationPages?1:current+1;
+      if(tab==='control')setCategoryPage(advance);
+      else setPage(advance);
+    },15000);
+    return ()=>clearInterval(timer);
+  },[fullScreen,rotate,modal,busy,stale,rotationPages,search,tab]);
   const styles = new Map(categories.map(g=>[g.name,g]));
   const devices = snapshot?.inventoryKey === inventoryKey ? snapshot.devices : [];
   const selected =
@@ -550,6 +615,7 @@ export default function ZabbixWorkspace() {
   }
   const backToDialog = modal?.parent ? () => {
     setModal(modal.parent);
+    if(modal.parent.device)setPanel(modal.returnPanel || 'overview');
     setHistory(null);
     setActionError('');
     setNotice('');
@@ -562,7 +628,7 @@ export default function ZabbixWorkspace() {
     setNotice('');
     setActionError('');
     setPanel(section);
-    setModal({ device, parent: modal?.classify || modal?.add ? modal : null });
+    setModal({ device, parent: modal?.classify || modal?.add || modal?.device ? modal : null, returnPanel:panel });
   };
   const onDevice = (id) =>
     openDevice(
@@ -672,7 +738,7 @@ export default function ZabbixWorkspace() {
           )}
         </div>
       </header>
-      <main className="z-main z-stack" data-view={tab}>
+      <main className="z-main z-stack" data-view={tab} data-desk={desk}>
         {error && (
           <div className="z-warning" role="alert">
             <CircleHelp size={20} />
@@ -804,7 +870,17 @@ export default function ZabbixWorkspace() {
                     <RefreshCw size={16} />
                   </button>
                 </div>
-                {admin && tab !== 'events' && (
+                {fullScreen && rotationPages>1 && !search && (
+                  <button aria-pressed={rotate} onClick={()=>setRotate(!rotate)}>
+                    {rotate?l('עצירת מעבר אוטומטי','Stop rotation'):l('מעבר אוטומטי · 15 שניות','Rotate every 15 seconds')}
+                  </button>
+                )}
+                {tab==='control' && desk==='operator' && !stale && snapshot && (
+                  <button className="z-shift" onClick={()=>navigate('events')}>
+                    <Bell size={16}/>{l('ממתינות לטיפול','Pending')} · {incidents.filter(e=>!e.related_to && !e.suppressed && !e.acknowledged).length}
+                  </button>
+                )}
+                {admin && (tab==='devices' || (tab==='control' && desk==='installer' && !fullScreen)) && (
                   <div className="z-between">
                     {tab === 'devices' && (
                       <button disabled={busy || stale} onClick={() => setModal({ classify: true })}>
@@ -840,7 +916,7 @@ export default function ZabbixWorkspace() {
                   <bdi dir="ltr">{snapshot.moves.name}</bdi>
                 </button>
               )}
-              {admin && !stale && tab !== 'events' && discovery?.pending > 0 && (
+              {admin && !stale && (tab==='devices'||(tab==='control' && desk==='installer' && !fullScreen)) && discovery?.pending > 0 && (
                 <button className="z-pending" onClick={() => add('discovery')}>
                   <Radar size={18} />
                   <strong>
@@ -872,7 +948,7 @@ export default function ZabbixWorkspace() {
                       ))}
                   </div>
                   {groups.length > 0 && (
-                    <div className="z-stack z-home-categories" style={{ order: profile.first === 'events' ? 1 : 0 }}>
+                    <div className="z-stack z-home-categories" style={{ order: desk==='operator' || profile.first === 'events' ? 1 : 0 }}>
                       <Categories
                         {...{ snapshot, groups, stale, l, view, setView, groupName, categoryPage, setCategoryPage }}
                         openDevice={openDevice}
@@ -891,7 +967,7 @@ export default function ZabbixWorkspace() {
                   onService={onService}
                   canAcknowledge={canAcknowledge}
                   compact={tab === 'control'}
-                  compactSize={height<940 ? 2 : 4}
+                  compactSize={desk==='simple' || height<940 ? 2 : 4}
                   truncated={snapshot.events_truncated || (snapshot.services_truncated)}
                 />
               )}
@@ -954,11 +1030,29 @@ export default function ZabbixWorkspace() {
             onSubmit={(e) => {
               e.preventDefault();
               const prefs = Object.fromEntries(new FormData(e.currentTarget));
+              sound(prefs.sound);
               saveProfile(prefs);
               setLayout(prefs.layout);
               setView(prefs.view);
             }}
           >
+            <div className="z-pair">
+              <label>{l('סביבת עבודה','Workspace')}
+                <select name="desk" defaultValue={profile.desk || 'auto'}>
+                  <option value="auto">{l('לפי תפקיד','By role')}</option>
+                  {admin && <option value="installer">{l('מתקין','Installer')}</option>}
+                  <option value="operator">{l('מוקד · תקלות תחילה','Operator · incidents first')}</option>
+                  <option value="simple">{l('משתמש','User')}</option>
+                </select>
+              </label>
+              <label>{l('צליל להתראה חדשה','New alert sound')}
+                <select name="sound" defaultValue={profile.sound || 'off'} onChange={e=>sound(e.target.value)}>
+                  <option value="off">{l('ללא צליל','Silent')}</option>
+                  <option value="chime">{l('עדין','Chime')}</option>
+                  <option value="alarm">{l('בולט','Alert')}</option>
+                </select>
+              </label>
+            </div>
             <label>
               {l('ראשון בחדר הבקרה', 'Show first')}
               <select name="first" defaultValue={profile.first}>
@@ -1060,6 +1154,13 @@ export default function ZabbixWorkspace() {
               {notice}
             </div>
           )}
+          {panel==='overview' && !stale && (selected.identity_changed || selected.status==='paused' || selected.parent || selected.status==='offline') &&
+            <div className="z-linked">
+              {selected.parent && <button onClick={()=>onDevice(selected.parent)}>{l('פתיחת ההתקן במעלה הרשת','Open upstream device')}</button>}
+              {admin && selected.paused && <button disabled={busy} onClick={()=>act(()=>post('/engine/hosts/'+selected.id+'/update',{paused:false}),l('הניטור חודש','Monitoring resumed'))}>{l('חדש ניטור','Resume monitoring')}</button>}
+              {selected.identity_changed && <button onClick={()=>setPanel('identity')}>{l('בדיקת שינוי זהות','Review identity change')}</button>}
+              {canAcknowledge && selected.status==='offline' && <button onClick={()=>setPanel('timeline')}>{l('מה השתנה','Recent changes')}</button>}
+            </div>}
           <div hidden={panel!=='overview'}>
             <DeviceMonitor device={selected} events={incidents} {...{ history, stale, l, language, stateName, time, onService }} />
           </div>
@@ -1077,7 +1178,7 @@ export default function ZabbixWorkspace() {
             {selected.status==='unknown' && !devices.some(d=>d.id===focus) && snapshot?.focused?.id!==focus ?
               <small>{l('ממתין לנתוני ההתקן','Waiting for device details')}</small> :
             <DeviceEditor key={selected.id} device={selected} busy={busy||stale} {...{groups,l,post,setBusy,explain}}
-              clone={()=>setModal({add:'manual',template:selected,parent:modal})}
+              clone={()=>setModal({add:'manual',template:selected,parent:modal,returnPanel:'edit'})}
               reviewed={modal.device.changes ? modal.device : null} recheck={modal.recheck}
               refresh={()=>setReload(n=>n+1)}
               save={async changes=>{

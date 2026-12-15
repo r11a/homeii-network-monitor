@@ -271,13 +271,15 @@ def proposal(d):
             'inferred_maker':bool(d.get('manufacturer_inferred'))}
 
 
-def resolve(device, core, rows, hints):
+def resolve(device, core, rows, hints, learned=None):
     ip = device['ip']
     row = rows.get(ip, {})
     inventory = device.get('equipment') or {}
     observed = row.get('mac', '')
     recorded = mac_address(inventory.get('macaddress_a')) or mac_address(device.get('registered_mac'))
-    changed = bool(observed and recorded and observed != recorded)
+    # A learned binding can flag a replacement, but is not proof of the current identity.
+    expected = recorded or (learned or {}).get((device.get('id'), ip))
+    changed = bool(observed and expected and observed != expected)
     mac = observed or recorded
     hint = hints.get(fingerprint(observed), {}) if observed and hints else {}
     if hint and hint.get('address') != fingerprint(ip):
@@ -355,6 +357,6 @@ def display_identity(device):
     return device
 
 
-def discovery_identity(result, core, hints=None):
+def discovery_identity(result, core, hints=None, learned=None):
     rows = neighbors(core)
-    return {**result, 'devices': [resolve(d, core, rows, hints or {}) for d in result['devices']]}
+    return {**result, 'devices': [resolve(d, core, rows, hints or {}, learned) for d in result['devices']]}

@@ -5,11 +5,85 @@ import { Dial, Hardware, Pager, Status } from './NetworkViews';
 import { api } from './api';
 import { Tools, UserManagement } from './App';
 import { AuditLog } from './Operations';
-import { exportInventory } from './inventoryFiles';
+import { exportInventory, csvTable, download } from './inventoryFiles';
 import { translator } from './i18n';
+
+function SlaReport({ rows, period, sla, change, l, close, generate }) {
+  const [items, setItems]=useState([]);
+  const [done,finish]=useState(false);
+  const [denied,setDenied]=useState(false);
+  const [page,go]=useState(1);
+  useEffect(()=>{
+    let live=true;
+    // Read availability only. At most one historical query at a time, even on a large site.
+    async function load(){
+      const output=[];
+      for(const d of rows){
+        let result;
+        try {
+          result=await api('/engine/hosts/'+d.id+'/history?'+period+'&summary=true');
+          if(!Number.isFinite(result.samples) || (result.samples && !Number.isFinite(result.successes))) result={failed:true};
+        } catch (error) {
+          if(!live)return;
+          if(error.status===401 || error.status===403) {
+            setDenied(true);
+            return;
+          }
+          result={failed:true};
+        }
+        if(!live)return;
+        output.push({device:d,...result});
+        if(output.length%4===0 || output.length===rows.length)setItems([...output]);
+      }
+      finish(true);
+    }
+    load();
+    return ()=>{live=false;};
+  },[rows,period]);
+  const valid = Number(sla)>0 && Number(sla)<=100;
+  const ratio = r=>r.samples ? r.successes*100/r.samples : null;
+  const measured = items.filter(r=>ratio(r)!=null);
+  const total = measured.reduce((n,r)=>n+r.samples,0);
+  const successes = measured.reduce((n,r)=>n+r.successes,0);
+  const missed = measured.filter(r=>ratio(r)<Number(sla));
+  const sorted = [...items].sort((a,b)=>(ratio(a)??-1)-(ratio(b)??-1));
+  function save(){
+    const values=[['Name','IP','From UTC','To UTC','Successes','Checks','Availability %','Coverage %','Target %','Outcome'],
+      ...sorted.map(r=>[r.device.name,r.device.ip,r.from?new Date(r.from*1000).toISOString():'',r.to?new Date(r.to*1000).toISOString():'',
+        r.successes,r.samples,ratio(r)?.toFixed(4),r.coverage,sla,r.failed?'Error':!r.samples?'No data':ratio(r)<Number(sla)?'Below target':'Measured target met'])];
+    download('homeii-sla.csv',csvTable(values),'text/csv;charset=utf-8');
+  }
+  return <section className="z-section z-stack">
+    <div className="z-between">
+      <h2>{l('זמינות לפי התקנים','Fleet availability')} · {items.length}/{rows.length}</h2>
+      <button onClick={close}>{done?l('חזרה לדוחות','Back to reports'):l('ביטול','Cancel')}</button>
+    </div>
+    {denied && <div className="z-warning" role="alert">{l('הגישה לדוח נדחתה. יש לבדוק הרשאות.','Access denied. Check report permissions.')}</div>}
+    {!done && !denied && <progress max={rows.length} value={items.length}/>}
+    {done && <>
+      <Measures items={[
+        [l('בדיקות מוצלחות','Successful checks'),total?Number((100*successes/total).toFixed(3)):null,'%'],
+        [l('מתחת ליעד','Below target'),valid?missed.length:null],
+        [l('ללא נתונים','No data'),items.length-measured.length],
+      ]}/>
+      <div className="z-between">
+        <label className="z-line-tools">SLA % <input aria-label="SLA %" type="number" min="0.01" max="100" step="0.01" value={sla} onChange={change}/></label>
+        <Pager total={items.length} size={5} page={page} onChange={go} l={l}/>
+        <button disabled={!valid} onClick={save}><Download size={16}/>{l('ייצוא דוח','Export SLA')} CSV</button>
+      </div>
+      <small>{l('הזמינות מחושבת מהבדיקות שהתקבלו. כיסוי חלקי מצביע על פערי מדידה.','Availability uses recorded checks only. Partial coverage indicates gaps.')}</small>
+      {sorted.slice((page-1)*5,page*5).map(r=><button key={r.device.id} className="z-fleet-row" onClick={()=>generate(r.device)}>
+        <strong>{r.device.name}</strong><bdi>{r.device.ip}</bdi>
+        <small>{l('כיסוי','Coverage')} · {r.coverage!=null?r.coverage+'%':'—'}</small>
+        <bdi className={valid && r.samples && ratio(r)<Number(sla)?'z-late':''}>{r.failed?l('שגיאה','Error'):r.samples?ratio(r).toFixed(3)+'%':'—'}</bdi>
+      </button>)}
+    </>}
+  </section>;
+}
 
 export default function EngineOperations({ tab, language, user, l, stateName, stale, groups, devices }) {
   const [rows, setRows] = useState([]);
+  const [fleet,setFleet] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState(null);
@@ -33,6 +107,7 @@ export default function EngineOperations({ tab, language, user, l, stateName, st
   useEffect(() => {
     if (tab !== 'reports' || stale) return;
     setRows([]);
+    setFleet(null);
     setReport(null);
     setPage(1);
     let cancelled = false;
@@ -80,6 +155,10 @@ export default function EngineOperations({ tab, language, user, l, stateName, st
     ? Math.round((measured.reduce((a, d) => a + d.latency_ms, 0) / measured.length) * 100) / 100
     : null;
   const valid = !error && !busy && !stale && filtered.length > 0;
+  function changeTarget(e){
+    setSla(e.target.value);
+    if(e.target.validity.valid && e.target.value)localStorage.setItem(slaKey,e.target.value);
+  }
   const generate = async (d, period = days, calendar = month) => {
     setReportError('');
     setLoading(d.id);
@@ -94,14 +173,18 @@ export default function EngineOperations({ tab, language, user, l, stateName, st
       setLoading('');
     }
   };
+  if(fleet && !stale) return <SlaReport rows={fleet} period={days===0?'month='+month:'days='+days}
+    sla={sla} change={changeTarget} l={l} close={()=>setFleet(null)} generate={d=>{setFleet(null);generate(d);}}/>;
   return (
-    <div className="z-stack">
+    <div className="z-stack z-report-index">
       <div className="z-between">
         <h1>{l('סטטיסטיקות', 'Reports and statistics')}</h1>
+        <div className="z-line-tools">
+        <button disabled={!valid || !!loading} onClick={()=>setFleet(filtered)}>{l('דוח SLA','SLA report')} · {filtered.length}</button>
         <button disabled={busy || stale || !!error || !rows.length} onClick={() => exportInventory(rows)}>
           <Download size={16} />
           {l('ייצוא מלאי', 'Export inventory')} CSV
-        </button>
+        </button></div>
       </div>
       <div className="z-toolbar">
         <label className="z-search">
@@ -234,10 +317,7 @@ export default function EngineOperations({ tab, language, user, l, stateName, st
                 step="0.01"
                 type="number"
                 value={sla}
-                onChange={(e) => {
-                  setSla(e.target.value);
-                  if (e.target.validity.valid && e.target.value) localStorage.setItem(slaKey, e.target.value);
-                }}
+                onChange={changeTarget}
               />
             </label>
             <strong className={report.availability >= Number(sla) ? 'z-ok' : 'z-late'}>
@@ -297,11 +377,11 @@ export default function EngineOperations({ tab, language, user, l, stateName, st
           />
         </section>
       )}
-      {!busy && !stale && !error && (
+      {!busy && !stale && !error && !report && (
         <section className="z-section">
           <h2>{l('דוח לפי התקן', 'Device reports')}</h2>
           {!filtered.length && <div className="z-empty">{l('אין התקנים בתצוגה', 'No matching devices')}</div>}
-          {filtered.slice((page - 1) * 10, page * 10).map((d) => (
+          {filtered.slice((page - 1) * 5, page * 5).map((d) => (
             <div className="z-report-row" key={d.id}>
               <Hardware device={d} />
               <div className="z-copy z-grow">
@@ -317,7 +397,7 @@ export default function EngineOperations({ tab, language, user, l, stateName, st
               </button>
             </div>
           ))}
-          <Pager l={l} size={10} total={filtered.length} page={page} onChange={setPage} />
+          <Pager l={l} size={5} total={filtered.length} page={page} onChange={setPage} />
         </section>
       )}
     </div>

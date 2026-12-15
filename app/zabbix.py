@@ -166,7 +166,7 @@ def history_buckets(rows: list, now: int, interval: int = 60, days: int = 1, min
         if samples:
             bucket.update(samples=len(samples), availability=round(sum(samples) / len(samples) * 100, 2),
                           status='online' if all(samples) else 'offline' if not any(samples) else 'unstable')
-    return {'series': buckets, 'bucket_seconds': size, 'samples': len(values), 'coverage': round(covered / duration * 100, 2),
+    return {'series': buckets, 'bucket_seconds': size, 'samples': len(values), 'successes':sum(values.values()), 'coverage': round(covered / duration * 100, 2),
             'availability': round(sum(values.values()) / len(values) * 100, 2) if values else None,
             'method': 'successful_recorded_checks', 'from': start, 'to': now}
 
@@ -408,7 +408,7 @@ class Engine:
                     series[items[row['itemid']]].append([int(row['clock']), round(float(row['value']) * 1000, 2)])
         return {'from': now - 900, 'to': now, 'series': series}
 
-    def history(self, hostid, days=1, minutes=0, month='', previous=False):
+    def history(self, hostid, days=1, minutes=0, month='', previous=False, summary=False):
         snapshot = self.snapshot()
         if snapshot['stale']: raise EngineError(snapshot['error'])
         host = next((d for d in snapshot['devices'] if d['id'] == hostid), None)
@@ -429,7 +429,7 @@ class Engine:
         elif previous:
             now -= days * 86400
         with self.lock:
-            cache_key = (hostid, days, minutes, month, previous)
+            cache_key = (hostid, days, minutes, month, previous, summary)
             cached = self.histories.get(cache_key)
             if cached and clock - cached['generated'] < 30: return cached
             source = self.public_config()['url']
@@ -440,7 +440,10 @@ class Engine:
         rows = report_rows(client, host['itemid'], 3, start, end) if host['itemid'] else []
         result = {**history_buckets(rows, now, host['check_interval'], days, minutes), 'hostid': hostid,
                   'generated': clock, 'truncated': False, 'metrics': {}}
-        for key, itemid in host.get('metric_items', {}).items():
+        if summary:
+            result.pop('series')
+            result.pop('metrics')
+        for key, itemid in (() if summary else host.get('metric_items', {}).items()):
             if not itemid: continue
             bins = [[0, 0] for _ in result['series']]
             for measurement in report_rows(client, itemid, 0, start, end):

@@ -155,3 +155,14 @@ def test_category_check_queues_only_matching_active_items(site):
     actor['role'] = 'viewer'
     assert client.post(path, json={'group':'כניסה'}).status_code == 403
     engine.client().call.assert_called_once_with('task.create', [{'type':6, 'request':{'itemid':'123'}}])
+
+def test_restore_older_file_preserves_device_labels(site):
+    post, engine, snap, _, _ = site
+    snap['devices'][0]['labels'] = 'Entrance'
+    data = post('export', scope='devices').json()
+    row, = data['devices']
+    assert row.pop('labels') == 'Entrance'
+    row['name'] = 'Gate'
+    preview = post('preview', package=data, update=True).json()
+    assert post('restore', package=data, update=True, token=preview['token']).json()['saved'] == 1
+    engine.update_host.assert_called_once_with('1', {'name':'Gate'})

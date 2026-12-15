@@ -52,7 +52,7 @@ def register_guard(app, core, require_role):
         from .device_identity import discovery_identity
         from .video_inventory import load, enrich_video
 
-        snapshot = discovery_identity(snapshot, core, g.engine.identities.current())
+        snapshot = discovery_identity(snapshot, core, g.engine.identities.current(), g.learned_addresses())
         catalog = load(g.engine, g.source)
         signals = g.engine.video.snapshot()[0]
         snapshot['devices'] = [enrich_video(d, catalog, signals) for d in snapshot['devices']]

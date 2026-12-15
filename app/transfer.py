@@ -21,7 +21,8 @@ FIELDS = ('name', 'location', 'icon', 'critical', 'paused', 'notes', 'pinned', '
 CHOICES = {
     'theme': ('light', 'dark'), 'language': ('he', 'en'), 'layout': ('list', 'tiles'),
     'view': ('tiles', 'map', 'links'), 'first': ('categories', 'events'),
-    'metric': ('latency', 'loss'),
+    'metric': ('latency', 'loss'), 'desk': ('auto','installer','operator','simple'),
+    'sound': ('off','chime','alarm'),
 }
 
 
@@ -54,6 +55,8 @@ def legacy_settings(package):
     settings = package.get('settings')
     check(isinstance(settings, dict) and str(package.get('version','')).startswith('7.'))
     appearance = {k:settings[k] for k in ('language','theme') if k in settings}
+    if settings.get('alert_sound_enabled') in ('0','1'):
+        appearance['sound'] = ('alarm' if settings.get('alert_sound_name')=='alarm' else 'chime') if settings['alert_sound_enabled']=='1' else 'off'
     view = settings.get('default_view')
     if view in ('table','list','cards','grid','tiles'):
         appearance['layout'] = 'list' if view in ('table','list') else 'tiles'
@@ -170,9 +173,8 @@ class Transfer:
         check(isinstance(rows, list) and len(rows) <= 10000)
         seen = {}
         for row in rows:
-            if isinstance(row,dict):
-                row.setdefault('labels','')
-            check(isinstance(row, dict) and set(row) - {'profile'} ==
+            # Earlier backups omit tags. Leave any existing tags intact on update.
+            check(isinstance(row, dict) and (set(row) - {'profile'}) | {'labels'} ==
                   {*FIELDS, 'mac', 'ip', 'group', 'parent_ip', 'manufacturer', 'model'})
             ip = row['ip']
             check(isinstance(ip,str) and ip == str(ipaddress.ip_address(ip)) and ip not in seen)
@@ -253,7 +255,7 @@ class Transfer:
         failures, applied = [], []
         for row, host, current in ready:
             ip = row['ip']
-            fields = {k:row[k] for k in (*FIELDS, 'manufacturer','model')}
+            fields = {k:row[k] for k in (*FIELDS, 'manufacturer','model') if k in row}
             try:
                 if host:
                     changes = {k:v for k,v in fields.items() if v != current.get(k)}

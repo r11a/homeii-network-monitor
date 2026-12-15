@@ -232,7 +232,9 @@ def register_engine_routes(app, core, require_role):
         return result
 
     def enrich(snapshot, signals=None):
-        result = discovery_identity(snapshot, core, current().identities.current())
+        from .guard_routes import guard_for
+        learned = guard_for(core).learned_addresses() if any('id' in d for d in snapshot['devices']) else {}
+        result = discovery_identity(snapshot, core, current().identities.current(), learned)
         catalog = load(current(), desk.source)
         if signals is None:
             signals = current().video.snapshot()[0]
@@ -326,10 +328,10 @@ def register_engine_routes(app, core, require_role):
 
     @app.get('/api/engine/hosts/{hostid}/history')
     def history(hostid: str, days: int = Query(1, ge=1, le=30), minutes: int = 0,
-                month: str = Query('', max_length=7), previous: bool = False):
+                month: str = Query('', max_length=7), previous: bool = False, summary: bool = False):
         if minutes not in (0, 15, 60) or (minutes and (days != 1 or month or previous)) or (month and days != 1):
             raise EngineError('invalid_history_window')
-        return current().history(hostid, days, minutes, month, previous)
+        return current().history(hostid, days, minutes, month, previous, summary)
 
     @app.get('/api/engine/topology')
     def topology(request: Request):

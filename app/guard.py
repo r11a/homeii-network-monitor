@@ -490,11 +490,17 @@ class Guard(Sources):
             )
             return {'points': [list(r) for r in rows]}
 
+    def learned_addresses(self):
+        with closing(self.core.db()) as db:
+            return {(row['host'], row['ip']): row['mac'] for row in db.execute(
+                'SELECT host,ip,mac FROM guard_bindings WHERE source=?', (self.source,)
+            )}
+
     def _addresses(self, db, source, known, rows, now, rules):
         # Passive, unique local observations only. Never infer a move from a name or vendor.
         by_mac = {r['mac']: ip for ip, r in rows.items()}
         occupied = {d['ip'] for d in [*known.values(), *self.engine.archived.values()]}
-        bindings = {}
+        bindings, learned = {}, {}
         for host, d in known.items():
             if not d.get('managed') or d['status'] in ('paused', 'maintenance'):
                 continue
@@ -511,9 +517,7 @@ class Guard(Sources):
                     else (rows.get(d['ip'], {}).get('mac') if d['status'] == 'online' else '')
                 )
             if mac:
-                observed = rows.get(d['ip'],{}).get('mac')
-                if observed and observed != mac:
-                    self._flag(db, source, rules, host, d['name'], 'identity_changed', 'local', now, True)
+                learned[(host, d['ip'])] = mac
                 bindings.setdefault(mac, []).append((d, old))
         moved = set()
         for mac, entries in bindings.items():
@@ -541,7 +545,7 @@ class Guard(Sources):
                         WHERE source=? AND host=? AND code='ip_changed' AND closed IS NULL""",
                         (ip, dest, mac, source, host),
                     )
-        return moved
+        return moved, learned
 
     def move(self, case, actor):
         with self.engine.lock:
@@ -605,9 +609,9 @@ class Guard(Sources):
                         now,
                         True,
                     )
-            moved = self._addresses(db, source, known, rows, now, rules)
+            moved, learned = self._addresses(db, source, known, rows, now, rules)
             for device in known.values():
-                d = enrich_video(resolve(device, self.core, rows, hints), catalog)
+                d = enrich_video(resolve(device, self.core, rows, hints, learned), catalog)
                 if (
                     d.get('firmware')
                     and d['mac']
