@@ -101,7 +101,7 @@ class HomeiiNetworkMonitorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             selected = list(user_input.get(CONF_DEVICE_ENTITIES, []))
             status = self._pending_dashboard.get("status", {})
             return self.async_create_entry(
-                title=f"HOMEii Network Monitor {status.get('version', '')}".strip(),
+                title=f"HOMEII NETWORK MONITOR PRO {status.get('version', '')}".strip(),
                 data={**self._pending_data, CONF_DEVICE_ENTITIES: selected},
             )
         return self.async_show_form(

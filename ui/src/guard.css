@@ -81,3 +81,19 @@
   .g-readings meter { width:100%; max-width:125px; }
   @media(max-width:480px) { .g-port-grid { grid-template-columns:repeat(4,minmax(0,1fr)); } }
 }
+#root .z-workspace {
+  .g-video-state { display:flex; align-items:center; flex-wrap:wrap; gap:4px 14px; }
+  .g-video-state small { font-size:12px; }
+  .g-video-state [data-state=failed] { color:var(--z-red); }
+  .g-video-state [data-state=ok] { color:var(--z-text); }
+  .g-video-state [data-state=stale] { color:var(--z-gold); }
+  @media(min-width:940px) {
+    .g-services { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:12px; }
+    .g-services article:has(.g-expanded) { grid-column:1/-1; }
+    .g-services button.g-row { padding:12px 16px; gap:10px; }
+    .g-services .g-row strong { max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .g-services .g-row .z-copy { min-width:0; }
+    .g-center:has(.g-services) { gap:12px; }
+    .g-center:has(.g-services) .g-score { padding:13px 14px; }
+  }
+}

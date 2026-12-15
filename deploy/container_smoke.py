@@ -29,7 +29,9 @@ credentials = {'username': 'smoke-admin', 'password': 'Offline-test-only-1234'}
 session = request('/api/auth/session')
 request('/api/auth/setup' if session['setup_required'] else '/api/auth/login', credentials)
 assert request('/api/engine/config')['configured']
-assert request('/api/health/ready')['status'] == 'ready'
+health = request('/api/health/ready')
+assert health['status'] == 'ready' and health['version'] == request('/api/engine/config')['version_label']
+assert '-' not in health['version'], 'Expected a stable release'
 try:
     urllib.request.urlopen(urllib.request.Request(base + '/api/engine/ha-token', data=b'{}',
         headers={'Content-Type': 'application/json', 'X-Ingress-Path': '/forged', 'X-Remote-User-Name': 'admin'}))
@@ -62,6 +64,9 @@ while True:
     time.sleep(10)
 history = request('/api/engine/hosts/' + host['id'] + '/history')
 assert history['samples'] > 0 and len(history['series']) == 96, history
+summary = request('/api/engine/hosts/' + host['id'] + '/history?summary=true')
+assert summary['samples'] and 'series' not in summary and summary['successes'] <= summary['samples']
+assert all(not d.get('local_host') for d in request('/api/engine/discovery')['devices'])
 assert request('/api/engine/hosts/' + host['id'] + '/check', {})['queued']
 assert request('/api/engine/hosts/' + host['id'] + '/update', {'name': 'Local loopback', 'location': 'CI', 'critical': True})['ok']
 assert request('/api/engine/rules', {'minutes':12, 'enabled':False, 'severity':1, 'recovery':True})['minutes'] == 12

@@ -99,6 +99,7 @@ export function confidenceLabel(match, l) {
 
 export function IdentityFacts({ device, l, admin = false }) {
   const sources = {
+    host: l('שרת הניטור המקומי','Local monitoring host'),
     zabbix: 'Zabbix',
     manual: l('הזנה ידנית', 'Manual entry'),
     ha_mac: 'Home Assistant · MAC',
@@ -109,6 +110,8 @@ export function IdentityFacts({ device, l, admin = false }) {
   const fields = [
     ['reported_name', l('שם מדווח', 'Reported name')],
     ['hostname', l('שם מארח', 'Hostname')],
+    ['platform', l('מערכת הפעלה', 'Operating system')],
+    ['machine', l('פלטפורמה', 'Platform')],
     [
       'manufacturer',
       device.manufacturer_inferred
@@ -335,6 +338,28 @@ export function Categories({
   );
 }
 
+export function EventEvidence({event:e, l, compact=false}) {
+  if (e.suppressed || e.reading_stale || e.related_to) return null;
+  const r=e.reading;
+  let hint;
+  if(e.possible_address) {
+    hint=<>{l('כתובת אפשרית חדשה','Possible new address')} · <bdi>{e.possible_address}</bdi> · {l('אמתו מול הנתב','Verify with router')}</>;
+  } else if(e.identity_conflict) {
+    hint=l('ה־MAC השתנה. בדקו אם הוחלף הציוד.','MAC changed. Check for a replacement.');
+  } else if(e.service) {
+    if(e.recorder?.status==='offline')hint=l('המקליט לא זמין. בדקו את החיבור שלו תחילה.','Recorder offline. Check its connection first.');
+    else if(e.recorder_storage)hint=l('המקליט מדווח על בעיית אחסון. בדקו את הדיסקים והמקום הפנוי.','Recorder storage alert. Check disks and free space.');
+    else if(!compact && e.advice && !e.service.startsWith('anomaly.'))hint=l(...e.advice);
+  }
+  const showValue=r && r.value!=null && r.unit!=='bool';
+  if(!showValue && !hint)return null;
+  return <small className="z-diagnosis">
+    {showValue && <><bdi dir="ltr">{r.value} {r.unit}</bdi>
+      {r.limit!=null && <> · {l('סף','Limit')} <bdi dir="ltr">{r.limit} {r.unit}</bdi></>}</>}
+    {showValue && hint && ' · '}{hint}
+  </small>;
+}
+
 export function serviceTitle(code, label, l) {
   if (code.startsWith('missing.')) return l('אין דיווח · ', 'Missing · ') + label;
   if (code.startsWith('anomaly.')) return l('חריגה · ', 'Unusual · ') + label;
@@ -473,6 +498,7 @@ export function Incidents({
                         ))}
                       </div>
                     )}
+                    {!stale && <EventEvidence event={e} {...{l,compact}}/>}
                     {!stale && e.upstream_failure && <button onClick={()=>onDevice(e.upstream_failure.id)}>
                       {l('בדקו קודם את החיבור','Check upstream first')} · {e.upstream_failure.name}
                     </button>}
@@ -709,14 +735,15 @@ export function Devices({
               key={d.id}
               className={'z-unit z-' + (stale ? 'unknown' : status)}
               onClick={() => open(d)}
-              aria-label={[d.name, d.ip, state, live && d.latency_ms != null ? d.latency_ms + ' ms' : '']
+              aria-label={[d.name, d.local_host && d.reported_name, d.ip, state, live && d.latency_ms != null ? d.latency_ms + ' ms' : '']
                 .filter(Boolean)
                 .join(' · ')}
             >
               <div className="z-unit-main">
                 <div className="z-copy">
                   <strong dir="auto">
-                    {d.pinned && <Pin size={13} aria-label={l('נעוץ','Pinned')} />} {d.name}
+                    {d.pinned && <Pin size={13} aria-label={l('נעוץ','Pinned')} />} {d.local_host && d.name===d.ip ? d.reported_name : d.name}
+                    {d.local_host && d.name!==d.ip && d.name!==d.reported_name && <small> · {d.reported_name}</small>}
                     {d.critical && ' !'}
                   </strong>
                   <bdi dir="ltr">{d.ip}</bdi>

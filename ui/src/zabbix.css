@@ -90,7 +90,13 @@
   .z-main { max-width:1230px; width:100%; margin:0 auto; padding:10px clamp(16px,3.5vw,56px) 48px; }
   .z-main>.z-switch,.z-home-categories>.z-switch { justify-self:center; }
   .z-nav button[aria-current] svg,.z-switch button[aria-pressed=true] svg,.z-settings-menu button[aria-pressed=true] svg { color:var(--z-detail); }
-  .z-brand span { color:var(--z-copper); }
+  .z-brand span,.z-host { color:var(--z-copper); }
+  .z-brand b { margin-inline-start:7px; font-size:10px; letter-spacing:1.2px; font-weight:650;
+    padding:5px 6px 4px; border:1px solid var(--z-line); border-radius:7px; color:var(--z-muted); }
+  @media(max-width:680px) {
+    .z-brand b { font-size:9px; padding:3px; margin-inline-start:4px; }
+    .z-pending:has(small) { flex-wrap:wrap; }
+  }
   .z-grid :is(.z-category,.z-unit) { background:var(--z-panel); box-shadow:var(--z-shadow),inset 0 0 0 1px color-mix(in srgb,var(--z-line) 55%,transparent); }
   .z-grid :is(.z-category,.z-unit):hover { box-shadow:0 6px 23px var(--z-depth),inset 0 0 0 1px var(--z-wire); }
   /* A permanent material tint for each family. Health only affects the readout. */

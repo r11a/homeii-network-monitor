@@ -376,11 +376,10 @@ export default function TransferPanel({
                 <summary>{l('גיבוי מלא והיסטוריה', 'Full backup and history')}</summary>
                 <p>
                   {l(
-                    'ב־Home Assistant פתחו הגדרות ← מערכת ← גיבויים ובחרו בתוסף HOMEii Beta. הגיבוי המלא עוצר את הניטור זמנית. שחזור מתבצע באותו מסך. העותק היומי המקומי אינו כולל העדפות דפדפן.',
-                    'In Home Assistant, open Settings → System → Backups and include HOMEii Beta. Full backup briefly stops monitoring. Restore from the same screen. Daily local copies exclude browser preferences.'
+                    'ב־Home Assistant פתחו הגדרות ← מערכת ← גיבויים ובחרו בתוסף HOMEII NETWORK MONITOR PRO. הגיבוי המלא עוצר את הניטור זמנית. שחזור מתבצע באותו מסך. העותק היומי המקומי אינו כולל העדפות דפדפן.',
+                    'In Home Assistant, open Settings → System → Backups and include HOMEII NETWORK MONITOR PRO. Full backup briefly stops monitoring. Restore from the same screen. Daily local copies exclude browser preferences.'
                   )}
                 </p>
-                <a href="?legacy=1#/dashboard">{l('סביבת העבודה הקודמת', 'Previous workspace')}</a>
               </details>
             </>
           )}

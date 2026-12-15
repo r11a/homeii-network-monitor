@@ -14,8 +14,8 @@ const help = {
   ],
   analytics: [
     'HOMEii Analytics',
-    'ב־Analytics פתחו את חיבור ניטור הרשת. הזינו את הכתובת הפנימית של הבטא, בחרו אסימון קריאה בלבד והדביקו את המפתח פעם אחת. הגישה כוללת את כל מלאי האתר ותקלות הרשת.',
-    'In Analytics, open Network Monitor settings, enter the internal beta URL, choose read-only token and paste this key once. Grants site-wide inventory and network incident access.',
+    'ב־Analytics פתחו את חיבור ניטור הרשת. הזינו את הכתובת הפנימית של המוניטור, בחרו אסימון קריאה בלבד והדביקו את המפתח פעם אחת. הגישה כוללת את כל מלאי האתר ותקלות הרשת.',
+    'In Analytics, open Network Monitor settings, enter the internal monitor URL, choose read-only token and paste this key once. Grants site-wide inventory and network incident access.',
   ],
   ha: [
     'Home Assistant',

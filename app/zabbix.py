@@ -379,7 +379,8 @@ class Engine:
                    (state == 'affected' and d['id'] in affected)) and
                    (group is None or group in (d['groups'] or [''])) and
                    (not needle or needle in ' '.join([d['name'], d['ip'], d['location'], *d['groups'],
-                    *(d.get(key, '') for key in ('hostname','reported_name','manufacturer','model','vendor','mac','notes','labels'))]).casefold())]
+                    'HAOS' if d.get('local_host') and d.get('reported_name')=='Home Assistant OS' else '',
+                    *(d.get(key, '') for key in ('hostname','reported_name','manufacturer','model','vendor','mac','notes','labels','machine','platform'))]).casefold())]
         rank = {'offline': 0, 'unknown': 1, 'maintenance': 2, 'paused': 3, 'online': 4}
         devices.sort(key=lambda d: (not d.get('pinned'), not d['critical'], rank[d['status']], d['name'].casefold(), d['id']))
         page = max(1, int(page)); limit = max(1, min(100, int(limit)))

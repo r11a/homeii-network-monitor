@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Connect HOMEii Network Monitor",
+        "title": "Connect HOMEII NETWORK MONITOR PRO",
         "description": "Connect to your HOMEii add-on. An identity key shares matching local device names, manufacturers and models with that server. Use a read-only key for status only.",
         "data": {
           "url": "Addon URL",
@@ -13,7 +13,7 @@
         }
       },
       "reconfigure": {
-        "title": "Reconfigure HOMEii Network Monitor",
+        "title": "Reconfigure HOMEII NETWORK MONITOR PRO",
         "description": "An identity key shares matching local device names, manufacturers and models with your HOMEii server. Use a read-only key for status only.",
         "data": {
           "url": "Addon URL",
@@ -36,7 +36,7 @@
       "cannot_connect": "Failed to connect to the HOMEii API"
     },
     "abort": {
-      "single_instance_allowed": "Only one HOMEii Network Monitor integration can be configured"
+      "single_instance_allowed": "Only one HOMEII NETWORK MONITOR PRO integration can be configured"
     }
   }
 }

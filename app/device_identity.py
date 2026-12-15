@@ -7,6 +7,8 @@ import socket
 import re
 import time
 
+from .local_host import local_host
+
 
 def mac_address(value):
     text = re.sub('[:-]', '', str(value)).lower()
@@ -40,7 +42,12 @@ def neighbors(core):
             rows[ip] = {**row, 'mac': mac}
     # Proxy ARP or conflicting observations must not project one identity onto many devices.
     counts = Counter(r.get('mac') for r in rows.values())
-    return {ip: r for ip, r in rows.items() if r and counts[r['mac']] == 1}
+    host = local_host()
+    local_mac = mac_address(host.get('mac'))
+    result = {ip: r for ip, r in rows.items() if r and counts[r['mac']] == 1 and r['mac'] != local_mac}
+    if host and local_mac:
+        result[host['ip']] = {**host, 'mac':local_mac}
+    return result
 
 
 _resolvers = ThreadPoolExecutor(max_workers=8, thread_name_prefix='inventory-dns')
@@ -65,7 +72,7 @@ def refresh_names(devices, core, focus=''):
             addr = ipaddress.ip_address(ip)
         except ValueError:
             continue
-        if addr.version != 4 or not addr.is_private or addr.is_loopback or addr.is_link_local:
+        if local.get(ip, {}).get('local_host') or addr.version != 4 or not addr.is_private or addr.is_loopback or addr.is_link_local:
             continue
         pending[_resolvers.submit(lookup, ip)] = ip
         if len(pending) >= 256:
@@ -146,7 +153,7 @@ TYPES = {
     'media': ('מדיה וציוד היקפי', r'chromecast|apple[ -]?tv|streamer|סטרימר'),
     'voip': ('טלפוניה', r'\b(?:ip|sip)[ -]?phone|voip|טלפון קווי'),
     'hvac': ('מיזוג אוויר', r'\bhvac\b|air.conditioner|מזגן'),
-    'controller': ('בקרים', r'\bplc\b|home[ -]?assistant|knx.gateway'),
+    'controller': ('בקרים', r'\bplc\b|home[ -]?assistant|\bhaos\b|knx.gateway'),
     'camera': ('מצלמות', r'\b(?:ip[- ]?)?cam(?:era)?(?:\d|\b)|\b(?:ds-2[cdf]|dh-ipc|ipc[-_ ]?[a-z]*\d|axis [mpqf]\d{4}|di-\d{3,4}ip|ptz\b|cctv\b)|מצלמ'),
     'wifi': ('נקודות גישה', r'access[ -]point|\b(?:uap|wap|ap)(?:\d|\b)|\bu[67][ -]?(?:pro|lite|lr|mesh|plus)\b|\beap\d{3}\b|נקודת גישה'),
     'switch': ('מתגים', r'\bswitch(?:es|\d|\b)|\b(?:usw|us|tl-sg)-?\d{1,4}\b|\busw[- ](?:pro|lite|flex|enterprise)|מתג'),
@@ -234,6 +241,8 @@ def confidence(d):
     if d.get('identity_changed') or d.get('video_conflict'):
         return 'conflict'
     sources = set(d.get('field_sources', {}).values())
+    if d.get('local_host'):
+        return 'matched'
     if d.get('mac') and ('ha_mac' in sources or d.get('video_protocol') or
                           ('zabbix' in sources and d.get('identity') == 'local_neighbor')):
         return 'matched'
@@ -260,7 +269,8 @@ def proposal(d):
         alternative = ''
     sources = set(d['field_sources'].values())
     source = ', '.join(label for label, present in [
-        ('HA', sources & {'ha_mac','ha_ip'}), ('DNS', d['hostname']),
+        ('HA', sources & {'ha_mac','ha_ip'}), ('Home Assistant · Host', d.get('local_host')),
+        ('DNS', d['hostname'] and not d.get('local_host')),
         ('Zabbix', 'zabbix' in sources), ('HOMEii', 'manual' in sources), ('MAC', d['vendor'])] if present)
     return {**{k:d[k] for k in ('id','ip','name','mac','groups','manufacturer','vendor','model','identity_changed')},
             'confidence':confidence(d), 'changes':changes, 'candidate':candidate, 'source':', '.join(filter(None,[source,*d.get('video_sources',[])])),
@@ -339,7 +349,15 @@ def resolve(device, core, rows, hints, learned=None):
               'device_type': category, 'type_inferred': bool(category)}
     result.pop('equipment', None)
     result.pop('registered_mac', None)
-    if conflict:
+    if row.get('local_host') and not changed:
+        for key in ('hostname','reported_name','platform','machine','manufacturer','model'):
+            if row.get(key):
+                result[key] = row[key]
+                result['field_sources'][key] = 'host'
+        result.update(local_host=True, identity='host', identity_sources=['host'],
+                      suggested_name=row['reported_name'], device_type='server',
+                      suggested_group=TYPES['server'][0], review_group='', type_inferred=False)
+    elif conflict:
         result.update(video_conflict=True, suggested_name='', suggested_group='', review_group='')
     return result
 

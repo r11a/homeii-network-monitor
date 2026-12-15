@@ -242,3 +242,42 @@ def test_review_endpoint_checks_permissions_and_prevents_stale_changes(tmp_path,
         host['name']='Edited'
         assert client.post('/api/engine/hosts/9/update', json=body).json()['error']=='identity_changed'
         update.assert_called_once_with('9',row['changes'])
+
+def test_host_identity_selects_active_lan_and_does_not_use_dns_or_duplicate_arp(monkeypatch):
+    from app import local_host
+    monkeypatch.setenv('HOMEII_BUNDLED_ZABBIX', '1')
+    monkeypatch.setenv('SUPERVISOR_TOKEN', 'TEST_ONLY')
+    monkeypatch.setattr(local_host, '_cache', (0, {}))
+    def iface(name, ip):
+        return {'ifname':name, 'flags':['UP'], 'address':MAC,
+                'addr_info':[{'family':'inet6','scope':'global','local':'2001:db8::10'},
+                             {'family':'inet','scope':'global','local':ip}]}
+    interfaces = [iface('docker0','172.17.0.1'), iface('hassio','172.30.32.1'),
+                  iface('wlan0','192.0.2.99'), iface('eth0',IP)]
+    assert local_host._interface(interfaces, []) is None
+    routes = [{'dev':'eth0','metric':5}, {'dev':'wlan0','metric':20}]
+    with patch.object(local_host, '_ip', side_effect=[interfaces, routes]), \
+         patch.object(local_host, '_hardware', side_effect=['Lab board', 'Test maker']), \
+         patch.object(local_host, '_system', return_value={'hassos':'17.0', 'hostname':'my-ha',
+                      'machine':'test-board', 'machine_id':'PRIVATE'}), \
+         patch.object(core,'read_proc_arp',return_value=[dict(ROW,ip='192.0.2.99')]):
+        assert list(neighbors(core)) == [IP]
+        identity, = RegistryHints().lookup([IP],core)
+        assert identity['local_host'] and identity['suggested_name']=='Home Assistant OS'
+        assert identity['model']=='Lab board' and identity['platform']=='Home Assistant OS 17.0'
+        assert identity['manufacturer']=='Test maker' and identity['suggested_group']=='שרתים'
+        assert 'TEST_ONLY' not in str(identity) and 'PRIVATE' not in str(identity)
+        result = discovery_identity({'devices':[HOST, dict(HOST,registered_mac='00:11:22:33:44:55')]},core)
+        assert result['devices'][0]['name']=='Operator label'
+        assert result['devices'][1]['identity_changed'] and not result['devices'][1].get('local_host')
+    monkeypatch.delenv('HOMEII_BUNDLED_ZABBIX')
+    assert not local_host.local_host()
+
+
+def test_no_external_supervisor_redirect():
+    from app.local_host import _system
+    with patch('app.local_host.http.client.HTTPConnection') as conn:
+        conn.return_value.getresponse.return_value.status = 302
+        assert not _system('test')
+        assert conn.return_value.request.call_count == 1
+        conn.return_value.close.assert_called_once()

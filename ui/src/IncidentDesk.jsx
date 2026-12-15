@@ -222,7 +222,7 @@ export function IncidentDetails({ event, canEdit, stale, busy, save, onDevice, l
   };
   return (
     <>
-      {!stale && !history && event.diagnosis && !event.related_to && (
+      {!stale && !history && event.diagnosis && !event.possible_address && !event.identity_conflict && !event.related_to && (
         <small className="z-diagnosis">
           {event.diagnosis.location && <bdi>{event.diagnosis.location} · </bdi>}
           {event.uplink && !event.uplink.up

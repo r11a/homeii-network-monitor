@@ -130,6 +130,8 @@ function DiscoveryPicker({
     [
       d.name,
       d.reported_name,
+      d.local_host && 'HAOS',
+      d.machine,
       d.hostname,
       d.manufacturer,
       d.model,
@@ -390,7 +392,7 @@ function DiscoveryPicker({
                         d.manufacturer_inferred ? d.manufacturer + ' ≈' : d.manufacturer || (!d.model && d.vendor),
                         d.model,
                         d.video_protocol,
-                        d.video_protocol && d.suggested_group,
+                        (d.video_protocol || d.local_host) && d.suggested_group,
                       ]
                         .filter(Boolean)
                         .join(' · ')}

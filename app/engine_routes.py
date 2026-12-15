@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from .config import APP_VERSION
+from .local_host import local_host
 from .device_identity import discovery_identity, display_identity, mac_address, neighbors, targets, default_group, equipment_links
 from .device_metrics import metrics, setup_metrics
 from .incident_desk import IncidentDesk
@@ -520,20 +521,23 @@ def register_engine_routes(app, core, require_role):
             found = {'devices':[], 'rules':[], 'network_discovery_unavailable':True}
         found = {**found, 'video_listeners':state}
         catalog=load(current(),desk.source)
-        if catalog or signals:
+        local = local_host()
+        if catalog or signals or local:
             active=current().snapshot()
-            if active.get('stale') and signals:
+            if active.get('stale') and (signals or local):
                 raise EngineError('engine_unavailable')
             existing={d['ip'] for d in [*active['devices'],*found['devices']]}
             if not active.get('stale'):
                 candidates = {ip for ip,row in neighbors(core).items() if row['mac'] in catalog}
                 candidates.update(ip for ip,row in signals.items() if not row.get('conflict'))
+                if local and mac_address(local.get('mac')):
+                    candidates.add(local['ip'])
                 extra=[{'ip':ip,'name':ip,'last_seen':signals.get(ip,{}).get('stamp',0)}
                        for ip in sorted(candidates - existing)]
                 found={**found,'devices':[*found['devices'],*extra]}
-        if not summary or catalog or signals or any(d['name'] != d['ip'] for d in found['devices']):
+        if not summary or catalog or signals or local or any(d['name'] != d['ip'] for d in found['devices']):
             found = enrich(found,signals)
-            if signals:
+            if signals or local:
                 known = {d['ip'] for d in active['devices']}
                 found['devices'] = [d for d in found['devices'] if d['ip'] not in known]
             current().identities.remember_names(found['devices'])
@@ -541,8 +545,11 @@ def register_engine_routes(app, core, require_role):
             current().identities.remember_names([])
         reserved = {d['ip'] for d in current().archived.values()}
         found['devices'] = [d for d in found['devices'] if d['ip'] not in reserved]
+        if local:
+            found['devices'].sort(key=lambda d: not d.get('local_host'))
         if summary:
             return {'pending':len(found['devices']), 'truncated':found.get('truncated', False),
+                    'host_ip': next((d['ip'] for d in found['devices'] if d.get('local_host')), ''),
                     'networks':[r['iprange'] for r in found['rules'] if str(r['status'])=='0']}
         if video and signals and require_role(request,'admin')['role'] == 'admin':
             found['video_monitored'] = [

@@ -1039,3 +1039,64 @@ def test_retired_device_stops_escalation_without_a_false_recovery(stack):
     assert g.count() == 0
     entries = g.desk.timeline('42')['entries']
     assert [e['action'] for e in entries] == ['trash','open']
+
+def test_host_available_for_manual_discovery_and_repeat_identification(stack,monkeypatch):
+    from app import device_identity
+    row = {'ip':stack.host['ip'], 'mac':'00:11:22:33:44:55', 'local_host':True,
+           'reported_name':'Home Assistant OS', 'machine':'test-board','hostname':'my-ha'}
+    monkeypatch.setattr(core,'read_proc_arp',lambda:[])
+    for mod in (engine_routes,device_identity):
+        monkeypatch.setattr(mod,'local_host',lambda: row)
+    stack.engine.discoveries = lambda **kw: {'devices':[], 'rules':[]}
+    client = stack.client
+    stack.snap['devices'] = []
+    url = '/api/engine/discovery'
+    assert client.get(url+'?summary=true').json()['host_ip'] == row['ip']
+    host, = client.get(url).json()['devices']
+    assert host['local_host'] and host['confidence']=='matched'
+    assert client.get('/api/engine/identity?ip='+row['ip']).json()['device_type']=='server'
+    stack.host.update(name=row['ip'], groups=['HOMEii'])
+    stack.snap['devices'] = [stack.host]
+    assert not client.get(url).json()['devices']
+    review, = client.get('/api/engine/identity-review?refresh=true').json()['rows']
+    assert review['changes']=={'name':'Home Assistant OS', 'group':'שרתים'}
+    assert client.get('/api/engine/guard').json()['devices'][0]['kind']=='server'
+
+
+def test_isolated_latency_and_loss_spikes_and_real_critical_incident(stack):
+    g = guard(stack)
+    start = int(time.time())-2000
+    for n in range(120):
+        bad = n % 2 == 0
+        now = start + n*10
+        g.ingest('zabbix',[point(now, latency=201 if bad else 7, loss=20 if bad else 0)],stack.snap,now)
+    assert g.count()==0
+    for delta in (10, 240, 250):
+        g.ingest('zabbix',[point(now+delta, latency=222)],stack.snap,now+delta)
+        assert g.count() == int(delta==250)
+    g.triage(stack.snap,now+250)
+    alert, = stack.snap['service_events']
+    assert alert['reading']['value']==222 and alert['reading']['limit']==150
+    g.ingest('zabbix',[point(now+260,latency=5)],stack.snap,now+260)
+    assert g.count()==0
+    stack.host['critical'] = True
+    g.ingest('zabbix',[point(now+270,loss=20)],stack.snap,now+270)
+    assert g.count()==1
+
+
+def test_video_evidence_distinguishes_signal_recording_disk_and_expiry(stack):
+    g = guard(stack)
+    now = int(time.time())
+    stack.snap['devices'].append(dict(stack.host,id='43',ip='192.0.2.3',name='NVR'))
+    g.ingest('vms',[point(now,video_ok=1,recording_age=700),
+                    {'id':'43','stamp':now,'values':{'disk_ok':0,'channels_down':0}}], stack.snap,now)
+    camera, recorder = g.dashboard(stack.snap,now)['devices']
+    assert camera['video_status']=={'stream':'ok','recording':'failed'}
+    assert recorder['video_status']=={'channels':'ok','recording':'unknown','storage':'failed'}
+    stack.host.update(mac='00:11:22:33:44:55',recorder='NVR')
+    g.triage(stack.snap,now)
+    event = next(e for e in stack.snap['service_events'] if e['service']=='recording_age')
+    assert event['recorder_storage']
+    assert g.dashboard(stack.snap,now+3600)['devices'][0]['video_status']['stream']=='stale'
+    stack.host['status']='paused'
+    assert g.dashboard(stack.snap,now)['devices'][0]['video_status']['recording']=='unknown'

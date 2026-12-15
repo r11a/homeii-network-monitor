@@ -1,7 +1,8 @@
-name: "HOMEii Network Monitor Beta"
+name: "HOMEII NETWORK MONITOR PRO"
+# Keep the original application ID so existing Zabbix installations update in place.
 slug: "homeii-network-monitor-beta"
-description: "Local network operations with an automatically managed Zabbix engine and offline operation"
-version: "8.0.0-beta.21"
+description: "Local network, video and smart home monitoring with integrated Zabbix"
+version: "8.0.0"
 build: .
 startup: services
 boot: auto

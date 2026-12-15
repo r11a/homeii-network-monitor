@@ -684,8 +684,8 @@ export default function ZabbixWorkspace() {
               <ArrowLeft size={17} /><span>{l('חזרה', 'Back')}</span>
             </button>
           )}
-          <button className="z-brand" dir="ltr" onClick={() => navigate('control')}>
-            HOME<span>ii</span>
+          <button className="z-brand" dir="ltr" aria-label="HOMEII NETWORK MONITOR PRO" title="HOMEII NETWORK MONITOR PRO" onClick={() => navigate('control')}>
+            HOME<span>II</span><b>PRO</b>
           </button>
         </div>
         {!fullScreen && (
@@ -923,6 +923,7 @@ export default function ZabbixWorkspace() {
                     {discovery.pending}
                     {discovery.truncated ? '+' : ''} {l('התקנים ממתינים לאישור', 'devices awaiting approval')}
                   </strong>
+                  {discovery.host_ip && <small>Home Assistant · <bdi>{discovery.host_ip}</bdi></small>}
                   <span>{l('בחירה לניטור', 'Review devices')}</span>
                 </button>
               )}
@@ -1124,7 +1125,7 @@ export default function ZabbixWorkspace() {
         </Modal>
       )}
       {selected && (
-        <Modal wide back={backToDialog} title={selected.name} close={close} locked={busy} l={l}>
+        <Modal wide back={backToDialog} title={selected.local_host && selected.name===selected.ip ? selected.reported_name : selected.name} close={close} locked={busy} l={l}>
           <div className="z-device-actions">
             <Switcher label={l('כרטיס התקן','Device panel')} value={panel} onChange={key=>{
               if(panel==='edit')setModal(prev=>({...prev,editing:true}));

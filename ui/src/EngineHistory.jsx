@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
 import { api } from './api';
-import { Hardware, IdentityFacts, Status, Switcher, serviceTitle } from './NetworkViews';
+import { Hardware, IdentityFacts, Status, Switcher, serviceTitle, EventEvidence } from './NetworkViews';
 
 export function Measures({ items }) {
   return (
@@ -201,6 +201,7 @@ export function DeviceMonitor({ device, history, stale, l, language, stateName, 
           <Hardware device={device} />
           <div className="z-copy">
             <bdi dir="ltr">{device.ip}</bdi>
+            {device.local_host && <small className="z-host">{l('שרת הניטור','Monitoring host')} · <bdi>{device.platform || device.reported_name}</bdi></small>}
             {(device.manufacturer || device.model) && (
               <small dir="auto">{[device.manufacturer, device.model].filter(Boolean).join(' · ')}</small>
             )}
@@ -225,6 +226,9 @@ export function DeviceMonitor({ device, history, stale, l, language, stateName, 
         <div key={e.id} className="z-warning">
           <strong>{e.service ? serviceTitle(e.service, l(...e.label), l) : e.name}</strong>
           <small>{time(e.since)}</small>
+          {!stale && <EventEvidence event={e} l={l}/>}
+          {!stale && !e.service && !e.possible_address && !e.identity_conflict && e.upstream_failure &&
+            <small>{l('אין מענה גם מהתקן האב','Upstream device also offline')} · {e.upstream_failure.name}</small>}
           {e.reading_stale && <small>{l('דיווח ישן, נדרש אימות', 'Old reading, verify status')}</small>}
           {e.service && onService && (
             <button disabled={stale} onClick={() => onService(e.case_id)}>

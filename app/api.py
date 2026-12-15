@@ -24,7 +24,7 @@ async def app_lifespan(_: FastAPI):
         stop_background_workers()
 
 
-app = FastAPI(title="HOMEii Network Monitor", version=APP_VERSION, lifespan=app_lifespan)
+app = FastAPI(title="HOMEII NETWORK MONITOR PRO", version=APP_VERSION, lifespan=app_lifespan)
 app.mount("/assets", StaticFiles(directory="/app/web/assets", check_dir=False), name="assets")
 app.mount("/icons", StaticFiles(directory="/app/web/icons", check_dir=False), name="icons")
 @app.get("/")

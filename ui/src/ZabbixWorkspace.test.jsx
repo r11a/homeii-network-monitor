@@ -966,3 +966,52 @@ it('generates the fleet SLA for matching devices only and retains the filter on 
   fireEvent.click(screen.getByRole('button',{name:'Back to reports'}));
   expect(screen.getByLabelText('Search devices').value).toBe('Camera');
 });
+
+it('shows HAOS identity immediately on existing IP-only devices and identifies its origin',async()=>{
+  const original=api.getMockImplementation();
+  api.mockImplementation(async(path,options)=>{
+    const data=await original(path,options);
+    if(path.startsWith('/engine/devices')){
+      Object.assign(data.devices[0],{local_host:true,name:'192.0.2.4',reported_name:'Home Assistant OS',
+        platform:'Home Assistant OS 17.0',machine:'test-board',confidence:'matched',
+        field_sources:{reported_name:'host',platform:'host',machine:'host'}});
+      data.focused=data.devices[0];
+    }
+    return data;
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:/Home Assistant OS/}));
+  expect(await screen.findByText('Home Assistant OS 17.0')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Identity'}));
+  expect(await screen.findByText('test-board')).toBeTruthy();
+  expect(screen.getByText(/Local monitoring host/)).toBeTruthy();
+});
+
+it('shows video and recording health independently in the service inventory',async()=>{
+  guardData();
+  const original=api.getMockImplementation();
+  api.mockImplementation(async(path,options)=>{
+    const data=await original(path,options);
+    if(path==='/engine/guard')data.devices[0].video_status={stream:'ok',recording:'stale'};
+    return data;
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:/Security/}));
+  fireEvent.click(await screen.findByRole('button',{name:/Video/}));
+  expect(await screen.findByText('Stream · OK')).toBeTruthy();
+  expect(screen.getByText('Recording · Stale')).toBeTruthy();
+});
+
+it('prioritizes a recorder reporting storage issues over generic recording advice',async()=>{
+  const original=api.getMockImplementation();
+  api.mockImplementation(async(path,options)=>{
+    const data=await original(path,options);
+    if(path.startsWith('/engine/devices'))data.service_events=[{id:'guard-1',case_id:1,name:'Lobby',origin:'vms',
+      service:'recording_age',label:['הקלטה','Recording age'],since:1,severity:4,hostids:['42'],
+      recorder_storage:true,recorder:{id:'43',name:'Recorder',status:'online'},reading:{value:620,unit:'s',limit:300}}];
+    return data;
+  });
+  render(<ZabbixWorkspace/>);
+  expect(await screen.findByText(/Recorder storage alert/)).toBeTruthy();
+  expect(screen.getByText('620 s')).toBeTruthy();
+});

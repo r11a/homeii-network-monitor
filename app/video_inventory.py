@@ -368,6 +368,8 @@ def complete_video(engine, scope, devices, replies, *, focus=''):
 
 def enrich_video(d, catalog, signals=None):
     saved = d.pop('saved_video', None)
+    if d.get('local_host'):
+        return d
     signal = (signals or {}).get(d.get('ip'))
     if (
         saved

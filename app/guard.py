@@ -15,6 +15,29 @@ from .guard_sites import Sources, init_sites, invalid, short
 from .zabbix import EngineError
 
 
+def video_status(kind, checks, unavailable):
+    """Independent service evidence. A good ping never stands in for a recording."""
+    if kind == 'camera':
+        groups = {'stream': ('video_ok', 'frozen', 'fps', 'video_quality'), 'recording': ('recording_age',)}
+    else:
+        groups = {'channels': ('channels_down',), 'recording': ('recording_age',), 'storage': ('disk_ok', 'free_disk')}
+    result = {}
+    for name, keys in groups.items():
+        readings = [checks.get(key, {}) for key in keys]
+        if unavailable:
+            state = 'unknown'
+        elif any(r.get('passed') is False for r in readings):
+            state = 'failed'
+        elif readings[0].get('passed') is True:
+            state = 'ok'
+        elif readings[0].get('stamp') and readings[0].get('value') is None:
+            state = 'stale'
+        else:
+            state = 'unknown'
+        result[name] = state
+    return result
+
+
 class Guard(Sources):
     def __init__(self, desk):
         self.desk, self.core, self.engine = desk, desk.core, desk.engine
@@ -98,9 +121,10 @@ class Guard(Sources):
         source = self.source
         with closing(self.core.db()) as db:
             cases = db.execute(
-                """SELECT id,host,name,code,origin,opened,updated,severity,owner,escalated,
-                   COUNT(*) OVER () AS total FROM guard_cases
-                   WHERE source=? AND closed IS NULL
+                """SELECT c.id,c.host,c.name,c.code,c.origin,c.opened,c.updated,c.severity,c.owner,c.escalated,
+                   c.value,c.threshold,c.baseline,m.new_ip,
+                   COUNT(*) OVER () AS total FROM guard_cases c LEFT JOIN guard_moves m ON c.id=m.case_id
+                   WHERE c.source=? AND c.closed IS NULL
                    ORDER BY severity DESC, escalated DESC, opened, id LIMIT 500""",
                 (source,),
             ).fetchall()
@@ -124,6 +148,9 @@ class Guard(Sources):
             return
         hosts = {d['id']: d for d in snapshot['devices']}
         links = equipment_links(snapshot['devices']) if not snapshot.get('stale') else {}
+        moves = {c['host']: c['new_ip'] for c in cases if c['code']=='ip_changed' and c['new_ip']}
+        storage = {c['host'] for c in cases if c['code'] in ('disk_ok', 'free_disk')
+                   and 0 <= now - c['updated'] <= FIELDS[c['code']]['ttl']}
         for row in cases:
             host = hosts.get(row['host'])
             field = FIELDS.get(row['code'].split('.')[-1])
@@ -144,11 +171,17 @@ class Guard(Sources):
             }
             if field and field['rule'] != 'event' and not row['code'].startswith('missing.'):
                 event['reading_stale'] = not 0 <= now - row['updated'] <= field['ttl']
+                if not snapshot.get('stale') and not event['reading_stale']:
+                    event['reading'] = {'value':row['value'], 'limit':row['threshold'],
+                                        'unit':field['unit'], 'stamp':row['updated']}
+                    event['advice'] = field['help']
             if host and not snapshot.get('stale'):
                 event['network_status'] = host['status']
                 recorder = links.get(host['id'], {}).get('recorder')
                 if recorder and row['code'] in PROFILES['camera']:
                     event['recorder'] = recorder
+                    if row['code'] == 'recording_age' and recorder['status'] == 'online' and recorder['id'] in storage:
+                        event['recorder_storage'] = True
             alerts.append(event)
         for event in [*snapshot.get('events', []), *alerts]:
             if len(event.get('hostids', [])) != 1 or event.get('suppressed'):
@@ -156,6 +189,11 @@ class Guard(Sources):
             d = hosts.get(event['hostids'][0])
             if not d or d['status'] in ('maintenance', 'paused'):  # No diagnosis during maintenance.
                 continue
+            if event.get('diagnosis') and d['status'] == 'offline':
+                if d.get('identity_changed'):
+                    event['identity_conflict'] = True
+                if d['id'] in moves:
+                    event['possible_address'] = moves[d['id']]
             switch = links.get(d['id'], {}).get('switch')
             parent = hosts.get(d.get('parent'))
             if parent and parent['status']=='offline' and d['status']=='offline':
@@ -433,7 +471,15 @@ class Guard(Sources):
                 else:
                     flag('missing.' + metric, False)
                     if limit is not None:
-                        flag(metric, value < limit if field['rule'] == 'min' else value > limit, limit)
+                        failed = value < limit if field['rule'] == 'min' else value > limit
+                        # A single late or lost ICMP sample is not a sustained incident.
+                        # Never delay video, storage, device-down or critical equipment events.
+                        debounce = (origin == 'zabbix' and metric in ('latency', 'loss')
+                                    and not device.get('critical'))
+                        confirmed = (old and old['origin'] == origin and old['reading'] > limit
+                                     and 0 < stamp - old['stamp'] <= 180)
+                        if not failed or not debounce or confirmed:
+                            flag(metric, failed, limit)
                 hits = 0
                 if metric in LEARN:
                     today = stamp // 86400 * 24
@@ -719,7 +765,7 @@ class Guard(Sources):
         for d in snapshot['devices']:
             host = d['id']
             profile = profiles.get(host, {})
-            kind = profile.get('kind') or (
+            kind = profile.get('kind') or ('server' if d.get('local_host') else '') or (
                 d.get('device_type') if d.get('device_type') in ('camera', 'recorder') else classify(d)
             )
             unavailable = snapshot.get('stale') or d['status'] in ('paused', 'maintenance')
@@ -767,6 +813,7 @@ class Guard(Sources):
                     'firmware': profile.get('firmware', ''),
                     'limits': profile.get('limits', {}),
                     'checks': checks,
+                    **({'video_status': video_status(kind, checks, unavailable)} if group == 'video' else {}),
                     'ports': ports.get(host, []) if not unavailable and details else [],
                 }
             )

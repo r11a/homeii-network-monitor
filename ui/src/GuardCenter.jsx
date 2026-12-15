@@ -324,7 +324,8 @@ function Cases(props) {
           .toLowerCase()
           .includes(q.trim().toLowerCase())
   );
-  const current = Math.min(page, Math.max(1, Math.ceil(rows.length / 12)));
+  const size = 6;
+  const current = Math.min(page, Math.max(1, Math.ceil(rows.length / size)));
   return (
     <>
       {props.serviceCase ? (
@@ -355,7 +356,7 @@ function Cases(props) {
         </div>
       )}
       <div className="g-list">
-        {rows.slice((current - 1) * 12, current * 12).map((e) => (
+        {rows.slice((current - 1) * size, current * size).map((e) => (
           <Finding key={e.id} {...props} e={e} closed={closed} />
         ))}
         {!rows.length && !props.serviceCase && (
@@ -370,7 +371,7 @@ function Cases(props) {
         )}
       </div>
       {closed && <small>{l('מוצגים עד 100 האירועים האחרונים שנסגרו.', 'Up to 100 recently closed cases.')}</small>}
-      <Pager page={current} total={rows.length} size={12} l={l} onChange={go} />
+      <Pager page={current} total={rows.length} size={size} l={l} onChange={go} />
     </>
   );
 }
@@ -599,12 +600,23 @@ export function DeviceServices({ device, ...props }) {
       {error || stale || data?.stale ? (
         <small>{l('הדיווח אינו עדכני', 'Measurements unavailable')}</small>
       ) : d ? (
-        <Checks compact {...props} d={d} data={data} />
+        <><VideoStatus status={d.video_status} l={l}/><Checks compact {...props} d={d} data={data} /></>
       ) : (
         <small>{l('טוען…', 'Loading…')}</small>
       )}
     </div>
   );
+}
+
+function VideoStatus({ status, l }) {
+  if (!status) return null;
+  const names={stream:l('שידור','Stream'), recording:l('הקלטה','Recording'), storage:l('דיסקים','Disks'), channels:l('ערוצים','Channels')};
+  const labels={ok:l('תקין','OK'),failed:l('תקלה','Fault'),unknown:l('אין דיווח','No data'),stale:l('דיווח ישן','Stale')};
+  return <span className="g-video-state">
+    {Object.entries(status).map(([k,state])=>
+      <small key={k} data-state={state}>{names[k]} · {labels[state]}</small>
+    )}
+  </span>;
 }
 
 function Services({ scope, ...props }) {
@@ -628,7 +640,8 @@ function Services({ scope, ...props }) {
       (scope !== 'home' || d.kind === 'iot') &&
       [d.name, d.ip, names(l, d.kind)].join(' ').toLowerCase().includes(query.toLowerCase())
   );
-  const current = Math.min(page, Math.max(1, Math.ceil(rows.length / 12)));
+  const size = 6;
+  const current = Math.min(page, Math.max(1, Math.ceil(rows.length / size)));
   return (
     <>
       <div className="z-line-tools">
@@ -648,8 +661,8 @@ function Services({ scope, ...props }) {
         }}
       />
       </div>
-      <div className="g-list">
-        {rows.slice((current - 1) * 12, current * 12).map((d) => {
+      <div className="g-list g-services">
+        {rows.slice((current - 1) * size, current * size).map((d) => {
           const keys = checks(d),
             known = keys.filter((k) => d.checks[k].value != null).length;
           const fail = scope === 'network' ? d.network === false : keys.some((k) => d.checks[k].passed === false);
@@ -665,6 +678,7 @@ function Services({ scope, ...props }) {
                   <small>
                     <bdi>{d.ip}</bdi> · {names(l, d.kind)}
                   </small>
+                  {scope==='video' && <VideoStatus status={d.video_status} l={l}/>}
                 </span>
                 <small>
                   {scope === 'network' ? (
@@ -701,7 +715,7 @@ function Services({ scope, ...props }) {
           </p>
         )}
       </div>
-      <Pager page={current} size={12} total={rows.length} onChange={go} l={l} />
+      <Pager page={current} size={size} total={rows.length} onChange={n=>{go(n);pick('');}} l={l} />
     </>
   );
 }

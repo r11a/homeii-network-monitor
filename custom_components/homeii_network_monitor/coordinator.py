@@ -28,7 +28,7 @@ class HomeiiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         super().__init__(
             hass,
             logger=logging.getLogger(__package__),
-            name="HOMEii Network Monitor",
+            name="HOMEII NETWORK MONITOR PRO",
             update_interval=timedelta(seconds=scan_interval),
         )
         self.client = client

@@ -60,7 +60,7 @@ class HomeiiActionButton(CoordinatorEntity, ButtonEntity):
     def device_info(self) -> DeviceInfo:
         return DeviceInfo(
             identifiers={(DOMAIN, self._entry.entry_id)},
-            name="HOMEii Network Monitor",
+            name="HOMEII NETWORK MONITOR PRO",
             manufacturer="HOMEii",
             model="Network Monitor",
             configuration_url=self._entry.data.get(CONF_URL),

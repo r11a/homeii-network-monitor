@@ -1,7 +1,7 @@
-name: Beta container
+name: PRO container
 on:
   push:
-    branches: [feature/zabbix-local-8]
+    branches: [main, feature/zabbix-local-8]
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,27 +21,27 @@ jobs:
         with:
           context: .
           load: true
-          tags: homeii-beta
+          tags: homeii-pro
           cache-from: type=gha,scope=homeii-${{ matrix.runner }}
           cache-to: type=gha,mode=max,scope=homeii-${{ matrix.runner }}
       - name: Boot without external network
-        run: docker run -d --network none --name homeii-beta -v homeii-test:/data homeii-beta
+        run: docker run -d --network none --name homeii-pro -v homeii-test:/data homeii-pro
       - name: Exercise real API and measurements offline
-        run: docker exec -i homeii-beta /opt/venv/bin/python - < deploy/container_smoke.py
+        run: docker exec -i homeii-pro /opt/venv/bin/python - < deploy/container_smoke.py
       - name: Verify restart and persisted inventory
         run: |
-          docker restart --time 120 homeii-beta
-          docker exec -i -e REQUIRE_PERSISTED=1 homeii-beta /opt/venv/bin/python - < deploy/container_smoke.py
+          docker restart --time 120 homeii-pro
+          docker exec -i -e REQUIRE_PERSISTED=1 homeii-pro /opt/venv/bin/python - < deploy/container_smoke.py
       - name: Verify cold backup on a fresh isolated data volume
         run: |
-          docker stop --time 120 homeii-beta
+          docker stop --time 120 homeii-pro
           docker volume create homeii-restored
-          docker run --rm --network none -v homeii-test:/source:ro -v homeii-restored:/restore homeii-beta sh -ec 'tar -C /source -cpf /tmp/homeii.tar . && tar -C /restore -xpf /tmp/homeii.tar'
-          docker run -d --network none --name homeii-recovered -v homeii-restored:/data homeii-beta
+          docker run --rm --network none -v homeii-test:/source:ro -v homeii-restored:/restore homeii-pro sh -ec 'tar -C /source -cpf /tmp/homeii.tar . && tar -C /restore -xpf /tmp/homeii.tar'
+          docker run -d --network none --name homeii-recovered -v homeii-restored:/data homeii-pro
           docker exec -i -e REQUIRE_PERSISTED=1 homeii-recovered /opt/venv/bin/python - < deploy/container_smoke.py
       - name: Service logs
         if: always()
-        run: docker logs homeii-beta > container.log 2>&1 || true
+        run: docker logs homeii-pro > container.log 2>&1 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
