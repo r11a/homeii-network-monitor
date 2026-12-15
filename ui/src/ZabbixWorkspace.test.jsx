@@ -28,7 +28,11 @@ it('surfaces a changed address and requires confirmation before updating monitor
   const base=api.getMockImplementation();
   api.mockImplementation(async(path,options)=>{
     const data=await base(path,options);
-    if(path.startsWith('/engine/devices'))data.moves={count:1,name:change.name};
+    if(path.startsWith('/engine/devices')){
+      data.moves={count:1,name:change.name};
+      data.service_events=[{id:'guard-4',case_id:4,name:change.name,service:'ip_changed',severity:4,since:1,
+        hostids:['42'],hosts:{'42':'Camera'},old_ip:change.old_ip,new_ip:change.new_ip,label:['שינוי כתובת IP','IP address changed']}];
+    }
     if(path==='/engine/guard'){
       data.findings=[change];
       data.fields.ip_changed={rule:'event',label:['שינוי כתובת IP','IP address changed'],help:['אימות','Verify lease']};
@@ -36,8 +40,12 @@ it('surfaces a changed address and requires confirmation before updating monitor
     return data;
   });
   render(<ZabbixWorkspace/>);
-  fireEvent.click(await screen.findByText(/192.0.2.8/));
-  fireEvent.click(await screen.findByText('IP address changed'));
+  fireEvent.click(await screen.findByRole('button',{name:/Security/}));
+  fireEvent.click(await screen.findByText('Connect sources'));
+  fireEvent.click(await screen.findByRole('button',{name:'IP address changed · 1'}));
+  const details=within(screen.getByRole('region',{name:'IP address changed · 1'}));
+  fireEvent.click(details.getByText('192.0.2.4 → 192.0.2.8'));
+  await screen.findByText('Update monitoring address');
   fireEvent.click(screen.getByText('Update monitoring address'));
   expect(api.mock.calls.some(([url])=>url.endsWith('/move'))).toBe(false);
   fireEvent.click(screen.getByText('Confirm address change'));
@@ -1096,6 +1104,7 @@ it('keeps disconnects and moves visible across tabs with working shortcuts and b
     if(path.startsWith('/engine/devices')){
       data.moves={count:1,name:'Camera'};
       data.counts.offline=1;
+      data.offline_preview=[{id:'57',name:'Garage',ip:'192.0.2.57',last_check:1}];
       data.events=[{id:'1',name:'Camera',diagnosis:{code:'local_path'},severity:1,hostids:['42'],hosts:{'42':'Camera'},since:10},
         {id:'2',name:'Other',severity:5,since:11}];
       data.service_events=[{id:'guard-1',case_id:1,service:'ip_changed',name:'Camera',severity:2,since:12,
@@ -1107,8 +1116,26 @@ it('keeps disconnects and moves visible across tabs with working shortcuts and b
   await screen.findByText('Device disconnected');
   expect(screen.queryByText('Other')).toBeNull();
   fireEvent.click(screen.getByRole('button',{name:'Reports'}));
-  expect(screen.getByRole('button',{name:/192.0.2.4 → 192.0.2.8/})).toBeTruthy();
-  fireEvent.click(screen.getByRole('button',{name:/Disconnected · 1/}));
+  const header=within(screen.getByRole('banner'));
+  const changed=header.getByRole('button',{name:'IP address changed · 1'});
+  const disconnected=header.getByRole('button',{name:'Disconnected · 1'});
+  expect(screen.queryByText('192.0.2.4 → 192.0.2.8')).toBeNull();
+  fireEvent.click(changed);
+  expect(header.getByText('192.0.2.4 → 192.0.2.8')).toBeTruthy();
+  fireEvent.keyDown(changed,{key:'Escape'});
+  expect(document.activeElement).toBe(changed);
+  fireEvent.click(disconnected);
+  expect(header.getByText('Garage')).toBeTruthy();
+  expect(header.getByText('192.0.2.57')).toBeTruthy();
+  expect(screen.getByRole('button',{name:'Reports'}).getAttribute('aria-current')).toBe('page');
+  fireEvent.pointerDown(document.body);
+  expect(header.queryByText('Garage')).toBeNull();
+  fireEvent.click(disconnected);
+  fireEvent.click(header.getByText('Garage'));
+  expect(await screen.findByRole('dialog',{name:'Garage'})).toBeTruthy();
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Close'}));
+  fireEvent.click(disconnected);
+  fireEvent.click(header.getByText('All disconnected devices'));
   await waitFor(()=>expect(api.mock.calls.some(([path])=>path.includes('state=offline'))).toBe(true));
   fireEvent.click(screen.getByRole('button',{name:'Back'}));
   expect(screen.getByRole('button',{name:'Reports'}).getAttribute('aria-current')).toBe('page');
@@ -1172,9 +1199,9 @@ it('previews a combined CSV but writes only approved edits when update is select
     return original(path,opts);
   });
   render(<ZabbixWorkspace/>);
-  fireEvent.click(await screen.findByRole('button',{name:'Add device'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Devices'}));
+  fireEvent.click(screen.getByRole('button',{name:'Import CSV'}));
   const dialog=within(screen.getByRole('dialog'));
-  fireEvent.click(dialog.getByText('Import'));
   fireEvent.change(dialog.getByLabelText(/Version 7 or 8 CSV/),{target:{files:[{size:50,name:'list.csv',text:async()=>'IP,Name\n192.0.2.4,After\n192.0.2.88,Door'}]}});
   fireEvent.click(await dialog.findByText('Update and add'));
   fireEvent.click(dialog.getByText('Review import'));
@@ -1207,4 +1234,30 @@ it('requires an explicit decision on a matching Analytics code',async()=>{
   expect(api.mock.calls.some(([p])=>p===path)).toBe(false);
   fireEvent.click(screen.getByText('Codes match · Approve'));
   await waitFor(()=>expect(api.mock.calls.some(([p,o])=>p===path&&JSON.parse(o.body).approve)).toBe(true));
+});
+
+it('limits header alerts to current, permitted information, including full screen', async()=>{
+  role='viewer';
+  const original=api.getMockImplementation();
+  api.mockImplementation(async(path,opts)=>{
+    const data=await original(path,opts);
+    if(path.startsWith('/engine/devices')){
+      data.counts.offline=105;
+      data.offline_preview=[{name:'Lobby',id:'42',ip:'192.0.2.4'}];
+      data.moves={count:2,name:'private'};
+    }
+    return data;
+  });
+  render(<ZabbixWorkspace/>);
+  const top=within(await screen.findByRole('banner'));
+  await top.findByRole('button',{name:'Disconnected · 105'});
+  expect(top.queryByRole('button',{name:/IP address changed/})).toBeNull();
+  fireEvent.click(top.getByRole('button',{name:'Full screen'}));
+  fireEvent.click(top.getByRole('button',{name:'Disconnected · 105'}));
+  expect(top.getByText('Lobby')).toBeTruthy();
+  fireEvent.keyDown(top.getByText('Lobby'),{key:'Escape'});
+  expect(top.getByRole('button',{name:'Exit full screen'})).toBeTruthy();
+  stale=true;
+  fireEvent.click(screen.getByRole('button',{name:'Refresh'}));
+  await waitFor(()=>expect(top.queryByRole('button',{name:/Disconnected/})).toBeNull());
 });

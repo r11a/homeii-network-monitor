@@ -259,6 +259,12 @@ def register_engine_routes(app, core, require_role):
         def overview(snapshot):
             result = enrich(snapshot)
             desk.prioritize(result['events'], result['devices'], desk.rules())
+            # The header covers the whole site, independent of the current inventory filter or page.
+            offline = (d for d in result['devices'] if d['status'] == 'offline')
+            result['offline_preview'] = [
+                {k: d.get(k) for k in ('id', 'name', 'ip', 'last_check')}
+                for d in sorted(offline, key=lambda d: (not d.get('critical'), d['name'].casefold(), d['id']))[:4]
+            ]
             if guard:
                 guard.triage(result)
             return result

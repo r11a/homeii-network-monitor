@@ -1238,3 +1238,19 @@ def test_pairing_requires_local_request_admin_and_original_secret(stack):
         assert not g.pairings()
         with pytest.raises(EngineError):
             g.decide_pairing(code,False)
+
+
+def test_header_disconnects_are_network_wide_bounded_and_minimal(stack, monkeypatch):
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [])
+    stack.actor['role'] = 'viewer'
+    stack.host.update(critical=False)
+    stack.snap['devices'].extend(
+        dict(stack.host, status='offline', id=str(i), name='Lobby ' + str(i), critical=i==9,
+             ip='192.0.2.' + str(i), serial='private') for i in range(3, 10)
+    )
+    report = stack.client.get('/api/engine/devices?group=empty&limit=1').json()
+    assert not report['devices']
+    rows = report['offline_preview']
+    assert len(rows) == 4 and rows[0]['id'] == '9'
+    assert all(set(row)=={'id','name','ip','last_check'} for row in rows)
+    assert 'moves' not in report

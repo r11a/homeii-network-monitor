@@ -822,7 +822,8 @@ function Sites({ data, l, time, days, setDays }) {
 
 export default function GuardCenter(props) {
   const { l, admin, canAcknowledge, reload, stale } = props;
-  const [tab, show] = useState(canAcknowledge ? 'queue' : 'services');
+  const [section, show] = useState(canAcknowledge ? 'queue' : 'services');
+  const tab = canAcknowledge && props.serviceCase ? 'queue' : section;
   const [scope, select] = useState('');
   const [days, setDays] = useState(30);
   const [data, error] = useData('/engine/guard' + (days === 30 ? '' : '?days=' + days), reload);
@@ -882,7 +883,8 @@ export default function GuardCenter(props) {
           }}
         />
       </div>
-      {tab === 'queue' && canAcknowledge && <Cases {...props} data={data} />}
+      {tab === 'queue' && canAcknowledge && <Cases key={props.serviceCase || 'queue'} {...props} data={data}
+        clearServiceCase={()=>{show('queue');props.clearServiceCase?.();}} />}
       {tab === 'services' && !outdated && <Services key={scope} {...props} scope={scope} data={data} />}
       {tab === 'sites' && !error && <Sites {...props} {...{ data, days, setDays }} />}
       {tab === 'sources' && admin && <Connections {...props} data={data} />}

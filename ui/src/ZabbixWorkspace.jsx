@@ -23,6 +23,7 @@ import {
   Ellipsis,
   Languages,
   Unplug,
+  Upload,
   Maximize,
   Minimize,
   Moon,
@@ -186,7 +187,8 @@ function Modal({ wide, title, children, close, l, locked = false, back, inactive
   );
 }
 
-function HeaderMenu({ label, icon: Icon, current, children, showLabel=false }) {
+function HeaderMenu({ label, icon: Icon, current, children, showLabel=false, count, tone }) {
+  const title = count ? label+' · '+count : label;
   const [open, setOpen] = useState(false);
   const root = useRef(null);
   useEffect(()=>{
@@ -195,7 +197,7 @@ function HeaderMenu({ label, icon: Icon, current, children, showLabel=false }) {
     document.addEventListener('pointerdown',outside);
     return ()=>document.removeEventListener('pointerdown',outside);
   },[open]);
-  return <div className="z-header-menu" ref={root}
+  return <div className={count?'z-header-menu z-alert-menu '+tone:'z-header-menu'} ref={root}
     onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setOpen(false);}}
     onKeyDown={e=>{
       if(e.key==='Escape' && open){
@@ -204,9 +206,54 @@ function HeaderMenu({ label, icon: Icon, current, children, showLabel=false }) {
         root.current.firstElementChild.focus();
       }
     }}>
-    <button aria-label={label} aria-expanded={open} aria-current={current?'page':undefined}
-      title={label} onClick={()=>setOpen(!open)}>{showLabel && <span>{label}</span>}<Icon size={showLabel?14:19}/></button>
-    {open && <div className="z-header-options" onClick={()=>setOpen(false)}>{children}</div>}
+    <button aria-label={title} aria-expanded={open} aria-live={count?'polite':undefined} aria-current={current?'page':undefined}
+      title={title} onClick={()=>setOpen(!open)}>
+      {showLabel && <span>{label}</span>}<Icon size={showLabel?14:count?17:19}/>
+      {count && <b dir="ltr">{count>99?'99+':count}</b>}
+    </button>
+    {open && <div className="z-header-options" role={count?'region':undefined} aria-label={count?title:undefined}
+      onClick={e=>{if(e.target.closest('button'))setOpen(false);}}>
+      {count && <strong className="z-alert-title"><bdi>{label}</bdi> · <bdi>{count}</bdi></strong>}
+      {children}
+    </div>}
+  </div>;
+}
+
+function HeaderAlerts({ snapshot, moveCount, l, time, openDevice, onService, allOffline, allMoves }) {
+  const count = snapshot.counts?.offline || 0;
+  if (!count && !moveCount) return null;
+  const moves = moveCount ? (snapshot.service_events || []).filter(e=>e.service==='ip_changed')
+    .sort((a,b)=>b.since-a.since).slice(0,4) : [];
+  const briefTime=stamp=>{
+    const date=new Date(stamp*1000);
+    return date.toDateString()===new Date().toDateString() ? date.toLocaleTimeString('en-GB') : date.toLocaleDateString('en-GB');
+  };
+  return <div className="z-header-alerts">
+    {count>0 && <HeaderMenu label={l('ניתוקים','Disconnected')} icon={Unplug} tone="z-disconnect" count={count}>
+      {snapshot.offline_preview?.map(device=>
+        <button key={device.id} onClick={()=>openDevice({...device,groups:[]})}>
+          <span>
+            <bdi>{device.name || device.ip}</bdi>
+            {device.name && device.name!==device.ip && <small dir="ltr">{device.ip}</small>}
+          </span>
+          {device.last_check>0 && <small title={l('בדיקה אחרונה','Last check')+' · '+time(device.last_check)}>
+            {l('בדיקה אחרונה','Last check')} <bdi dir="ltr">{briefTime(device.last_check)}</bdi>
+          </small>}
+        </button>)}
+      <button className="z-alert-all" onClick={allOffline}>{l('כל ההתקנים המנותקים','All disconnected devices')}<ArrowLeft size={15}/></button>
+    </HeaderMenu>}
+    {moveCount>0 && <HeaderMenu label={l('שינוי כתובת IP','IP address changed')} icon={ArrowRightLeft} tone="z-move" count={moveCount}>
+      {moves.map(e=>
+        <button key={e.id} onClick={()=>onService(e.case_id)}>
+          <span>
+            <bdi>{e.hosts?.[e.hostids?.[0]] || e.name}</bdi>
+            {e.old_ip && e.new_ip && <small dir="ltr">{e.old_ip+' → '+e.new_ip}</small>}
+          </span>
+          {e.since>0 && <small title={time(e.since)}><bdi dir="ltr">{briefTime(e.since)}</bdi></small>}
+        </button>)}
+      {!moves.length && snapshot.moves.name && <button onClick={allMoves}><bdi>{snapshot.moves.name}</bdi></button>}
+      <button className="z-alert-all" onClick={allMoves}>{l('כל שינויי ה־IP','All IP changes')}<ArrowLeft size={15}/></button>
+    </HeaderMenu>}
   </div>;
 }
 
@@ -700,12 +747,21 @@ export default function ZabbixWorkspace() {
     </button>
   );
   const moveCount = canAcknowledge ? snapshot?.moves?.count || 0 : 0;
-  const lastMove = incidents.reduce((latest,e)=>e.service==='ip_changed' && e.new_ip &&
-    (!latest || e.since>latest.since) ? e : latest,null);
-  const disconnected = incidents.find(e=>e.diagnosis && !e.suppressed && !e.related_to);
-  const offlineName = disconnected?.hosts?.[disconnected.hostids?.[0]];
   const rootClass = `z-workspace z-${theme} ${fullScreen ? 'z-full-screen' : ''}`;
   const screenLabel = fullScreen ? l('יציאה ממסך מלא', 'Exit full screen') : l('מסך מלא', 'Full screen');
+  const importButton = admin && tab==='devices' && (
+    <button className="z-import-csv" onClick={()=>add('csv')}><Upload size={16}/>{l('ייבוא CSV','Import CSV')}</button>
+  );
+  const viewLabel = l('התצוגה שלי', 'My view');
+  const viewButton = <button aria-label={viewLabel} title={viewLabel} onClick={() => setModal({ profile: true })}>
+    <SlidersHorizontal size={17} />{width<480 && viewLabel}
+  </button>;
+  const compactFull = width<410 && !fullScreen;
+  const screenButton = <button className="z-full-toggle" title={screenLabel} aria-label={screenLabel}
+    aria-pressed={fullScreen} onClick={toggleFullScreen}>
+    {fullScreen ? <Minimize size={17}/> : <Maximize size={17}/>}
+    {(fullScreen || compactFull) && <span>{screenLabel}</span>}
+  </button>;
   if (!auth)
     return (
       <div className={rootClass}>
@@ -742,21 +798,15 @@ export default function ZabbixWorkspace() {
           </nav>
         )}
         <div className="z-top-actions">
-          <button
-            className="z-full-toggle"
-            title={screenLabel}
-            aria-label={screenLabel}
-            aria-pressed={fullScreen}
-            onClick={toggleFullScreen}
-          >
-            {fullScreen ? <><Minimize size={17} /><span>{screenLabel}</span></> : <Maximize size={17} />}
-          </button>
-          {!fullScreen && (
-            <button aria-label={l('התצוגה שלי', 'My view')} onClick={() => setModal({ profile: true })}>
-              <SlidersHorizontal size={17} />
-            </button>
-          )}
+          {!stale && config?.configured && snapshot && <HeaderAlerts
+            {...{snapshot,moveCount,l,time,openDevice,onService}}
+            allOffline={()=>navigate('devices',null,'offline')}
+            allMoves={()=>{navigate('guard');setShowMoves(showMoves+1);}}/>}
+          {!compactFull && screenButton}
+          {!fullScreen && width>=480 && viewButton}
           {!fullScreen && <HeaderMenu label={l('אפשרויות','Options')} icon={Ellipsis}>
+            {compactFull && screenButton}
+            {width<480 && viewButton}
             <button onClick={()=>setTheme(theme==='light'?'dark':'light')}>
               {theme==='light'?<Moon size={17}/>:<Sun size={17}/>}
               {theme==='light'?l('מצב כהה','Dark mode'):l('מצב בהיר','Light mode')}
@@ -789,20 +839,6 @@ export default function ZabbixWorkspace() {
               'הנתונים אינם עדכניים. המצב האחרון אינו אישור לתקינות.',
               'Data is stale. Last known state is not proof of availability.'
             )}
-          </div>
-        )}
-        {!stale && (counts.offline>0 || moveCount>0) && (
-          <div className="z-priority" aria-live="polite">
-            {counts.offline>0 && <button className="z-disconnect" onClick={()=>navigate('devices',null,'offline')}>
-              <Unplug size={17}/><strong>{l('ניתוקים','Disconnected')} · {counts.offline}</strong>
-              {offlineName && <bdi>{offlineName}</bdi>}
-              <ArrowLeft size={16}/>
-            </button>}
-            {moveCount>0 && <button className="z-move" onClick={()=>{navigate('guard');setShowMoves(showMoves+1);}}>
-              <ArrowRightLeft size={17}/><strong>{l('שינוי כתובת IP','IP address changed')} · <bdi>{moveCount}</bdi></strong>
-              <bdi dir="ltr">{lastMove?.old_ip ? lastMove.old_ip+' → '+lastMove.new_ip : snapshot.moves.name}</bdi>
-              <ArrowLeft size={16}/>
-            </button>}
           </div>
         )}
         {notice && (
@@ -905,17 +941,19 @@ export default function ZabbixWorkspace() {
         ) : (
           config?.configured && (
             <>
-              <div className="z-between">
+              <div className={admin && tab==='devices' ? 'z-between z-inventory-bar' : 'z-between'}>
                 <div className="z-live">
                   <i className={snapshot && !stale ? 'z-online' : 'z-unknown'} />
                   {snapshot && !stale
                     ? l('הניטור פעיל', 'Monitoring live')
                     : l('ממתינים למדידה', 'Waiting for current data')}
-                  <bdi>{time(snapshot?.updated_at)}</bdi>
+                  <bdi title={time(snapshot?.updated_at)}>{importButton && width<=640 && snapshot?.updated_at
+                    ? new Date(snapshot.updated_at*1000).toLocaleTimeString('en-GB') : time(snapshot?.updated_at)}</bdi>
                   <button aria-label={l('רענון', 'Refresh')} onClick={() => setReload((n) => n + 1)}>
                     <RefreshCw size={16} />
                   </button>
                 </div>
+                {width<1024 && importButton}
                 {tab==='events' && canAcknowledge && <button className="z-open-log" onClick={()=>setModal({timeline:true})}>{l('ציר זמן','Timeline')}</button>}
                 {fullScreen && rotationPages>1 && !search && (
                   <button aria-pressed={rotate} onClick={()=>setRotate(!rotate)}>
@@ -941,6 +979,7 @@ export default function ZabbixWorkspace() {
                       </button>
                     )}
                     <button onClick={()=>add('video')}><Radar size={16}/><bdi>ONVIF / SADP</bdi></button>
+                    {width>=1024 && importButton}
                     <button className="z-primary" onClick={() => add()}>
                       <Plus size={17} />
                       {l('הוספה ידנית', 'Add device')}
