@@ -132,7 +132,7 @@ def ha_dashboard(directory, core=None, identity_sync=False):
                         'created_at': event['since']} for event in snapshot['events']], 'availability': {}}
 
 
-def analytics_dashboard(directory):
+def analytics_dashboard(directory, core=None):
     snapshot = engine(directory).snapshot()
     if snapshot['stale'] or snapshot.get('events_truncated'):
         return JSONResponse({'error':'monitoring_unavailable'}, status_code=503)
@@ -140,7 +140,22 @@ def analytics_dashboard(directory):
                 'category':', '.join(d['groups']), 'last_seen':d['last_check']} for d in snapshot['devices']]
     alerts = [{**{k:e.get(k) for k in ('id','hostids','name','severity','acknowledged','since')},
                'status':'open','created_at':e['since']} for e in snapshot['events']]
-    return JSONResponse({'status':{'engine':'zabbix','monitoring_stale':False,
+    extra = {}
+    if core is not None:
+        from .guard_routes import guard_for
+        guard = guard_for(core)
+        health = guard.dashboard(snapshot,details=False)
+        services = {d['id']:d for d in health['devices']}
+        for d in devices:
+            service = services[d['id']]
+            d.update(parent=service['parent'], kind=service['kind'],
+                     checks={key:{k:v[k] for k in ('value','stamp','passed','origin','limit')} for key,v
+                             in service['checks'].items() if v['stamp']})
+        extra = {'schema':'homeii-analytics/2','scores':{key:value for key,value in health['scores'].items()
+                 if key != 'policy'},'units':{k:health['fields'][k]['unit'] for d in devices for k in d['checks']}}
+        for alert,event in zip(alerts,snapshot['events']):
+            alert.update(related_to=event.get('related_to'),affected=len(event.get('impact',[])))
+    return JSONResponse({**extra,'status':{'engine':'zabbix','monitoring_stale':False,
         'last_update':snapshot['updated_at'],'version':APP_VERSION}, 'devices':devices,'alerts':alerts},
         headers={'Cache-Control':'no-store'})
 
@@ -317,11 +332,12 @@ def register_engine_routes(app, core, require_role):
         return current().history(hostid, days, minutes, month, previous)
 
     @app.get('/api/engine/topology')
-    def topology():
+    def topology(request: Request):
+        from .guard_routes import guard_for, can_review
+        actor = require_role(request,'admin','user','viewer','control')
         snapshot = current().snapshot()
         if snapshot['stale']: raise EngineError(snapshot['error'])
-        return {'nodes': [{k: host.get(k) for k in ('id','name','ip','parent','status','groups','managed')}
-                          for host in snapshot['devices']]}
+        return guard_for(core).topology(enrich(snapshot) if can_review(actor) else snapshot, can_review(actor))
 
     @app.post('/api/engine/import-preview')
     async def preview(request: Request):

@@ -14,7 +14,8 @@ FIELDS = {
 }
 
 
-for _key in ('ports_down','poe','poe_w','port_errors','load','rssi','clients','disconnects','free_disk','battery','fps','retention','channels_down','jitter'):
+for _key in ('ports_down','poe','poe_w','port_errors','load','rssi','clients','disconnects','free_disk','battery','fps','retention','channels_down','jitter',
+             'video_ok','recording_age','frozen','video_quality','disk_ok'):
     _field=SERVICE_FIELDS[_key]
     FIELDS[_key]=(_field['label'][1], _field['unit'], r'(?!)')
 
@@ -96,7 +97,7 @@ def setup_metrics(engine, hostid, payload):
         for field, oid in oids.items():
             name, unit, _ = FIELDS[field]
             item = {'hostid':hostid, 'interfaceid':interface, 'name':'HOMEii '+name, 'type':20,
-                    'key_':'homeii.snmp.'+field, 'value_type':0, 'delay':'60s', 'units':unit, 'snmp_oid':oid}
+                    'key_':'homeii.snmp.'+field, 'value_type':0, 'delay':'60s', 'units':'' if unit=='bool' else unit, 'snmp_oid':oid}
             if field in ('in','out'):
                 item['preprocessing'] = [{'type':10,'params':'','error_handler':0,'error_handler_params':''},
                                          {'type':1,'params':'8','error_handler':0,'error_handler_params':''}]

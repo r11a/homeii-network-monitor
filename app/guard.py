@@ -120,7 +120,7 @@ class Guard(Sources):
         snapshot['guard_count'] = cases[0]['total'] if cases else 0
         snapshot['services_truncated'] = snapshot['guard_count'] > len(cases)
         alerts = snapshot['service_events'] = []
-        if not cases and not ports:
+        if not cases and not ports and not snapshot.get('events'):
             return
         hosts = {d['id']: d for d in snapshot['devices']}
         links = equipment_links(snapshot['devices']) if not snapshot.get('stale') else {}
@@ -150,20 +150,58 @@ class Guard(Sources):
                 if recorder and row['code'] in PROFILES['camera']:
                     event['recorder'] = recorder
             alerts.append(event)
-        if not ports:
-            return
         for event in [*snapshot.get('events', []), *alerts]:
             if len(event.get('hostids', [])) != 1 or event.get('suppressed'):
                 continue
             d = hosts.get(event['hostids'][0])
-            if not d or d['status'] in ('maintenance', 'paused'):
+            if not d or d['status'] in ('maintenance', 'paused'):  # No diagnosis during maintenance.
                 continue
             switch = links.get(d['id'], {}).get('switch')
+            parent = hosts.get(d.get('parent'))
+            if parent and parent['status']=='offline' and d['status']=='offline':
+                event['upstream_failure']={'id':parent['id'], 'name':parent['name']}
             if not switch or switch['status'] != 'online' or d.get('parent') != switch['id']:
                 continue
             port = ports.get((switch['id'], switch['port']))
             if port:
                 event['uplink'] = {**switch, **port}
+
+    def topology(self, snapshot, details):
+        devices = snapshot['devices']
+        references = equipment_links(devices) if details else {}
+        hosts = {d['id']:d for d in devices}
+        parents = {d['id']:d.get('parent','') for d in devices}
+        nodes = []
+        for d in devices:
+            host = d['id']
+            node = {k:d.get(k) for k in ('id','name','ip','parent','status','groups','managed','critical')}
+            switch = references.get(host,{}).get('switch')
+            if switch:
+                node['port'] = switch['port']
+                if not parents[host]:
+                    parents[host] = switch['id']
+                    node['suggested'] = switch['id']
+            if details and references.get(host,{}).get('recorder'):
+                node['recorder'] = references[host]['recorder']
+            nodes.append(node)
+        # Discard ambiguous inferred edges, never change the configured dependencies.
+        done = set()
+        for host in hosts:
+            chain = {}
+            while host in hosts and host not in done and host not in chain:
+                chain[host] = len(chain)
+                host = parents[host]
+            if host in chain:
+                for key in list(chain)[chain[host]:]:
+                    parents[key] = ''
+            done.update(chain)
+        for node in nodes:
+            parent = parents[node['id']]
+            if not parent:
+                node.pop('suggested',None)
+            actual = hosts.get(node['parent'])
+            node['blocked'] = bool(actual and actual['status']=='offline' and node['status']=='offline')
+        return {'nodes':nodes}
 
     def review(self, key, actor, data):
         action = data.get('action')
@@ -283,16 +321,30 @@ class Guard(Sources):
                 if origin != 'switch' or not isinstance(ports, list) or not 1 <= len(ports) <= 256:
                     invalid()
                 seen = set()
+                canonical = []
+                counters = {'in_bps','out_bps','speed_bps'}
+                required = {'port','required','up','watts','errors'}
                 for p in ports:
-                    if not isinstance(p, dict) or set(p) != {'port', 'required', 'up', 'watts', 'errors'}:
+                    if not isinstance(p, dict) or (set(p)!=required and set(p)!=required | counters):
                         invalid()
                     name = short(p['port'], 32)
                     if not name or name in seen or type(p['required']) is not bool:
                         invalid()
                     seen.add(name)
+                    p = {**p, 'port':name}
+                    if counters.issubset(p):
+                        for key_name in counters:
+                            validate('in', p[key_name])
+                        if not p['speed_bps'] or max(p['in_bps'],p['out_bps']) > p['speed_bps']:
+                            invalid()
+                        p['load'] = round(100*max(p['in_bps'],p['out_bps'])/p['speed_bps'], 2)
+                    canonical.append(p)
                     for field, attr in [('video_ok', 'up'), ('poe_w', 'watts'), ('port_errors', 'errors')]:
                         validate(field, p[attr])
+                ports = canonical
                 port_sets.append((source, device['id'], stamp, json.dumps(ports)))
+                if all('load' in p for p in ports):
+                    values = {'load':max(p['load'] for p in ports), **values}
                 values = {
                     **values,
                     'ports_down': sum(1 for p in ports if p['required'] and not p['up']),
@@ -396,14 +448,16 @@ class Guard(Sources):
                     if len(days) >= 14:
                         base = statistics.median(days)
                         mad = statistics.median(abs(x - base) for x in days)
-                        threshold = max(base * 3, base + 6 * mad, base + LEARN[metric])
+                        threshold = deviation_limit(metric,base,mad)
                         if value > threshold:
                             hits = 1 + (
                                 old['hits']
                                 if old and old['origin'] == origin and stamp - old['stamp'] <= 600
                                 else 0
                             )
-                        if not hits or hits >= 2:
+                        # One alert when a fixed limit and an anomaly flag the same reading.
+                        over_limit = limit is not None and field['rule']=='max' and value > limit
+                        if not hits or (hits >= 2 and not over_limit):
                             flag('anomaly.' + metric, hits >= 2, threshold, base)
                 db.execute(
                     'INSERT OR REPLACE INTO guard_latest VALUES(?,?,?,?,?,?,?)',
@@ -621,10 +675,11 @@ class Guard(Sources):
         latest = defaultdict(dict)
         with closing(self.core.db()) as db:
             profiles = self._profiles(db, source)
+            # Keep stale switch reports out of current diagnostics.
             ports = {
                 r['host']: json.loads(r['ports'])
                 for r in db.execute(
-                    'SELECT host,ports FROM guard_ports WHERE source=? AND stamp>=?', (source, now - 600)
+                    'SELECT host,ports FROM guard_ports WHERE source=? AND stamp BETWEEN ? AND ?', (source, now - 600, now)
                 )
             }
             for row in db.execute('SELECT * FROM guard_latest WHERE source=?', (source,)):
@@ -694,6 +749,7 @@ class Guard(Sources):
                         'limit': limit,
                         'stamp': item['stamp'] if item else 0,
                         'origin': item['origin'] if item else '',
+                        'deviations': item['hits'] if item and fresh and metric in LEARN else 0,
                         'days': days.get((host, metric), 0) if metric in LEARN else None,
                     }
             devices.append(
@@ -796,6 +852,14 @@ def message(code, name):
     if code.startswith('anomaly.'):
         return 'Unusual ' + FIELDS[code.split('.')[1]]['label'][1] + ' · ' + name
     return FIELDS[code]['label'][1] + ' · ' + name
+
+
+def deviation_limit(metric, base, mad):
+    # A utilization or temperature baseline is absolute. Tripling it can exceed the physical scale.
+    floor = max(6 * mad, LEARN[metric])
+    if FIELDS[metric]['unit'] in ('%', '°C'):
+        return base + floor
+    return max(base * 3, base + floor)
 
 
 def validate(metric, value):

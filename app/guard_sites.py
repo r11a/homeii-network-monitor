@@ -69,7 +69,7 @@ class Sources:
                 'SELECT id,kind FROM guard_keys WHERE source=? AND digest=? AND revoked=0',
                 (self.source, hashlib.sha256(header[7:].encode()).hexdigest()),
             ).fetchone()
-            if row and (row['kind'] == 'export') == export and (row['kind'] == 'analytics') == analytics:
+            if row and (row['kind'] == 'export') == export and (row['kind'] in ('analytics','analytics_services')) == analytics:
                 if analytics:
                     with db:
                         now = int(time.time())

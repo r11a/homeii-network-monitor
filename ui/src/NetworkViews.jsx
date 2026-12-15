@@ -473,6 +473,9 @@ export function Incidents({
                         ))}
                       </div>
                     )}
+                    {!stale && e.upstream_failure && <button onClick={()=>onDevice(e.upstream_failure.id)}>
+                      {l('בדקו קודם את החיבור','Check upstream first')} · {e.upstream_failure.name}
+                    </button>}
                     {!stale && e.uplink && (
                       <small className="z-diagnosis">
                         <bdi>{e.uplink.name}</bdi> · {l('פורט', 'Port')} <bdi>{e.uplink.port}</bdi> ·{' '}

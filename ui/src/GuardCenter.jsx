@@ -417,6 +417,35 @@ function Trend({ host, metric, l, field }) {
   );
 }
 
+function SwitchPorts({ports, l}) {
+  const [page, go] = useState(1);
+  const [selected, choose] = useState('');
+  const [issues, filter] = useState(false);
+  const problem = p => (p.required && !p.up) || p.errors>0;
+  const rows = issues ? ports.filter(problem) : ports;
+  const current = Math.min(page, Math.max(1, Math.ceil(rows.length/16)));
+  const visible = rows.slice((current-1)*16,current*16);
+  const port = visible.find(p=>p.port===selected) || visible.find(problem) || visible[0];
+  return <section className="z-stack g-port-panel">
+    <div className="z-between">
+      <strong>{l('פורטים','Ports')} · {ports.filter(p=>p.up).length}/{ports.length} · <bdi>{fmt(ports.reduce((s,p)=>s+p.watts,0))} W</bdi></strong>
+      <button aria-pressed={issues} onClick={()=>{filter(!issues);go(1);}}>{l('חריגים','Issues')} · {ports.filter(problem).length}</button>
+    </div>
+    <div className="g-port-grid">
+      {visible.map(p=><button key={p.port} aria-pressed={p===port} onClick={()=>choose(p.port)}
+        className={problem(p)?'z-offline':p.up?'z-online':'z-unknown'} title={p.port+' · '+(p.up?'UP':'DOWN')}>
+        <bdi>{p.port}</bdi><i/>
+      </button>)}
+    </div>
+    {port && <div className="z-copy">
+      <small><bdi>{port.port} · {port.up?'UP':'DOWN'} · {fmt(port.watts)} W</bdi> · {l('שגיאות לדקה','Errors/min')} {port.errors}
+        {port.required && l(' · נדרש',' · Required')}</small>
+      {port.load!=null && <small dir="ltr">↓ {fmt(port.in_bps)} bps · ↑ {fmt(port.out_bps)} bps · {port.load}%</small>}
+    </div>}
+    <Pager l={l} page={current} size={16} total={rows.length} onChange={go}/>
+  </section>;
+}
+
 function Checks({ d, l, data, time, keys, admin, post, busy, act, compact = false }) {
   const [metric, pick] = useState('');
   const [kind, choose] = useState(d.kind);
@@ -451,6 +480,8 @@ function Checks({ d, l, data, time, keys, admin, post, busy, act, compact = fals
               <strong>
                 <bdi>{reading(check.value, f, l)}</bdi>
               </strong>
+              {f.unit==='%' && check.value!=null && <meter min="0" max="100" value={check.value} aria-label={l(...f.label)}/>}
+              {check.deviations>=2 && <small>{l('חריגה מהרגיל','Above baseline')}</small>}
               <small>
                 {check.value == null
                   ? check.stamp
@@ -465,6 +496,9 @@ function Checks({ d, l, data, time, keys, admin, post, busy, act, compact = fals
       {metric && d.checks[metric] && (
         <div className="z-copy">
           <strong>{l(...data.fields[metric].label)}</strong>
+          {!d.checks[metric].stamp && <small>{['camera','recorder'].includes(d.kind)?
+            l('חברו מקור VMS, חיישן Home Assistant או מדד SNMP תואם.','Connect a VMS, Home Assistant sensor or compatible SNMP item.'):
+            l('חברו מקור בחיבור מקורות או בחרו מדד SNMP בכרטיס ההתקן.','Connect a reporting source or choose an SNMP item on the device card.')}</small>}
           <small>{l(...data.fields[metric].help)}</small>
           <small>
             {l('דיווח אחרון', 'Last report')} · {time(d.checks[metric].stamp)}
@@ -478,25 +512,7 @@ function Checks({ d, l, data, time, keys, admin, post, busy, act, compact = fals
           {d.checks[metric].stamp > 0 && <Trend host={d.id} metric={metric} {...{ l }} field={data.fields[metric]} />}
         </div>
       )}
-      {d.ports?.length > 0 && (
-        <details>
-          <summary>
-            {l('פורטים פעילים והספק', 'Port states and power')} · {d.ports.length}
-          </summary>
-          <div className="g-readings">
-            {d.ports.map((p) => (
-              <div key={p.port} className={p.required && !p.up ? 'g-fail' : ''}>
-                <bdi>
-                  {p.port} · {p.up ? 'UP' : 'DOWN'}
-                </bdi>
-                <small>
-                  {p.watts} W · {p.errors} {l('שגיאות בדקה', 'errors/min')}
-                </small>
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
+      {d.ports?.length > 0 && <SwitchPorts ports={d.ports} l={l}/>}
       {d.firmware && (
         <small>
           {l('קושחה מדווחת על ידי המתקין', 'Installer supplied firmware')} · <bdi>{d.firmware}</bdi>
@@ -595,6 +611,7 @@ function Services({ scope, ...props }) {
   const { l, data, openDevice } = props;
   const [query, set] = useState('');
   const [selected, pick] = useState('');
+  const [kind, filterKind] = useState('');
   const [page, go] = useState(1);
   const checks = (d) =>
     Object.keys(d.checks).filter((k) =>
@@ -606,6 +623,7 @@ function Services({ scope, ...props }) {
     );
   const rows = data.devices.filter(
     (d) =>
+      (!kind || d.kind===kind) &&
       (scope !== 'video' || ['camera', 'recorder'].includes(d.kind)) &&
       (scope !== 'home' || d.kind === 'iot') &&
       [d.name, d.ip, names(l, d.kind)].join(' ').toLowerCase().includes(query.toLowerCase())
@@ -613,6 +631,12 @@ function Services({ scope, ...props }) {
   const current = Math.min(page, Math.max(1, Math.ceil(rows.length / 12)));
   return (
     <>
+      <div className="z-line-tools">
+      <select aria-label={l('סוג ציוד','Equipment type')} value={kind} onChange={e=>{filterKind(e.target.value);go(1);pick('');}}>
+        <option value="">{l('כל הסוגים','All types')}</option>
+        {[...new Set(data.devices.map(d=>d.kind))].filter(k=>scope==='video'?['camera','recorder'].includes(k):scope!=='home'||k==='iot')
+          .map(k=><option key={k} value={k}>{names(l,k)}</option>)}
+      </select>
       <input
         type="search"
         value={query}
@@ -623,6 +647,7 @@ function Services({ scope, ...props }) {
           go(1);
         }}
       />
+      </div>
       <div className="g-list">
         {rows.slice((current - 1) * 12, current * 12).map((d) => {
           const keys = checks(d),

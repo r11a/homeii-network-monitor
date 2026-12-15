@@ -912,3 +912,21 @@ it('restores from the inventory bin using the exact listed host',async()=>{
   expect(await screen.findByText('Device restored')).toBeTruthy();
   expect(api).toHaveBeenCalledWith('/engine/recycle-bin/7',{method:'POST',body:JSON.stringify({action:'restore',confirm:'192.0.2.7'})});
 });
+
+it('shows reported PoE, load and required link failures without a long port list',async()=>{
+  const original=api.getMockImplementation();
+  api.mockImplementation(async(path,opts)=>path==='/engine/guard?host=42'?{
+    devices:[{id:'42',name:'Core',checks:{},kind:'switch',ports:Array.from({length:24},(_,i)=>({
+      port:String(i+1),required:true,up:i?1:0,watts:4,errors:0,load:42,in_bps:4200,out_bps:1200
+    }))}],profiles:{switch:[]},fields:{},sources:{}
+  }:original(path,opts));
+  role='user';
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:/Camera/}));
+  fireEvent.click(screen.getByText('Services and metrics'));
+  expect(await screen.findByText('96 W')).toBeTruthy();
+  expect(screen.getByText(/4200|4.2K/)).toBeTruthy();
+  fireEvent.click(screen.getByText('Issues · 1'));
+  expect(screen.getByTitle('1 · DOWN')).toBeTruthy();
+  expect(screen.queryByTitle('2 · UP')).toBeNull();
+});

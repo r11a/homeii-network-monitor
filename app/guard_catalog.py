@@ -442,6 +442,7 @@ POLICY = ['policy_ok', 'supported', 'patch_ok', 'kev']
 EVENTS = ['ids_alert', 'firewall_alert', 'auth_failures', 'config_changed', 'permissions_changed']
 SOURCES = {
     'analytics': [],
+    'analytics_services': [],
     'equipment': [],
     'switch': PROFILES['switch'],
     'vms': sorted(set(PROFILES['camera'] + PROFILES['recorder'])),
@@ -462,7 +463,8 @@ SOURCES = {
     'site': [],
     'export': [],
 }
-LEARN = {'out': 50000, 'in': 50000, 'latency': 10, 'clients': 5, 'port_errors': 5, 'disconnects': 2}
+LEARN = {'out': 50000, 'in': 50000, 'latency': 10, 'clients': 5, 'port_errors': 5, 'disconnects': 2,
+         'load':20, 'poe':15, 'poe_w':15, 'cpu':20, 'memory':15, 'loss':2, 'jitter':10, 'temperature':8}
 KINDS = [
     ('recorder', r'\b[dn]vr|recorder|מקליט'),
     ('wifi', r'wi.?fi|\bap\b|access point|אלחוט|נקוד(?:ת|ות) גישה'),

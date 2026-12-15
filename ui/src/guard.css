@@ -69,3 +69,15 @@
     .g-readings { grid-template-columns:repeat(2,minmax(0,1fr)); }
   }
 }
+#root .z-workspace {
+  .g-port-panel { background:var(--z-top); border-radius:18px; padding:14px; }
+  .g-port-grid { display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); gap:5px; direction:ltr; }
+  .g-port-grid button { display:grid; padding:7px 3px; gap:6px; border-radius:8px; font-size:12px; }
+  .g-port-grid button[aria-pressed=true] { outline:1px solid var(--z-detail); }
+  .g-port-grid bdi { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .g-port-grid i { height:3px; width:16px; border-radius:4px; margin:auto; background:var(--state,var(--z-muted)); }
+  .g-port-grid .z-online i { background:var(--z-online); }
+  .g-port-grid .z-offline i { background:var(--z-red); }
+  .g-readings meter { width:100%; max-width:125px; }
+  @media(max-width:480px) { .g-port-grid { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+}

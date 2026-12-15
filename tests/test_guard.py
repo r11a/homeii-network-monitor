@@ -966,3 +966,49 @@ def test_shared_categories_versioned_and_portable(stack):
     assert cfg['settings']['categories']==rows
     stack.actor['role']='user'
     assert stack.client.post(path,json={'previous':rows,'items':[]}).status_code==403
+
+
+def test_port_load_and_analytics_scope(stack):
+    g=guard(stack)
+    now=int(time.time())
+    port={'port':'01','up':1,'required':True,'watts':10,'errors':0,'in_bps':90,'out_bps':40,'speed_bps':100}
+    row={'id':'42','stamp':now,'ports':[port]}
+    g.ingest('switch',[row],stack.snap,now)
+    d=g.dashboard(stack.snap,now)['devices'][0]
+    assert d['ports'][0]['load']==90 and d['checks']['load']['passed'] is False
+    with pytest.raises(EngineError):
+        g.ingest('switch',[dict(row,ports=[dict(port,speed_bps=0)])],stack.snap,now)
+    stack.host.update(notes='PRIVATE',labels='PRIVATE',serial='PRIVATE',registered_mac='00:11:22:33:44:55')
+    for scope in ('analytics','analytics_services'):
+        key=g.issue({'kind':scope,'label':'test'})
+        headers={'Authorization':'Bearer '+key['token']}
+        data=stack.client.get('/api/ha/dashboard',headers=headers).json()
+        if scope=='analytics':
+            assert 'checks' not in data['devices'][0]
+        else:
+            assert data['schema']=='homeii-analytics/2'
+            assert data['devices'][0]['checks']['load']['value']==90
+            assert 'PRIVATE' not in str(data) and 'policy' not in data['scores']
+        assert stack.client.post('/api/guard/receive',headers=headers,json={'rows':[row]}).status_code==403
+
+
+def test_adaptive_load_notices_only_consecutive_spikes_and_avoids_duplicate_limit_alerts(stack):
+    g=guard(stack)
+    now=int(time.time())
+    for n in range(14,0,-1):
+        stamp=now-n*86400
+        g.ingest('switch',[point(stamp,load=30,poe=35)],stack.snap,stamp)
+    for stamp in (now,now+60):
+        g.ingest('switch',[point(stamp,load=73,poe=99)],stack.snap,stamp)
+    assert {r['code'] for r in g.dashboard(stack.snap,now+60)['findings']}=={'anomaly.load','poe'}
+
+
+def test_topology_does_not_apply_suggestions_or_form_cycles(stack):
+    g=guard(stack)
+    a=dict(stack.host,mac='00:11:22:33:44:55',switch='Hub',port='01')
+    b=dict(a,id='43',ip='192.0.2.3',name='Hub',mac='00:11:22:33:44:66',switch='')
+    snapshot={'devices':[a,b]}
+    assert g.topology(snapshot,True)['nodes'][0]['suggested']=='43' and a['parent']==''
+    assert 'suggested' not in g.topology(snapshot,False)['nodes'][0]
+    b['switch']=a['name']
+    assert all('suggested' not in n for n in g.topology(snapshot,True)['nodes'])

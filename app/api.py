@@ -409,9 +409,10 @@ async def enforce_api_permissions(request: Request, call_next):
         header = request.headers.get('authorization', '')
         if header.startswith('Bearer hm.'):
             from app.guard_routes import guard_for
-            if request.method!='GET' or not await run_in_threadpool(guard_for(_engine_core).authorize,header,False,True):
+            scope = await run_in_threadpool(guard_for(_engine_core).authorize,header,False,True) if request.method=='GET' else None
+            if not scope:
                 return JSONResponse({'error':'permission_denied'},status_code=403)
-            request.state.analytics = True
+            request.state.analytics = scope['kind']
             return await call_next(request)
         if request.method == 'GET' and valid_ha_token(request.headers.get('authorization', ''), BASE_DIR):
             return await call_next(request)
@@ -1065,7 +1066,7 @@ def api_ha_dashboard(request: Request):
         from app.engine_routes import ha_dashboard, valid_ha_token
         if getattr(request.state,'analytics',False):
             from app.engine_routes import analytics_dashboard
-            return analytics_dashboard(BASE_DIR)
+            return analytics_dashboard(BASE_DIR, _engine_core if request.state.analytics=='analytics_services' else None)
         return ha_dashboard(BASE_DIR, _engine_core, valid_ha_token(
             request.headers.get('authorization', ''), BASE_DIR, identity=True))
     ensure_background_workers()

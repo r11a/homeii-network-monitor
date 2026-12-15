@@ -7,6 +7,11 @@ const help = {
     'לעדכון אוטומטי ממערכת חיצונית, ייבאו תחילה את הציוד במסך הזיהוי. מפתח זה מאפשר עדכון מלאי קיים לפי MAC בלבד.',
     'Import equipment first. This key accepts metadata updates only for MAC addresses already in the inventory.',
   ],
+  analytics_services: [
+    'HOMEii Analytics · Services',
+    'קריאה בלבד לכל האתר. כולל חיבורי ציוד, תקלות, מדדי שירות וחותמות זמן. ללא סיסמאות, הערות או מספרים סידוריים.',
+    'Site-wide read-only inventory, dependencies, alerts, service readings and timestamps. Excludes credentials, notes and serial numbers.',
+  ],
   analytics: [
     'HOMEii Analytics',
     'ב־Analytics פתחו את חיבור ניטור הרשת. הזינו את הכתובת הפנימית של הבטא, בחרו אסימון קריאה בלבד והדביקו את המפתח פעם אחת. הגישה כוללת את כל מלאי האתר ותקלות הרשת.',
@@ -107,7 +112,7 @@ export default function Connections({ data, l, act, post, busy, time }) {
   const field = fields.includes(metric) ? metric : fields[0];
   const spec = data.fields[field];
   const site = kind === 'site';
-  const relay = !['ha', 'export', 'analytics'].includes(kind);
+  const relay = !['ha', 'export', 'analytics','analytics_services'].includes(kind);
   const sample =
     kind === 'ha'
       ? [...lines, ...(entity ? [ip + ' ' + field + ' ' + entity.trim()] : [])].join('\n')
@@ -174,6 +179,7 @@ export default function Connections({ data, l, act, post, busy, time }) {
           </select>
         </label>
         {help[kind] && <p>{l(...help[kind].slice(1))}</p>}
+        {kind.startsWith('analytics') && <code dir="ltr">GET /api/ha/dashboard · Authorization: Bearer …</code>}
         {kind === 'equipment' && (
           <details>
             <summary>{l('דוגמה לעדכון', 'Example update')}</summary>

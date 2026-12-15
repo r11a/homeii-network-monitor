@@ -513,17 +513,19 @@ export function Topology({ l, stale, updated, openDevice }) {
   if (stale || nodes === false) return <p role="alert">{l('מפת הקשרים אינה זמינה', 'Topology unavailable')}</p>;
   if (!nodes) return <p>{l('טוען קשרים…', 'Loading links…')}</p>;
   const lookup = new Map(nodes.map((n) => [n.id, n]));
-  const parents = new Set(nodes.map((n) => n.parent).filter(Boolean));
+  const upstream = node => node.parent || node.suggested;
+  const parents = new Set(nodes.map(upstream).filter(Boolean));
   const selected = lookup.get(id);
   const children = nodes
     .filter((n) =>
       query
         ? (n.name + ' ' + n.ip).toLowerCase().includes(query.toLowerCase())
         : selected
-          ? n.parent === id
-          : !lookup.has(n.parent)
+          ? upstream(n) === id
+          : !lookup.has(upstream(n))
     )
-    .sort((a, b) => Number(parents.has(b.id)) - Number(parents.has(a.id)));
+    .sort((a, b) => Number(parents.has(b.id)) - Number(parents.has(a.id)) ||
+      Number(b.status==='offline')-Number(a.status==='offline'));
   const current = Math.min(page, Math.max(1, Math.ceil(children.length / 12)));
   function focus(next) {
     setQuery('');
@@ -534,9 +536,9 @@ export function Topology({ l, stale, updated, openDevice }) {
     <section className="z-section z-stack">
       <div className="z-toolbar">
         {selected && (
-          <button onClick={() => focus(selected.parent)}>
+          <button onClick={() => focus(upstream(selected))}>
             <ChevronUp size={16} />
-            {lookup.get(selected.parent)?.name || l('כל הרשת', 'Network')}
+            {lookup.get(upstream(selected))?.name || l('כל הרשת', 'Network')}
           </button>
         )}
         <input
@@ -561,7 +563,7 @@ export function Topology({ l, stale, updated, openDevice }) {
             <Network />
           )}
           <small>
-            {selected ? selected.ip : l('קשרים שהוגדרו בכרטיסי ההתקנים', 'Links configured on device cards')}
+            {selected ? selected.ip : l('קשר מדווח מוצג כהצעה עד לאישור','Reported links are suggestions until confirmed')}
           </small>
           {!!children.length && <ArrowDown />}
         </div>
@@ -576,7 +578,10 @@ export function Topology({ l, stale, updated, openDevice }) {
             <Hardware device={d} />
             <span className="z-copy">
               <strong>{d.name}</strong>
-              <small>{d.ip}</small>
+              <small><bdi>{d.ip}</bdi>{d.port && ' · '+l('פורט ','Port ')+d.port}</small>
+              {d.suggested && <small>{l('קשר מדווח','Reported link')}</small>}
+              {d.blocked && <small>{l('גם החיבור במעלה הרשת מנותק','Upstream offline')}</small>}
+              {d.recorder && <small>{l('מקליט','Recorder')} · {d.recorder.name} {d.recorder.port}</small>}
             </span>
             <span className="z-state">{parents.has(d.id) && <Network size={14} />}</span>
           </button>
@@ -1108,6 +1113,11 @@ export function Telemetry({ device, l, admin, stale, post, explain }) {
     disconnects: l('ניתוקים ב־5 דקות', 'Disconnects / 5 min'),
     free_disk: l('אחסון פנוי באחוזים', 'Free storage %'),
     battery: l('סוללה באחוזים', 'Battery %'),
+    video_ok: l('וידאו פעיל (1 או 0)', 'Video available (1 or 0)'),
+    recording_age: l('גיל ההקלטה בשניות','Recording age in seconds'),
+    video_quality: l('איכות וידאו באחוזים','Video quality %'),
+    frozen: l('תמונה קפואה (1 או 0)','Frozen video (1 or 0)'),
+    disk_ok: l('דיסק תקין (1 או 0)','Healthy disk (1 or 0)'),
     fps: l('תמונות לשנייה', 'Frames per second'),
     retention: l('ימי הקלטה', 'Days recorded'),
     channels_down: l('ערוצים למטה', 'Channels down'),
