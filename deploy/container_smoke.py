@@ -108,16 +108,6 @@ if not os.environ.get('REQUIRE_PERSISTED'):
     assert not edited['manual_identity']
     assert request(url+'/metrics', {'community':'isolated-test', 'oids':{'in':'1.3.6.1.2.1.2.2.1.10.1'}})['ok']
     assert request(url+'/metrics')['metrics'][0]['field']=='in'
-    # The container is isolated. Verify the real Zabbix 7 SNMP walk schema and lifecycle.
-    lan = request('/api/engine/hosts', {'name':'Offline switch fixture','ip':'192.168.254.253'})
-    path = '/api/engine/hosts/'+lan['id']
-    network = {'network':True,'expected_ip':lan['ip'],'version':2,'community':'isolated-test'}
-    assert request(path+'/metrics', network)['ok'] and request(path+'/metrics', network)['ok']
-    status = request(path+'/metrics')
-    assert status['network']['state'] in ('pending','unavailable') and 'isolated-test' not in json.dumps(status)
-    assert request(path+'/metrics', {'network':False,'expected_ip':lan['ip']})['ok']
-    assert request(path+'/metrics')['network']['state'] == 'disabled'
-    assert request(path+'/delete', {'confirm':lan['ip']})['ok']
     transfer = '/api/engine/transfer/'
     request(url+'/update', {'pinned':True,'notes':'CI restore'})
     bundle = request(transfer+'export', {'scope':'all'})
@@ -135,6 +125,21 @@ if not os.environ.get('REQUIRE_PERSISTED'):
         assert bool(request(bin_path)['rows']) == (action=='trash')
     assert request('/api/engine/devices?focus='+restored['id'])['focused']['notes']=='CI restore'
     assert request('/api/engine/hosts/'+restored['id']+'/delete', {'confirm':'127.0.0.3'})['ok']
+
+    # Keep the portable restore fixture independent of SNMP host creation and deletion.
+    # Verify the full Zabbix walk lifecycle before the restart and cold backup checks.
+    lan = request('/api/engine/hosts', {'name':'Offline switch fixture','ip':'192.168.254.253'})
+    path = '/api/engine/hosts/'+lan['id']
+    network = {'network':True,'expected_ip':lan['ip'],'version':2,'community':'isolated-test'}
+    assert request(path+'/metrics', network)['ok'] and request(path+'/metrics', network)['ok']
+    status = request(path+'/metrics')
+    assert status['network']['state'] in ('pending','unavailable') and 'isolated-test' not in json.dumps(status)
+    overview = request('/api/engine/network-overview')
+    assert isinstance(overview['equipment'], list) and isinstance(overview['clients'], list)
+    assert 'isolated-test' not in json.dumps(overview)
+    assert request(path+'/metrics', {'network':False,'expected_ip':lan['ip']})['ok']
+    assert request(path+'/metrics')['network']['state'] == 'disabled'
+    assert request(path+'/delete', {'confirm':lan['ip']})['ok']
 else:
     assert any(f['kind']=='before' for f in request('/api/engine/transfer/status', {})['files'])
 assert request('/api/engine/hosts/' + host['id'] + '/history?days=7')['to'] - request('/api/engine/hosts/' + host['id'] + '/history?days=7')['from'] == 7*86400
