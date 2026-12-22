@@ -29,8 +29,8 @@ const help = {
   ],
   switch: [
     'Switch · PoE',
-    'לדיווח לפי פורט השתמשו ביצוא מהבקר. למדדי SNMP לחצו בכרטיס ההתקן על מדדים נוספים.',
-    'Use controller exports for individual ports or Additional SNMP metrics on a device card.',
+    'בכרטיס ההתקן פתחו שירותים ומדדים להפעלת ניטור SNMP מקומי של Aruba ו־Alta Labs. המפתח מיועד ליצוא מהבקר.',
+    'Open Services and metrics on the device card for local Aruba and Alta Labs SNMP monitoring. This key is for controller exports.',
   ],
   firewall: [
     'Firewall',

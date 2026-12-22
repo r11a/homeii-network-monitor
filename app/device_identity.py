@@ -53,17 +53,25 @@ def neighbors(core):
 _resolvers = ThreadPoolExecutor(max_workers=8, thread_name_prefix='inventory-dns')
 
 
+def reverse_name(ip, core):
+    try:
+        return clean(core.short_hostname(socket.gethostbyaddr(ip)[0]))
+    except (OSError, UnicodeError):
+        return ''
+
+
+def local_lookups(addresses, lookup):
+    pending = {_resolvers.submit(lookup, ip): ip for ip in addresses}
+    done, remaining = wait(pending, timeout=2)
+    for task in remaining:
+        task.cancel()
+    return {pending[t]: t.result() for t in done if t.result()}
+
+
 def refresh_names(devices, core, focus=''):
     """Bound a manual refresh to monitored local neighbors and the system resolver."""
     local = neighbors(core)
-
-    def lookup(ip):
-        try:
-            return clean(core.short_hostname(socket.gethostbyaddr(ip)[0]))
-        except (OSError, UnicodeError):
-            return ''
-
-    pending = {}
+    addresses = []
     for device in devices:
         ip = device.get('ip', '')
         if (focus and device['id'] != focus) or ip not in local:
@@ -74,13 +82,10 @@ def refresh_names(devices, core, focus=''):
             continue
         if local.get(ip, {}).get('local_host') or addr.version != 4 or not addr.is_private or addr.is_loopback or addr.is_link_local:
             continue
-        pending[_resolvers.submit(lookup, ip)] = ip
-        if len(pending) >= 256:
+        addresses.append(ip)
+        if len(addresses) >= 256:
             break
-    done, remaining = wait(pending, timeout=2)
-    for task in remaining:
-        task.cancel()
-    return {pending[t]: t.result() for t in done if t.result()}
+    return local_lookups(addresses, lambda ip: reverse_name(ip, core))
 
 
 def targets(rows):
@@ -211,9 +216,10 @@ def equipment_links(devices):
             continue
         for field in ('switch', 'recorder'):
             ref = clean(d.get(field)).casefold()
-            if not ref:
+            approved = field == 'switch' and not ref and d.get('parent') and d.get('confirmed_port')
+            if not ref and not approved:
                 continue
-            target = lookup.get(ref)
+            target = hosts.get(d['parent']) if approved else lookup.get(ref)
             if not target or target is d or target.get('identity_changed') or target.get('video_conflict'):
                 continue
             kind = target.get('device_type')
@@ -231,7 +237,7 @@ def equipment_links(devices):
                     continue
             links.setdefault(d['id'], {})[field] = {
                 'id':target['id'], 'name':target['name'], 'ip':target['ip'], 'status':target['status'],
-                'port':d.get('port' if field=='switch' else 'channel', ''),
+                'port':approved or d.get('port' if field=='switch' else 'channel', ''),
             }
     return links
 
@@ -269,6 +275,7 @@ def proposal(d):
         alternative = ''
     sources = set(d['field_sources'].values())
     source = ', '.join(label for label, present in [
+        ('SNMP', 'SNMP' in sources), ('LLDP', 'LLDP' in sources), ('FDB', 'FDB' in sources),
         ('HA', sources & {'ha_mac','ha_ip'}), ('Home Assistant · Host', d.get('local_host')),
         ('DNS', d['hostname'] and not d.get('local_host')),
         ('Zabbix', 'zabbix' in sources), ('HOMEii', 'manual' in sources), ('MAC', d['vendor'])] if present)

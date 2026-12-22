@@ -216,6 +216,9 @@
   .z-telemetry { display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(min(134px,100%),1fr)); }
   .z-telemetry>div { padding:12px; border-radius:16px; background:var(--z-panel); }
   .z-telemetry bdi { font-size:21px; }
+  .z-network-setup { padding:14px; gap:10px; background:var(--z-top); border:1px solid var(--z-line); border-radius:16px; }
+  .z-network-setup .z-between { flex-wrap:wrap; }
+  .z-network-setup form { display:grid; gap:12px; min-width:0; }
   meter { display:block; appearance:none; height:6px; border:0; background:var(--z-line); border-radius:4px; width:100%; }
   meter::-webkit-meter-bar { background:var(--z-line); border:none; }
   meter::-webkit-meter-optimum-value { background:var(--z-amber); }

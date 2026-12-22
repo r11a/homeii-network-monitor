@@ -2,7 +2,7 @@
 
 # HOMEII NETWORK MONITOR PRO
 
-**8.0.3** · Local monitoring for Home Assistant with an integrated Zabbix engine and PostgreSQL. Hebrew RTL and English, supported on AMD64 and ARM64.
+**8.0.4** · Local monitoring for Home Assistant with an integrated Zabbix engine and PostgreSQL. Hebrew RTL and English, supported on AMD64 and ARM64.
 
 [מדריך בעברית](DOCS.md) · [Release notes](CHANGELOG.md) · [Install in Home Assistant](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fr11a%2Fhomeii-network-monitor)
 
@@ -14,6 +14,7 @@
 
 ## Operations
 
+- Open **Network** as an administrator to inspect switches, access points and client connections. Enable local SNMP collection for supported Aruba and Alta Labs equipment under **Services and metrics**. Available readings depend on the model and firmware.
 - Review suggested identities, address changes and topology before applying updates. The local monitoring host uses its primary LAN interface and Supervisor metadata. Hardware details depend on host support.
 - Assign equipment to categories, choose a workspace, review incidents and export availability reports with measurement coverage.
 - Review live video, recording and disk health independently. These checks need compatible telemetry from a recorder, controller, Home Assistant or a configured monitoring source.

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import time
 
 from fastapi import Query, Request
 from fastapi.responses import JSONResponse
@@ -17,6 +18,8 @@ from .config import APP_VERSION
 from .local_host import local_host
 from .device_identity import discovery_identity, display_identity, mac_address, neighbors, targets, default_group, equipment_links
 from .device_metrics import metrics, setup_metrics
+from .network_identity import brand
+from .network_monitor import local_address, network_overview
 from .incident_desk import IncidentDesk
 from .video_inventory import compare_inventory, complete_video, enrich_video, inventory, load, reference_rows
 from .zabbix import Engine, EngineError
@@ -167,6 +170,8 @@ def ha_dashboard(directory, core=None, identity_sync=False):
         d.pop('equipment', None)
         d.pop('registered_mac', None)
         d.pop('saved_video', None)
+        d.pop('confirmed_port', None)
+        d.pop('snmp_interface', None)
     return {**delivery, 'service_fields': SOURCES['ha'], 'status': {**snapshot['counts'], 'version': APP_VERSION, 'monitoring_stale': False, 'engine': 'zabbix',
                        'last_update': snapshot['updated_at'], 'open_alerts': len(snapshot['events'])},
             'devices': [{**d, 'device_id': 'zabbix-' + d['id'], 'display_name': d['name'],
@@ -281,15 +286,34 @@ def register_engine_routes(app, core, require_role):
             result['browser_feed']=[e for e in result['browser_feed'] if not e['id'].startswith('guard-')]
         return result
 
-    def enrich(snapshot, signals=None):
+    def enrich(snapshot, signals=None, *, check_alta=False, focus=''):
         from .guard_routes import guard_for
         learned = guard_for(core).learned_addresses() if any('id' in d for d in snapshot['devices']) else {}
         result = discovery_identity(snapshot, core, current().identities.current(), learned)
         catalog = load(current(), desk.source)
         if signals is None:
             signals = current().video.snapshot()[0]
-        result['devices'] = [display_identity(enrich_video(d,catalog,signals)) for d in result['devices']]
+        network = current().network
+        devices = [enrich_video(d,catalog,signals) for d in result['devices']]
+        if check_alta and not snapshot.get('stale'):
+            network.check_alta(devices, core, focus)
+        result['devices'] = [display_identity(network.enrich(d, snapshot.get('stale'))) for d in devices]
         return result
+
+    @app.get('/api/engine/network-overview')
+    def overview(request: Request):
+        from .guard_routes import guard_for
+        require_role(request, 'admin')
+        engine = current()
+        snapshot = engine.snapshot()
+        if snapshot.get('stale'):
+            raise EngineError('engine_unavailable')
+        devices = enrich(snapshot)['devices']
+        labels = {row['mac']:row for row in neighbors(core).values()}
+        guard = guard_for(core)
+        result = network_overview(devices, engine.network, int(time.time()), labels, core.vendor_from_mac,
+                                  guard.network_limits())
+        return JSONResponse(result, headers={'Cache-Control':'no-store'})
 
     @app.post('/api/engine/video-inventory')
     async def video_inventory(request: Request):
@@ -302,7 +326,8 @@ def register_engine_routes(app, core, require_role):
             address = str(ipaddress.ip_address(str(ip).strip()))
         except ValueError:
             raise EngineError('invalid_ip') from None
-        item = enrich_video(current().identities.lookup([address], core)[0],load(current(),desk.source),current().video.snapshot()[0])
+        item = current().network.enrich(enrich_video(current().identities.lookup([address], core)[0],
+                                        load(current(),desk.source),current().video.snapshot()[0]))
         if require_role(request,'admin','user','viewer','control')['role'] != 'admin':
             item.pop('serial', None)
         return item
@@ -323,7 +348,7 @@ def register_engine_routes(app, core, require_role):
             fresh = refresh_names(snapshot['devices'], core, focus)
         devices = [{**d, 'hostname': fresh.get(d['ip']) or d.get('hostname') or names.get(d['ip'], '')}
                    for d in snapshot['devices']]
-        return enrich({'devices':devices})['devices']
+        return enrich({'devices':devices}, check_alta=refresh, focus=focus)['devices']
 
     @app.post('/api/engine/identity-review/check')
     async def check_identities(request: Request):
@@ -436,7 +461,25 @@ def register_engine_routes(app, core, require_role):
 
     @app.post('/api/engine/hosts/{hostid}/metrics')
     async def add_metrics(hostid: str, request: Request):
-        return await run_in_threadpool(setup_metrics, current(), hostid, await body(request))
+        data = await body(request)
+        def setup():
+            target = current()
+            if 'network' not in data:
+                return setup_metrics(target, hostid, data)
+            with target.lock:
+                snapshot = target.snapshot(force=True)
+                if snapshot['stale']:
+                    raise EngineError('engine_unavailable')
+                host = next((d for d in snapshot['devices'] if d['id'] == hostid), None)
+                if not host:
+                    raise EngineError('host_not_found')
+                device = enrich({'devices':[host]})['devices'][0]
+                result = setup_metrics(target, hostid, data, network_device=device)
+                if data['network'] is False:
+                    from .guard_routes import guard_for
+                    guard_for(core).stop_network(hostid)
+                return result
+        return await run_in_threadpool(setup)
 
     @app.post('/api/engine/hosts/{hostid}/delete')
     async def remove_host(hostid: str, request: Request):
@@ -498,6 +541,8 @@ def register_engine_routes(app, core, require_role):
                         or ('name' in data and d['name'] != d['ip'])
                         or ('group' in data and not default_group(d['groups']))):
                     raise EngineError('identity_changed')
+                if 'parent' in data and d['field_sources'].get('port') in ('LLDP','FDB'):
+                    return engine.update_host(hostid, {'parent':data['parent']}, verified_port=target['port'])
                 return engine.update_host(hostid, {k:data[k] for k in ('name','group','parent') if k in data})
         return await run_in_threadpool(apply_review)
 
@@ -586,6 +631,7 @@ def register_engine_routes(app, core, require_role):
 
     @app.get('/api/engine/discovery')
     def discoveries(request: Request, summary: bool = False, video: bool = False):
+        admin = not summary and require_role(request,'admin','user','viewer','control')['role'] == 'admin'
         signals, state = current().video.snapshot()
         try:
             found = current().discoveries()
@@ -596,21 +642,27 @@ def register_engine_routes(app, core, require_role):
         found = {**found, 'video_listeners':state}
         catalog=load(current(),desk.source)
         local = local_host()
-        if catalog or signals or local:
+        nearby = neighbors(core)
+        links = current().network.links
+        now = int(time.time())
+        network_ips = {ip for ip,row in nearby.items() if local_address(ip) and
+                       (brand(row.get('vendor', '')) or links.get(row['mac'], {}).get('expires', 0) >= now)}
+        if catalog or signals or local or network_ips:
             active=current().snapshot()
             if active.get('stale') and (signals or local):
                 raise EngineError('engine_unavailable')
             existing={d['ip'] for d in [*active['devices'],*found['devices']]}
             if not active.get('stale'):
-                candidates = {ip for ip,row in neighbors(core).items() if row['mac'] in catalog}
+                candidates = network_ips | {ip for ip,row in nearby.items() if row['mac'] in catalog}
                 candidates.update(ip for ip,row in signals.items() if not row.get('conflict'))
                 if local and mac_address(local.get('mac')):
                     candidates.add(local['ip'])
                 extra=[{'ip':ip,'name':ip,'last_seen':signals.get(ip,{}).get('stamp',0)}
                        for ip in sorted(candidates - existing)]
                 found={**found,'devices':[*found['devices'],*extra]}
-        if not summary or catalog or signals or local or any(d['name'] != d['ip'] for d in found['devices']):
-            found = enrich(found,signals)
+        if not summary or catalog or signals or local or network_ips or any(d['name'] != d['ip'] for d in found['devices']):
+            check_alta = admin and not video and bool(network_ips) and not active.get('stale')
+            found = enrich(found, signals, check_alta=check_alta)
             if signals or local:
                 known = {d['ip'] for d in active['devices']}
                 found['devices'] = [d for d in found['devices'] if d['ip'] not in known]
@@ -631,7 +683,7 @@ def register_engine_routes(app, core, require_role):
                  'protocol': signals[d['ip']]['protocol'], 'conflict':bool(signals[d['ip']].get('conflict'))}
                 for d in active['devices'] if d['ip'] in signals
             ]
-        if require_role(request,'admin','user','viewer','control')['role'] != 'admin':
+        if not admin:
             for item in found['devices']:
                 item.pop('serial', None)
         return found

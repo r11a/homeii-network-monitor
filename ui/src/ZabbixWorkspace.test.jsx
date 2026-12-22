@@ -4,7 +4,7 @@ import { api } from './api';
 import ZabbixWorkspace from './ZabbixWorkspace';
 import { Hardware, CategoryPicker } from './EquipmentArt';
 import { Incidents } from './NetworkViews';
-import { IdentityReview } from './DeviceAdmin';
+import { BulkEditor, IdentityReview, Telemetry } from './DeviceAdmin';
 
 vi.mock('./api', () => ({ api: vi.fn() }));
 let configured, stale, role, deviceStatus;
@@ -924,6 +924,51 @@ it('restores from the inventory bin using the exact listed host',async()=>{
   expect(api).toHaveBeenCalledWith('/engine/recycle-bin/7',{method:'POST',body:JSON.stringify({action:'restore',confirm:'192.0.2.7'})});
 });
 
+it('filters observed paths and weak stations without treating unused ports as faults',async()=>{
+  const initial=api.getMockImplementation();
+  const equipment=[
+    {id:'s',kind:'switch',name:'West switch',ip:'10.0.0.2',stamp:1,ports:[
+      {port:'Desk',up:1,in_bps:12000,out_bps:65000,speed_bps:1e9},{port:'Free',up:0}],radios:[]},
+    {id:'a',kind:'wifi',name:'West AP',ip:'10.0.0.3',stamp:1,ports:[],radios:[
+      {radio:'1',band:5,channel:36,load:9,clients:1}]}
+  ];
+  const clients=[
+    {mac:'00:11:22:33:44:55',name:'Printer',paths:[{switch:'s',port:'Desk',via:'FDB'}],wifi:[]},
+    {mac:'00:11:22:33:44:66',name:'Sensor',paths:[],wifi:[{ap:'a',signal:-82,weak:true,mhz:5180,tx:12,rx:36}]}
+  ];
+  api.mockImplementation(async(path,opts)=>path==='/engine/network-overview'?{equipment,clients}:initial(path,opts));
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Network'}));
+  fireEvent.click(await screen.findByRole('button',{name:'West AP'}));
+  fireEvent.click(screen.getByText(/Channel 36/));
+  expect(screen.getByText('Sensor')).toBeTruthy();
+  expect(screen.queryByText('Printer')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'Map'}));
+  fireEvent.click(screen.getByRole('button',{name:/Sensor · -82 dBm/}));
+  expect(screen.getByText('12 / 36 Mbps')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Free · Link down'}));
+  expect(screen.getByText('Link down')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Alerts 1'}));
+  expect(screen.getByText(/0 faults/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:/Weak signal · Sensor/}));
+  expect(screen.getByText('-82 dBm')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Connections 2'}));
+  expect(screen.getByText('Printer')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Weak signal'}));
+  expect(screen.queryByText('Printer')).toBeNull();
+  expect(screen.getByText('-82 dBm')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Traffic'}));
+  fireEvent.click(screen.getByRole('button',{name:/West switch · Desk/}));
+  expect(screen.getByText('Printer')).toBeTruthy();
+  expect(screen.queryByText('Sensor')).toBeNull();
+  fireEvent.click(screen.getByText('Printer'));
+  fireEvent.click(screen.getByRole('button',{name:'Back to list'}));
+  expect(screen.getByText('Printer')).toBeTruthy();
+  expect(screen.queryByText('Sensor')).toBeNull();
+  fireEvent.change(screen.getByRole('searchbox',{name:'Search connections'}),{target:{value:'phone'}});
+  expect(screen.queryByText('Printer')).toBeNull();
+});
+
 it('shows reported PoE, load and required link failures without a long port list',async()=>{
   const original=api.getMockImplementation();
   api.mockImplementation(async(path,opts)=>path==='/engine/guard?host=42'?{
@@ -940,6 +985,92 @@ it('shows reported PoE, load and required link failures without a long port list
   fireEvent.click(screen.getByText('Issues · 1'));
   expect(screen.getByTitle('1 · DOWN')).toBeTruthy();
   expect(screen.queryByTitle('2 · UP')).toBeNull();
+});
+
+it('enables local monitoring without OIDs and stops it without resending credentials',async()=>{
+  const device = {id:'42',managed:true,ip:'192.168.1.20',device_type:'wifi',network_vendor:'Alta Labs'};
+  let network;
+  api.mockImplementation(async()=>({metrics:[],network}));
+  const post = vi.fn(async(_,payload)=>{network={state:payload.network?'pending':'disabled'};});
+  const {rerender} = render(<Telemetry device={device} post={post} admin l={(_,en)=>en}/>);
+  const toggle = screen.getByRole('button',{name:'Set up monitoring'});
+  await waitFor(()=>expect(toggle.disabled).toBe(false));
+  fireEvent.click(toggle);
+  expect(screen.queryByPlaceholderText('OID')).toBeNull();
+  fireEvent.change(screen.getByLabelText('New interfaces only'),{target:{value:'2'}});
+  fireEvent.change(screen.getByLabelText(/Read-only community/),{target:{value:'offline-test'}});
+  fireEvent.click(screen.getByText('Enable automatic monitoring'));
+  await screen.findByText(/Waiting for the first reading/);
+  expect(post).toHaveBeenCalledWith('/engine/hosts/42/metrics',expect.objectContaining({
+    network:true, expected_ip:device.ip, version:2, community:'offline-test'
+  }));
+  expect(screen.queryByDisplayValue('offline-test')).toBeNull();
+  fireEvent.click(screen.getByText('Manage'));
+  fireEvent.click(screen.getByText('Stop automatic collection'));
+  expect(await screen.findByText('Automatic monitoring is off')).toBeTruthy();
+  expect(post).toHaveBeenLastCalledWith('/engine/hosts/42/metrics',{network:false, expected_ip:device.ip});
+  rerender(<Telemetry device={device} post={post} admin={false} l={(_,en)=>en}/>);
+  expect(screen.queryByText('Set up monitoring')).toBeNull();
+});
+
+it('uses one password only when the operator selects the Alta SNMPv3 profile',async()=>{
+  const device={id:'42',ip:'10.1.1.2',managed:true,network_vendor:'Alta Labs',device_type:'switch'};
+  api.mockResolvedValue({metrics:[]});
+  const post=vi.fn();
+  render(<Telemetry device={device} post={post} admin l={(_,en)=>en}/>);
+  const toggle=screen.getByRole('button',{name:'Set up monitoring'});
+  await waitFor(()=>expect(toggle.disabled).toBe(false));
+  fireEvent.click(toggle);
+  const select=screen.getByLabelText('New interfaces only');
+  expect(select.value).toBe('3');
+  fireEvent.change(select,{target:{value:'alta'}});
+  expect(screen.queryByLabelText('Privacy passphrase')).toBeNull();
+  fireEvent.change(screen.getByLabelText('Read-only user'),{target:{value:'monitor'}});
+  fireEvent.change(screen.getByLabelText('Alta SNMPv3 password'),{target:{value:'test-only-password'}});
+  fireEvent.click(screen.getByText('Enable automatic monitoring'));
+  await waitFor(()=>expect(post).toHaveBeenCalledWith('/engine/hosts/42/metrics',{
+    network:true,expected_ip:device.ip,version:3,snmp_profile:'alta',username:'monitor',auth:'test-only-password'
+  }));
+  expect(screen.queryByDisplayValue('test-only-password')).toBeNull();
+});
+
+it('activates SNMP only for the managed LAN devices selected in the bulk editor',async()=>{
+  const post=vi.fn(), refresh=vi.fn();
+  api.mockResolvedValue({nodes:[{id:'1',ip:'10.0.0.3',name:'Office AP',groups:[],managed:true},
+    {id:'2',ip:'10.0.0.4',name:'Core',groups:[],managed:true}]});
+  render(<BulkEditor l={(_,en)=>en} post={post} groups={[]} refresh={refresh} setBusy={()=>{}} />);
+  fireEvent.click(await screen.findByText('Office AP'));
+  fireEvent.change(screen.getByLabelText('Property'),{target:{value:'network'}});
+  fireEvent.change(screen.getByLabelText('Read-only user'),{target:{value:'monitor'}});
+  fireEvent.change(screen.getByLabelText('Authentication passphrase'),{target:{value:'offline-test'}});
+  fireEvent.change(screen.getByLabelText('Privacy passphrase'),{target:{value:'offline-private'}});
+  fireEvent.click(screen.getByText(/Update devices/));
+  await screen.findByText('Done');
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(post).toHaveBeenCalledWith('/engine/hosts/1/metrics',expect.objectContaining({
+    network:true, expected_ip:'10.0.0.3', version:3, username:'monitor'
+  }));
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
+
+it('shows radio data and a measured link without inventing port power or errors',async()=>{
+  const original=api.getMockImplementation();
+  api.mockImplementation(async(path,opts)=>path==='/engine/guard?host=42'?{
+    devices:[{id:'42',name:'AP6',checks:{},kind:'wifi',
+      radios:[{radio:'1',band:5,channel:'40',load:18,clients:3}],
+      ports:[{port:'eth0',up:1,watts:null,errors:null,speed_bps:1000000000}]}],
+    profiles:{wifi:[]},fields:{},sources:{}
+  }:original(path,opts));
+  role='user';
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:/Camera/}));
+  fireEvent.click(screen.getByText('Services and metrics'));
+  expect(await screen.findByText('5 GHz')).toBeTruthy();
+  expect(screen.getByText('18%')).toBeTruthy();
+  expect(screen.getByText('Clients 3')).toBeTruthy();
+  expect(screen.getByTitle('eth0 · UP')).toBeTruthy();
+  expect(screen.queryByText('0 W')).toBeNull();
+  expect(screen.getByText(/Errors\/min —/)).toBeTruthy();
 });
 
 it('keeps admin actions in Devices when an installer chooses the operator desk',async()=>{

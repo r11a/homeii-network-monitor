@@ -840,6 +840,184 @@ def test_zabbix_items_produce_dashboard_metrics_without_manual_fetch(stack):
     assert g.dashboard(stack.snap)['findings'][0]['code'] == 'poe'
 
 
+def test_network_overview_is_fresh_and_admin_only(stack,monkeypatch):
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [])
+    stack.host.update(name='West',hostname='Alta-AP6',ip='10.8.0.16')
+    path='/api/engine/network-overview'
+    for role in ('user','viewer','control'):
+        stack.actor['role']=role
+        assert stack.client.get(path).status_code==403
+    stack.actor['role']='admin'
+    response=stack.client.get(path)
+    assert response.status_code==200 and response.headers['cache-control']=='no-store'
+    ap,=response.json()['equipment']
+    assert ap['kind']=='wifi' and ap['model']=='AP6' and ap['stamp'] is None
+    stack.snap['stale']=True
+    assert stack.client.get(path).json()['error']=='engine_unavailable'
+
+
+def test_local_alta_discovery_and_review_without_snmp(stack, monkeypatch):
+    import http.client
+    import socket
+    from unittest.mock import Mock
+
+    ips = ['10.8.0.11','10.8.0.12','10.8.0.13']
+    names = dict(zip(ips, ('UpperFloor.lan','StudioAP.lan','CoreSwitch-2.lan')))
+    rows = [{'ip':ip, 'mac':f'bc:b9:23:00:00:{i:02x}', 'vendor':'Alta Networks'}
+            for i, ip in enumerate(ips, 1)]
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: rows)
+    stack.engine.discoveries = lambda **kw: {'devices':[], 'rules':[]}
+    dns = Mock(side_effect=lambda ip: (names[ip], [], []))
+    monkeypatch.setattr(socket, 'gethostbyaddr', dns)
+    connection = Mock()
+    monkeypatch.setattr(http.client, 'HTTPConnection', connection)
+    response = connection.return_value.getresponse.return_value
+    response.status = 307
+    response.getheader.return_value = 'http://10-8-0-11.localid.ddns.manage.alta.inc/hotspot.html'
+    c = stack.client
+    path = '/api/engine/discovery'
+    assert c.get(path+'?summary=true').json()['pending'] >= 3
+    stack.actor['role'] = 'viewer'
+    assert c.get(path).status_code == 200
+    assert not dns.called and not connection.called
+    stack.actor['role'] = 'admin'
+    found = {d['ip']:d for d in c.get(path).json()['devices']}
+    assert [found[ip]['device_type'] for ip in ips] == ['wifi','wifi','switch']
+    assert all(found[ip]['network_vendor']=='Alta Labs' and not found[ip]['model'] for ip in ips)
+    assert found[ips[0]]['suggested_name'] == 'UpperFloor'
+    assert 'localid' not in str(found)
+    connection.assert_called_once_with(ips[0], timeout=1)
+    connection.return_value.request.assert_called_once_with('GET','/')
+    connection.return_value.close.assert_called_once()
+    assert c.get(path+'?summary=true').status_code == 200
+    identity = '/api/engine/identity?ip='+ips[0]
+    assert c.get(identity).json()['device_type'] == 'wifi'
+    stack.host.update(ip=ips[0], name='Manual', groups=['HOMEii'])
+    review = c.get('/api/engine/identity-review?focus=42&refresh=true').json()['rows'][0]
+    assert review['changes'] == {'group':'נקודות גישה'}
+    assert connection.call_count == 1
+    rows[0]['mac'] = 'bc:b9:23:00:ff:00'
+    changed = c.get(identity).json()
+    assert not changed['device_type'] and not changed['suggested_name']
+
+
+def test_network_profile_enrollment_discovery_and_access_control(stack, monkeypatch):
+    stack.host.update(ip='192.168.1.45', name='Office', hostname='Alta-AP6-Pro', groups=['HOMEii'])
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [
+        {'ip':'192.168.1.46','mac':'00:11:22:33:44:55','vendor':'Aruba Networks'}])
+    stack.engine.discoveries = lambda **kw: {'devices':[],'rules':[]}
+    entries, interfaces, calls = [], [], []
+
+    def call(method, params):
+        calls.append((method, params))
+        if method == 'item.get':
+            return entries if 'key_' in params['filter'] else []
+        if method == 'hostinterface.get':
+            if interfaces and 'selectItems' in params:
+                return [{**interfaces[0], 'items':[{'itemid':row['itemid']} for row in entries]+shared}]
+            return list(interfaces)
+        if method == 'hostinterface.create':
+            interfaces.append({'ip':params['ip'],'useip':'1','interfaceid':'51'})
+            stack.host['snmp_interface'] = True
+            return {'interfaceids':['51']}
+        if method == 'item.create':
+            entries.extend({**data,'itemid':str(i),'status':'0'} for i,data in enumerate(params))
+        elif method == 'item.update':
+            for row in params:
+                entries[int(row['itemid'])]['status'] = row['status']
+        elif method == 'hostinterface.update':
+            return {'interfaceids':['51']}
+        else:
+            pytest.fail(method)
+    stack.engine.client = lambda: SimpleNamespace(call=call)
+    c = stack.client
+    found = c.get('/api/engine/discovery').json()['devices']
+    assert any(d['ip'] == '192.168.1.46' and d['network_vendor'] == 'Aruba' and not d['model'] for d in found)
+    profile = {'network':True,'expected_ip':stack.host['ip'],'version':2,'community':'test-read-only'}
+    path = '/api/engine/hosts/42/metrics'
+    stack.actor['role'] = 'viewer'
+    assert c.post(path,json=profile).status_code == 403 and not calls
+    stack.actor['role'] = 'admin'
+    assert c.post(path,json={**profile,'expected_ip':'192.168.1.70'}).json()['error'] == 'identity_changed'
+    stack.host['ip'] = '8.8.8.8'
+    assert c.post(path,json={**profile,'expected_ip':stack.host['ip']}).json()['error'] == 'network_local_only'
+    stack.host['ip'] = profile['expected_ip']
+    assert not calls
+    assert c.post(path,json=profile).json()['ok'] and c.post(path,json=profile).json()['ok']
+    assert sum(m=='hostinterface.create' for m,p in calls) == sum(m=='item.create' for m,p in calls) == 1
+    assert any(r['key_']=='homeii.network.alta_radio' for r in entries)
+    assert not any(r['key_']=='homeii.network.aps' for r in entries)
+    assert 'test-read-only' not in c.get(path).text
+    assert c.get(path).json()['network']['state'] == 'pending'
+    assert c.get(path).json()['network']['owns_interface']
+    shared = [{'itemid':'1000'}]
+    correction = {**profile,'replace_credentials':True,'community':'updated-read-only'}
+    assert c.post(path,json=correction).json()['error'] == 'network_interface_shared'
+    assert not any(method == 'hostinterface.update' for method, _ in calls)
+    shared.clear()
+    assert c.post(path,json=correction).json()['ok']
+    assert calls[-1] == ('hostinterface.update', {'interfaceid':'51','details':{'version':2,'community':'updated-read-only'}})
+    assert c.post(path,json={'network':False,'expected_ip':stack.host['ip']}).json()['ok']
+    assert c.get(path).json()['network']['state'] == 'disabled'
+    assert c.post(path,json={'network':True,'expected_ip':stack.host['ip']}).json()['ok']
+    interfaces[0]['ip'] = '10.10.10.10'
+    assert c.post(path,json=profile).json()['error'] == 'network_interface_mismatch'
+
+
+def test_local_snmp_to_port_alert_history_and_approved_ap_link(stack, monkeypatch):
+    from app.guard_routes import guard_for
+    g = guard_for(core)
+    now = int(time.time())
+    stack.host.update(ip='10.0.1.2', name='Main', groups=['HOMEii'], critical=False, location='')
+    stack.snap['devices'].append(dict(stack.host, id='43', name='Hall', ip='10.0.1.3', registered_mac='00:11:22:33:44:55'))
+    monkeypatch.setattr(core,'read_proc_arp',lambda:[])
+    def table(key, index, **columns):
+        row = {'{#SNMPINDEX}':index, **{'{#'+k.upper()+'}':str(v) for k,v in columns.items()}}
+        return {'key_':'homeii.network.'+key, 'lastvalue':json.dumps([row]),'state':'0','lastclock':str(now),'hostid':'42'}
+    items = [
+        table('system','0',description='Aruba Instant On 1930',name='SW1'),
+        table('interfaces','12',label='12',type=6,up=1),
+        table('power','1',watts=90,capacity=120),
+        table('local','12',id='12'),
+        table('neighbors','9.12.1',mac='00:11:22:33:44:55',subtype=4,description='Aruba Instant On AP22',name='North'),
+        {'hostid':'42','key_':'homeii.snmp.poe','state':'0','lastclock':str(now),'lastvalue':'65'},
+    ]
+    stack.engine.client = lambda: SimpleNamespace(call=lambda method, params: items)
+    stack.engine.discoveries = lambda **kw: {'devices':[]}
+    g.profile('42',{'kind':'switch','required_ports':['12']},stack.snap)
+    g.poll(stack.snap, now)
+    c = stack.client
+    hosts = sorted(c.get('/api/engine/devices').json()['devices'], key=lambda d:d['id'])
+    assert hosts[0]['model']=='1930' and hosts[0]['name']=='Main'
+    assert hosts[1]['model']=='AP22' and hosts[1]['device_type']=='wifi' and hosts[1]['port']=='12'
+    assert c.get('/api/engine/topology').json()['nodes'][1]['suggested']=='42'
+    assert g.history('42','poe')['points'][0][1] == 65
+    assert g.history('42','poe_w')['points'][0][1] == 90
+    assert g.dashboard(stack.snap,now)['devices'][0]['ports'][0]['peer']=='North'
+    assert not g.dashboard(stack.snap,now+181)['devices'][0]['ports']
+    assert not g.dashboard(stack.snap,now,details=False)['devices'][0]['ports']
+    proposal = c.get('/api/engine/identity-review').json()['rows'][1]
+    writes = []
+    stack.engine.update_host = lambda host, data, **kw: writes.append((host,data,kw)) or {'ok':True}
+    payload = {'parent':'42','link':proposal['link'],'expected':{k:proposal[k] for k in ('ip','name','mac','groups')}}
+    assert c.post('/api/engine/hosts/43/update',json=payload).json()['ok']
+    assert writes == [('43',{'parent':'42'},{'verified_port':'12'})]
+    stack.snap['devices'][1].update(parent='42',confirmed_port='12',status='offline')
+    now += 60
+    items[:] = [table('interfaces','12',label='12',type=6,up=2)]
+    g.poll(stack.snap,now)
+    snap = {**stack.snap, 'events':[{'hostids':['43']}]}
+    from app.device_identity import discovery_identity
+    snap = discovery_identity(snap, core)
+    g.triage(snap,now)
+    assert snap['events'][0]['uplink']['up'] is False and snap['events'][0]['uplink']['watts'] is None
+    assert g.dashboard(snap,now)['findings'][0]['code'] == 'ports_down'
+    g.stop_network('42')
+    assert not g.dashboard(snap,now)['findings']
+    assert g.dashboard(snap,now)['devices'][0]['checks']['poe']['value']==65
+    assert g.history('42','poe_w')['points'][0][1]==90
+
+
 def test_relay_reads_assessed_kev_and_refuses_stale_measurements():
     assert importlib.util.find_spec('deploy.homeii_relay')
     from deploy.homeii_relay import convert, policy, watch

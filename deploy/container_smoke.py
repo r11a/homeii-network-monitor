@@ -108,6 +108,16 @@ if not os.environ.get('REQUIRE_PERSISTED'):
     assert not edited['manual_identity']
     assert request(url+'/metrics', {'community':'isolated-test', 'oids':{'in':'1.3.6.1.2.1.2.2.1.10.1'}})['ok']
     assert request(url+'/metrics')['metrics'][0]['field']=='in'
+    # The container is isolated. Verify the real Zabbix 7 SNMP walk schema and lifecycle.
+    lan = request('/api/engine/hosts', {'name':'Offline switch fixture','ip':'192.168.254.253'})
+    path = '/api/engine/hosts/'+lan['id']
+    network = {'network':True,'expected_ip':lan['ip'],'version':2,'community':'isolated-test'}
+    assert request(path+'/metrics', network)['ok'] and request(path+'/metrics', network)['ok']
+    status = request(path+'/metrics')
+    assert status['network']['state'] in ('pending','unavailable') and 'isolated-test' not in json.dumps(status)
+    assert request(path+'/metrics', {'network':False,'expected_ip':lan['ip']})['ok']
+    assert request(path+'/metrics')['network']['state'] == 'disabled'
+    assert request(path+'/delete', {'confirm':lan['ip']})['ok']
     transfer = '/api/engine/transfer/'
     request(url+'/update', {'pinned':True,'notes':'CI restore'})
     bundle = request(transfer+'export', {'scope':'all'})

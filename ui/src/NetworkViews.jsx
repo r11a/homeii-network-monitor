@@ -108,6 +108,7 @@ export function IdentityFacts({ device, l, admin = false }) {
     ha_ip: l('הצעה לפי IP ב־Home Assistant', 'Home Assistant · IP hint'),
     interface_dns: 'DNS',
     discovery_dns: 'DNS',
+    network_hint: l('זיהוי לפי פרטי הרשת','Network identity hint'),
   };
   const fields = [
     ['reported_name', l('שם מדווח', 'Reported name')],
@@ -518,7 +519,8 @@ export function Incidents({
                         {!compact && (
                           <>
                             {' '}
-                            · <bdi>{e.uplink.watts} W</bdi> · {l('שגיאות', 'Errors')} {e.uplink.errors} ·{' '}
+                            {e.uplink.watts!=null && <>· <bdi>{e.uplink.watts} W</bdi> </>}
+                            {e.uplink.errors!=null && <>· {l('שגיאות', 'Errors')} {e.uplink.errors} </>}·{' '}
                             {time(e.uplink.stamp)}
                           </>
                         )}

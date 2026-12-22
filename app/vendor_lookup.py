@@ -20,6 +20,7 @@ _LOOKUP_READY = True
 _CACHE: dict[str, str] = {}
 
 _FALLBACK_VENDORS = {
+    "00:0b:86": "Aruba Networks",
     "00:17:88": "Philips",
     "00:1a:79": "Cisco",
     "00:1b:63": "Apple",
@@ -31,6 +32,7 @@ _FALLBACK_VENDORS = {
     "1c:5f:2b": "Hikvision",
     "1c:69:7a": "Intel",
     "24:5a:4c": "Ubiquiti",
+    "24:de:c6": "Aruba Networks",
     "28:6d:cd": "TP-Link",
     "2c:54:cf": "Samsung",
     "3c:52:82": "Google",
@@ -49,6 +51,7 @@ _FALLBACK_VENDORS = {
     "ac:bc:32": "Apple",
     "b0:95:75": "Samsung",
     "b8:27:eb": "Raspberry Pi",
+    "bc:b9:23": "Alta Networks",
     "b8:e9:37": "Sonos",
     "bc:ad:28": "Hikvision",
     "c8:5b:76": "Apple",

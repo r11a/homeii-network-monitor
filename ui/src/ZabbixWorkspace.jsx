@@ -2,7 +2,7 @@ import { CategoryPicker, DeviceIconPicker, IconPreferences } from './EquipmentAr
 import { orderedGroups } from './InventoryTools';
 import Timeline from './Timeline';
 import EngineOperations from './EngineOperations';
-import GuardCenter, { DeviceServices } from './GuardCenter';
+import GuardCenter, { DeviceServices, NetworkDashboard } from './GuardCenter';
 import AddDevices from './AddDevices';
 import { BulkEditor, DeviceEditor, IdentityReview, Telemetry } from './DeviceAdmin';
 import EngineSettings from './EngineSettings';
@@ -27,6 +27,7 @@ import {
   Maximize,
   Minimize,
   Moon,
+  Network,
   Plus,
   RefreshCw,
   Radar,
@@ -72,8 +73,8 @@ const errors = {
     'Unable to send discovery. Check the add-on connection to the equipment LAN.',
   ],
   snmp_privacy_required: [
-    'לממשק חדש נדרשים שם משתמש ושני סודות בני 8 תווים לפחות.',
-    'New interfaces require a username and two passphrases of at least 8 characters.',
+    'הזינו שם משתמש ולפחות 8 תווים בכל שדה סיסמה. בפרופיל Alta יש סיסמה אחת.',
+    'Enter a username and at least 8 characters in each password field. The Alta profile uses one password.',
   ],
   source_conflict: ['מקור אחר כבר מדווח על המדד הזה.', 'This measurement already has an active source.'],
   identity_changed: [
@@ -83,6 +84,9 @@ const errors = {
   invalid_csv: ['בחרו CSV עם עמודת IP או גיבוי JSON של Uptime Kuma, עד 500 התקנים.', 'Use a CSV with an IP column or Uptime Kuma JSON, up to 500 devices.'],
   invalid_oid: ['יש להזין לפחות מזהה OID מספרי תקין אחד.', 'Enter at least one valid numeric OID.'],
   community_required: ['נדרש שם קהילה לקריאה בלבד.', 'A read-only community is required.'],
+  network_local_only: ['ניטור ציוד רשת זמין לכתובת פרטית של התקן ברשת המקומית.', 'Network monitoring requires a private LAN address.'],
+  network_interface_mismatch: ['ממשק SNMP קיים מצביע ליעד אחר. בדקו את כתובת הממשק ב־Zabbix.', 'The SNMP interface targets a different address. Check the interface in Zabbix.'],
+  network_interface_shared: ['הממשק משותף לבדיקות אחרות או מנוהל מחוץ לפרופיל. עדכנו את פרטי הגישה ב־Zabbix.', 'This interface is shared or externally managed. Update its credentials in Zabbix.'],
   metric_exists: ['המדד כבר מוגדר.', 'This metric is already configured.'],
   external_host: [
     'הפעולה זמינה רק להתקן HOMEii עם קטגוריה אחת.',
@@ -727,6 +731,7 @@ export default function ZabbixWorkspace() {
     [LayoutGrid, 'control', l('חדר בקרה', 'Control room')],
     [Server, 'devices', l('התקנים', 'Devices')],
     [Bell, 'events', l('תקלות', 'Events')],
+    ...(admin && config?.configured ? [[Network, 'lan', l('רשת', 'Network')]] : []),
     ...(config?.configured ? [[ShieldCheck, 'guard', l('אבטחה', 'Security')]] : []),
     [ChartNoAxesCombined, 'reports', l('סטטיסטיקות', 'Reports')],
     ...(admin
@@ -915,6 +920,8 @@ export default function ZabbixWorkspace() {
             }}
             user={auth.user}
           />
+        ) : tab === 'lan' && config?.configured && admin ? (
+          <NetworkDashboard {...{l,reload,stale,onDevice}}/>
         ) : tab === 'guard' && config?.configured ? (
           <GuardCenter key={showMoves}
             showMoves={showMoves}
@@ -1243,7 +1250,7 @@ export default function ZabbixWorkspace() {
           {panel==='timeline' && canAcknowledge && <Timeline key={selected.id} host={selected.id} {...{time,l,reload}}/>}
           {panel==='services' && <div className="z-device-services">
             <DeviceServices key={selected.id} device={selected} {...{ l, language, time, post, act, busy, reload, stale }} admin={admin} />
-            <Telemetry device={selected} admin={admin} {...{ l, stale, post, explain }} />
+            <Telemetry key={'metrics-'+selected.id} device={selected} admin={admin} {...{ l, stale, post, explain }} />
           </div>}
           {admin && (panel==='edit' || modal.editing) && <div hidden={panel!=='edit'}>
             {selected.status==='unknown' && !devices.some(d=>d.id===focus) && snapshot?.focused?.id!==focus ?

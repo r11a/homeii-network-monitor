@@ -17,6 +17,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHand
 import uuid
 
 from .device_identity import RegistryHints, mac_address
+from .network_monitor import NetworkMonitor, PREFIX, local_address
 from .video_signals import VideoSignals
 
 
@@ -181,6 +182,7 @@ class Engine:
         self.histories = {}
         self.identities = RegistryHints()
         self.video = VideoSignals()
+        self.network = NetworkMonitor()
 
     @property
     def config_path(self): return self.directory / 'zabbix-connection.json'
@@ -202,6 +204,7 @@ class Engine:
             os.replace(temporary, self.config_path)
             self.cached = None; self.attempted = 0; self.histories.clear()
             self.identities.clear()
+            self.network = NetworkMonitor()
             self.archived.clear()
 
     def public_config(self):
@@ -282,6 +285,8 @@ class Engine:
                         'equipment': host.get('inventory') or {},
                         'hostname': interface.get('dns') or tags.get('homeii.hostname', ''),
                         'registered_mac': tags.get('homeii.mac', ''),
+                        'snmp_interface': any(i.get('type') == '2' and i.get('main') == '1' for i in interfaces),
+                        'confirmed_port': tags.get('homeii.switch.port', ''),
                         'saved_video': {
                             'protocol':tags['homeii.video.source'], 'mac':tags.get('homeii.mac',''),
                             'manufacturer':tags.get('homeii.video.manufacturer',''),
@@ -549,7 +554,7 @@ class Engine:
             self.track(result['hostids'][0], 'added', ip)
             return {'id': result['hostids'][0], 'name': name, 'ip': ip, 'groups': [group]}
 
-    def update_host(self, hostid, payload, *, verified_mac=None):
+    def update_host(self, hostid, payload, *, verified_mac=None, verified_port=''):
         with self.lock:
             snapshot = self.snapshot(force=True)
             if snapshot['stale']: raise EngineError(snapshot['error'])
@@ -583,6 +588,11 @@ class Engine:
                 if not device['managed']: raise EngineError('external_host')
                 try: ip = str(ipaddress.ip_address(str(payload['ip']).strip()))
                 except ValueError: raise EngineError('invalid_ip') from None
+                if device.get('snmp_interface') and ip != device['ip']:
+                    if not local_address(ip) and client.call('item.get', {
+                        'hostids':[hostid], 'filter':{'key_':PREFIX+'system'}, 'output':['itemid']
+                    }):
+                        raise EngineError('network_local_only')
                 self.available(devices.values(), ip, verified_mac, hostid)
                 interfaces = hosts[0].get('interfaces', [])
                 if not interfaces or not any(i.get('ip') == device['ip'] and i.get('useip') == '1' for i in interfaces):
@@ -604,6 +614,10 @@ class Engine:
                     original = [t for t in original if t['tag'] not in ('homeii.mac', 'homeii.hostname')]
                     if verified_mac:
                         original.append({'tag':'homeii.mac','value':verified_mac})
+                if 'parent' in payload or (moved and not verified_mac):
+                    original = [t for t in original if t['tag'] != 'homeii.switch.port']
+                    if verified_port and payload.get('parent'):
+                        original.append({'tag':'homeii.switch.port', 'value':verified_port})
                 tags = {t['tag']: t['value'] for t in original if t['tag'] in edited}
                 if moved and not verified_mac:
                     tags.pop('homeii.manufacturer', None)
@@ -628,6 +642,8 @@ class Engine:
                 update['groups'] = [{'groupid': host_group(client, group)}]
             client.call('host.update', update)
             self.attempted = 0
+            if moved or payload.get('paused'):
+                self.network.forget(hostid, device['ip'])
             if moved:
                 self.track(hostid, 'move' if verified_mac else 'address', device['ip']+' → '+ip)
             if 'paused' in payload:

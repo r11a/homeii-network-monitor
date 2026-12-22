@@ -885,6 +885,44 @@ export function RemoveDevice({ device, l, remove, trash, busy }) {
   );
 }
 
+function SnmpCredentials({l, existing = false, replace = false}) {
+  const [protocol, setProtocol] = useState('3');
+  if (existing) return <small>{l('ייעשה שימוש בממשק SNMP שכבר הוגדר ב־Zabbix.', 'Uses the existing Zabbix SNMP interface.')}</small>;
+  return <>
+    <label>
+      {replace ? l('גרסת SNMP','SNMP version') : l('לממשק חדש בלבד', 'New interfaces only')}
+      <select name="version" value={protocol} onChange={(e) => setProtocol(e.target.value)}>
+        <option value="3">SNMPv3 · SHA-256 / AES-128</option>
+        <option value="alta">Alta Labs · SNMPv3 · SHA-1 / AES-128</option>
+        <option value="2">SNMPv2c</option>
+      </select>
+    </label>
+    {protocol !== '2' ? <>
+      <label>{l('משתמש לקריאה בלבד', 'Read-only user')}<input name="username" autoComplete="off" maxLength="64"/></label>
+      {protocol === 'alta' ? <label>
+        {l('סיסמת SNMPv3 של Alta', 'Alta SNMPv3 password')}
+        <input type="password" name="auth" autoComplete="new-password" minLength="8" maxLength="128"/>
+      </label> : <div className="z-pair">
+        <label>{l('סיסמת אימות', 'Authentication passphrase')}<input type="password" name="auth" autoComplete="new-password" maxLength="128"/></label>
+        <label>{l('סיסמת הצפנה', 'Privacy passphrase')}<input type="password" name="privacy" autoComplete="new-password" maxLength="128"/></label>
+      </div>}
+    </> : <label>
+      {replace ? l('קהילה לקריאה בלבד','Read-only community') :
+        l('קהילה לקריאה בלבד לממשק SNMPv2c חדש', 'Read-only community for a new SNMPv2c interface')}
+      <input name="community" type="password" autoComplete="new-password" maxLength="128" />
+    </label>}
+  </>;
+}
+
+function credentials(form) {
+  if (!form.has('version')) return {};
+  if (form.get('version') === 'alta') {
+    return {version:3, snmp_profile:'alta', username:form.get('username'), auth:form.get('auth')};
+  }
+  return {version:Number(form.get('version')), community:form.get('community'), username:form.get('username'),
+          auth:form.get('auth'), privacy:form.get('privacy')};
+}
+
 export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBusy, explain, initialIds }) {
   const nodes = useNodes();
   const [query, setQuery] = useState('');
@@ -906,9 +944,12 @@ export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBu
   const visible = matched.slice((page - 1) * 20, page * 20);
   const all = visible.length > 0 && visible.every((d) => ids.includes(d.id));
   const names = new Map(nodes.map((n) => [n.id, n.name]));
+  const network = field === 'network';
+  const ready = ids.length > 0 && (network || value.trim());
   async function apply(e) {
     e.preventDefault();
-    if (!ids.length || busy || !value.trim()) return;
+    if (!ready || busy) return;
+    const snmp = network ? credentials(new FormData(e.currentTarget)) : null;
     setBusy(true);
     setFailed({});
     const errors = {},
@@ -916,7 +957,11 @@ export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBu
     try {
       for (const id of ids) {
         try {
-          await post('/engine/hosts/' + id + '/update', {
+          if (network) {
+            const node = nodes.find(n => n.id === id);
+            if (!node?.managed) throw new Error('external_host');
+            await post('/engine/hosts/' + id + '/metrics', {network:true, expected_ip:node.ip, ...snmp});
+          } else await post('/engine/hosts/' + id + '/update', {
             [field === 'group' ? 'category' : field]: ['critical', 'paused','pinned'].includes(field)
               ? value === 'yes'
               : value.trim(),
@@ -1018,8 +1063,11 @@ export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBu
           <option value="critical">{l('חשיבות קריטית', 'Critical priority')}</option>
           <option value="pinned">{l('נעיצה','Pin to top')}</option>
           <option value="paused">{l('השהיית ניטור', 'Pause monitoring')}</option>
+          <option value="network">{l('ניטור מקומי', 'Local monitoring')} · Aruba / Alta Labs</option>
         </select>
-        {['paused', 'critical','pinned'].includes(field) ? (
+        {network ? <small>{l('בחרו רק מתגים ונקודות גישה עם אותם פרטי קריאה. ממשקי SNMP קיימים יישמרו.',
+          'Select only switches and APs sharing read credentials. Existing SNMP interfaces are kept.')}</small> :
+        ['paused', 'critical','pinned'].includes(field) ? (
           <select
             required
             disabled={busy}
@@ -1049,6 +1097,7 @@ export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBu
           ))}
         </datalist>
       </div>
+      {network && (!count || ids.length > 0) && <SnmpCredentials l={l}/>}
       {count > 0 && (
         <small role="status">
           {l('עודכנו', 'Updated')} · {count}
@@ -1064,7 +1113,7 @@ export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBu
           {l('סיום', 'Done')}
         </button>
       ) : (
-        <button className="z-primary" disabled={busy || !ids.length || !value.trim()}>
+        <button className="z-primary" disabled={busy || !ready}>
           {l('עדכון התקנים', 'Update devices')} ({ids.length})
         </button>
       )}
@@ -1073,8 +1122,11 @@ export function BulkEditor({ groups, group, l, post, refresh, close, busy, setBu
 }
 
 export function Telemetry({ device, l, admin, stale, post, explain }) {
-  const [protocol, setProtocol] = useState('3');
   const [metrics, setMetrics] = useState(null);
+  const [network, setNetwork] = useState(null);
+  const [setup, setSetup] = useState(false);
+  const [replace, changeCredentials] = useState(false);
+  const [networkError, fail] = useState('');
   const [reload, setReload] = useState(0);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -1085,7 +1137,10 @@ export function Telemetry({ device, l, admin, stale, post, explain }) {
     const read = () =>
       api('/engine/hosts/' + device.id + '/metrics')
         .then((r) => {
-          if (!gone) setMetrics(r.metrics || []);
+          if (!gone) {
+            setMetrics(r.metrics || []);
+            setNetwork(r.network || null);
+          }
         })
         .catch(() => {
           if (!gone) setMetrics(false);
@@ -1124,9 +1179,67 @@ export function Telemetry({ device, l, admin, stale, post, explain }) {
     jitter: l('שונות השהיה במ״ש', 'Jitter ms'),
   };
   const canSetup = admin && device.managed && !stale;
+  const enabled = network && network.state !== 'disabled';
+  const known = device.network_vendor;
+  const state = {
+    pending: l('ממתין לדיווח ראשון. האיסוף מתבצע מדי דקה.', 'Waiting for the first reading. Polling runs every minute.'),
+    unavailable: l('אין נתוני SNMP עדכניים. בדקו תמיכה בדגם, הרשאות וגישה מהרשת המקומית.',
+      'No fresh SNMP readings. Check model support, permissions and LAN connectivity.'),
+    receiving: l('דיווח מקומי אחרון', 'Last local reading'),
+    disabled: l('הניטור האוטומטי כבוי', 'Automatic monitoring is off'),
+  };
   if (stale || (!metrics?.length && !canSetup)) return null;
   return (
     <div className="z-stack">
+      {canSetup && !device.local_host && <div className="z-stack z-network-setup">
+        <div className="z-between">
+          <strong>{l('ניטור מקומי', 'Local monitoring')} · <bdi>{known || 'Aruba / Alta Labs'}</bdi></strong>
+          <button type="button" aria-expanded={setup} disabled={saving || !metrics}
+            onClick={()=>{setSetup(!setup);changeCredentials(false);fail('');}}>
+            {setup ? l('ביטול','Cancel') : enabled ? l('ניהול','Manage') : l('הגדרת ניטור','Set up monitoring')}
+          </button>
+        </div>
+        {network && metrics && <small role="status">{state[network.state]}
+          {network.stamp > 0 && <> · <bdi>{new Date(network.stamp*1000).toLocaleString()}</bdi></>}
+        </small>}
+        {!enabled && device.device_type==='wifi' && <small>
+          {l('אם נקודת הגישה אינה תומכת ב־SNMP, בדקו זמינות וקשרו אותה לפורט של המתג.',
+            'For an AP without SNMP, monitor availability and link it to its switch port.')}
+        </small>}
+        {setup && <form onSubmit={async e=>{
+          e.preventDefault();
+          const form = new FormData(e.currentTarget);
+          setSaving(true);
+          fail('');
+          try {
+            await post('/engine/hosts/'+device.id+'/metrics', {network:replace || !enabled, expected_ip:device.ip,
+              ...(replace ? {replace_credentials:true} : {}), ...credentials(form)});
+            setNetwork({state:enabled && !replace?'disabled':'pending'});
+            setSetup(false);
+            setReload(n=>n+1);
+          } catch (err) {
+            fail(err.message);
+          } finally {
+            setSaving(false);
+          }
+        }}>
+          {enabled && network.owns_interface && <label className="z-checkbox">
+            <input type="checkbox" checked={replace} disabled={saving} onChange={e=>{changeCredentials(e.target.checked);fail('');}}/>
+            {l('עדכון פרטי הגישה ל־SNMP','Update SNMP credentials')}
+          </label>}
+          {replace ? <SnmpCredentials l={l} replace/> : enabled ? <small>{l('הפסקת האיסוף האוטומטי תשאיר את בדיקות הזמינות ואת המדדים הידניים פעילים.',
+            'Stopping automatic collection keeps ping and manual metrics active.')}</small> : <>
+            <small>{l('זיהוי דגם ואיסוף אוטומטי דרך SNMP לקריאה בלבד. פורטים, PoE ורדיו יוצגו לפי תמיכת הציוד.',
+              'Identify the model and collect supported port, PoE and radio readings via read-only SNMP.')}</small>
+            <SnmpCredentials l={l} existing={device.snmp_interface || !!network}/>
+          </>}
+          {networkError && <p className="z-form-error" role="alert">{explain(networkError)}</p>}
+          <button disabled={saving || !metrics || ((!enabled || replace) && (device.identity_changed || device.video_conflict))}>
+            {replace ? l('שמירת פרטי גישה','Save credentials') : enabled ?
+              l('הפסקת איסוף אוטומטי','Stop automatic collection') : l('הפעלת ניטור אוטומטי','Enable automatic monitoring')}
+          </button>
+        </form>}
+      </div>}
       {metrics === false && <small>{l('המדדים אינם זמינים', 'Metrics unavailable')}</small>}
       {!!metrics?.length && (
         <div className="z-telemetry">
@@ -1167,11 +1280,7 @@ export function Telemetry({ device, l, admin, stale, post, explain }) {
                 try {
                   await post('/engine/hosts/' + device.id + '/metrics', {
                     oids,
-                    version: Number(protocol),
-                    community: form.get('community'),
-                    username: form.get('username'),
-                    auth: form.get('auth'),
-                    privacy: form.get('privacy'),
+                    ...credentials(form),
                   });
                   setReload((n) => n + 1);
                   setOpen(false);
@@ -1188,36 +1297,7 @@ export function Telemetry({ device, l, admin, stale, post, explain }) {
                   'Enter vendor OIDs for percentages, Celsius or byte counters. The existing interface is reused.'
                 )}
               </small>
-              <label>
-                {l('לממשק חדש בלבד', 'New interfaces only')}
-                <select value={protocol} onChange={(e) => setProtocol(e.target.value)}>
-                  <option value="3">SNMPv3 · SHA-256 / AES-128</option>
-                  <option value="2">SNMPv2c</option>
-                </select>
-              </label>
-              {protocol === '3' ? (
-                <>
-                  <label>
-                    {l('משתמש לקריאה בלבד', 'Read-only user')}
-                    <input name="username" autoComplete="off" />
-                  </label>
-                  <div className="z-pair">
-                    <label>
-                      {l('סיסמת אימות', 'Authentication passphrase')}
-                      <input type="password" name="auth" autoComplete="new-password" />
-                    </label>
-                    <label>
-                      {l('סיסמת הצפנה', 'Privacy passphrase')}
-                      <input type="password" name="privacy" autoComplete="new-password" />
-                    </label>
-                  </div>
-                </>
-              ) : (
-                <label>
-                  {l('קהילה לקריאה בלבד לממשק SNMPv2c חדש', 'Read-only community for a new SNMPv2c interface')}
-                  <input name="community" type="password" autoComplete="new-password" maxLength="128" />
-                </label>
-              )}
+              <SnmpCredentials l={l} existing={device.snmp_interface}/>
               <details open>
                 <summary>{l('מדדי מערכת ותעבורה', 'System and traffic')}</summary>
                 <div className="z-pair">

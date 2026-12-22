@@ -12,6 +12,7 @@ from .device_identity import equipment_links, mac_address, neighbors, resolve
 from .video_inventory import enrich_video, load
 from .guard_catalog import FIELDS, PROFILES, LEARN, POLICY, SOURCES, classify
 from .guard_sites import Sources, init_sites, invalid, short
+from .network_monitor import KEYS as NETWORK_KEYS, TTL as NETWORK_TTL
 from .zabbix import EngineError
 
 
@@ -80,10 +81,13 @@ class Guard(Sources):
             raise EngineError('host_not_found')
         settings = self.validate_profile(data)
         with closing(self.core.db()) as db, db:
+            previous = self._profiles(db, self.source).get(host, {})
             db.execute(
                 'INSERT OR REPLACE INTO guard_profiles VALUES(?,?,?)',
                 (self.source, host, json.dumps(settings)),
             )
+        if previous.get('required_ports') and not settings.get('required_ports'):
+            self.stop_network(host, 'ports_down')
         return settings
 
     @staticmethod
@@ -98,7 +102,14 @@ class Guard(Sources):
             if key not in FIELDS or FIELDS[key]['rule'] == 'event' or FIELDS[key]['unit'] == 'bool':
                 invalid()
             validate(key, value)
-        return {'kind': kind, 'limits': limits, 'firmware': short(data.get('firmware', ''))}
+        settings = {'kind': kind, 'limits': limits, 'firmware': short(data.get('firmware', ''))}
+        ports = data.get('required_ports', [])
+        if not isinstance(ports, list) or len(ports) > 256 or any(
+                not isinstance(p, str) or not p.strip() or len(p) > 128 for p in ports):
+            invalid()
+        if kind == 'switch' and ports:
+            settings['required_ports'] = list(dict.fromkeys(p.strip() for p in ports))
+        return settings
 
     def pending_moves(self):
         with closing(self.core.db()) as db:
@@ -172,7 +183,8 @@ class Guard(Sources):
             if row['code'] == 'ip_changed':
                 event.update(old_ip=row['old_ip'], new_ip=row['new_ip'])
             if field and field['rule'] != 'event' and not row['code'].startswith('missing.'):
-                event['reading_stale'] = not 0 <= now - row['updated'] <= field['ttl']
+                ttl = NETWORK_TTL if row['origin'] == 'network' else field['ttl']
+                event['reading_stale'] = not 0 <= now - row['updated'] <= ttl
                 if not snapshot.get('stale') and not event['reading_stale']:
                     event['reading'] = {'value':row['value'], 'limit':row['threshold'],
                                         'unit':field['unit'], 'stamp':row['updated']}
@@ -203,6 +215,13 @@ class Guard(Sources):
             if not switch or switch['status'] != 'online' or d.get('parent') != switch['id']:
                 continue
             port = ports.get((switch['id'], switch['port']))
+            if not port:
+                reading = self.engine.network.report(hosts[switch['id']], now)
+                for item in reading.get('ports', []):
+                    if item['port'] == switch['port']:
+                        port = {'up': bool(item['up']), 'watts': item['watts'], 'errors': item['errors'],
+                                'stamp': reading['port_stamp']}
+                        break
             if port:
                 event['uplink'] = {**switch, **port}
 
@@ -333,7 +352,7 @@ class Guard(Sources):
         if snapshot.get('stale'):
             raise EngineError('engine_unavailable')
         now, source, rules = now or int(time.time()), self.source, self.desk.rules()
-        allowed = FIELDS if origin == 'zabbix' else SOURCES.get(origin, [])
+        allowed = FIELDS if origin in ('zabbix', 'network') and not key else SOURCES.get(origin, [])
         if not allowed or not isinstance(rows, list) or not 1 <= len(rows) <= 500:
             invalid()
         by_ip = {}
@@ -429,10 +448,11 @@ class Guard(Sources):
                 if (
                     old
                     and old['origin'] != origin
+                    and old['origin'] != 'network'
                     and now - old['stamp'] < field['ttl']
                     and field['rule'] != 'event'
                 ):
-                    if origin == 'zabbix':
+                    if origin in ('zabbix', 'network'):
                         continue
                     raise EngineError('source_conflict')
                 if old and old['origin'] != origin and field['rule'] != 'event':
@@ -659,7 +679,9 @@ class Guard(Sources):
                     )
             moved, learned = self._addresses(db, source, known, rows, now, rules)
             for device in known.values():
-                d = enrich_video(resolve(device, self.core, rows, hints, learned), catalog)
+                d = self.engine.network.enrich(enrich_video(resolve(device, self.core, rows, hints, learned), catalog))
+                if d.get('identity_changed'):
+                    device['identity_changed'] = True
                 if (
                     d.get('firmware')
                     and d['mac']
@@ -722,6 +744,10 @@ class Guard(Sources):
                     notify=rules['enabled'],
                 )
 
+    def network_limits(self):
+        with closing(self.core.db()) as db:
+            return {host:profile.get('limits', {}) for host,profile in self._profiles(db, self.source).items()}
+
     def dashboard(self, snapshot, now=None, details=True):
         now, source = now or int(time.time()), self.source
         latest = defaultdict(dict)
@@ -768,9 +794,10 @@ class Guard(Sources):
             host = d['id']
             profile = profiles.get(host, {})
             kind = profile.get('kind') or ('server' if d.get('local_host') else '') or (
-                d.get('device_type') if d.get('device_type') in ('camera', 'recorder') else classify(d)
+                d.get('device_type') if d.get('device_type') in ('camera', 'recorder', 'wifi', 'switch') else classify(d)
             )
             unavailable = snapshot.get('stale') or d['status'] in ('paused', 'maintenance')
+            network = self.engine.network.report(d, now) if details and not unavailable else {}
             status = (
                 None if unavailable or d['status'] not in ('online', 'offline') else d['status'] == 'online'
             )
@@ -783,7 +810,8 @@ class Guard(Sources):
                     continue
                 item = latest[host].get(metric)
                 limit = profile.get('limits', {}).get(metric, field['limit'])
-                fresh = item and not unavailable and 0 <= now - item['stamp'] <= field['ttl']
+                ttl = NETWORK_TTL if item and item['origin'] == 'network' else field['ttl']
+                fresh = item and not unavailable and 0 <= now - item['stamp'] <= ttl
                 value = item['reading'] if fresh else None
                 passed = (
                     None
@@ -816,7 +844,10 @@ class Guard(Sources):
                     'limits': profile.get('limits', {}),
                     'checks': checks,
                     **({'video_status': video_status(kind, checks, unavailable)} if group == 'video' else {}),
-                    'ports': ports.get(host, []) if not unavailable and details else [],
+                    'ports': ports.get(host, network.get('ports', [])) if not unavailable and details else [],
+                    'required_ports': profile.get('required_ports', []) if details else [],
+                    'radios': network.get('radios', []),
+                    'poe_capacity': network.get('capacity'),
                 }
             )
         for score in scores.values():
@@ -833,21 +864,46 @@ class Guard(Sources):
             'updated': now,
         }
 
+    def stop_network(self, host, metric=None):
+        """Retire only automatically collected measurements, keeping history and manual checks."""
+        source, now = self.source, int(time.time())
+        with closing(self.core.db()) as db, db:
+            db.execute("""DELETE FROM guard_latest WHERE source=? AND host=? AND origin='network'
+                          AND (? IS NULL OR metric=?)""", (source, host, metric, metric))
+            for row in db.execute("""SELECT * FROM guard_cases WHERE source=? AND host=? AND origin='network'
+                                    AND closed IS NULL""", (source, host)):
+                if not metric or row['code'].split('.')[-1] == metric:
+                    db.execute('UPDATE guard_cases SET closed=? WHERE id=?', (now, row['id']))
+                    self.desk.record(db, source, 'guard-' + str(row['id']), now, 'closed', detail='SNMP monitoring stopped')
+
     def poll(self, snapshot, now):
-        # Only existing Zabbix checks provisioned for this workspace. No discovery probes.
-        managed = [d['id'] for d in snapshot['devices'] if d.get('managed')]
+        # Only checks provisioned for managed devices. No credential discovery or subnet polling.
+        devices = {d['id']:d for d in snapshot['devices'] if d.get('managed')}
+        network = self.engine.network
+        generation = network.generation
+        walks, manual = defaultdict(list), defaultdict(set)
         keys = {'homeii.snmp.' + k: k for k, f in FIELDS.items() if f['rule'] != 'event'}
-        for i in range(0, len(managed), 400):
+        # Table values can be large. Keep normal inventory batches and bound SNMP batches.
+        batches = []
+        for snmp, size in ((False, 400), (True, 16)):
+            ids = [host for host,d in devices.items() if bool(d.get('snmp_interface')) == snmp]
+            batches.extend(ids[n:n+size] for n in range(0,len(ids),size))
+        for batch in batches:
             items = self.engine.client().call(
                 'item.get',
                 {
-                    'hostids': managed[i : i + 400],
+                    'hostids': batch,
                     'output': ['hostid', 'key_', 'lastclock', 'lastvalue', 'state'],
-                    'filter': {'key_': list(keys), 'status': 0},
+                    'filter': {'key_': [*keys, *NETWORK_KEYS], 'status': 0},
                 },
             )
             rows = []
             for item in items:
+                if item.get('key_') in NETWORK_KEYS:
+                    walks[item['hostid']].append(item)
+                    continue
+                if item.get('key_') in keys:
+                    manual[item['hostid']].add(keys[item['key_']])
                 if item.get('state') != '0' or item.get('key_') not in keys:
                     continue
                 stamp = int(item['lastclock'])
@@ -861,6 +917,15 @@ class Guard(Sources):
                     rows.append({'id': item['hostid'], 'stamp': stamp, 'values': {metric: value}})
             for n in range(0, len(rows), 500):
                 self.ingest('zabbix', rows[n : n + 500], snapshot, now)
+        if walks or network.reports:
+            with self.engine.lock:
+                if network is not self.engine.network or network.generation != generation:
+                    return
+                with closing(self.core.db()) as db:
+                    profiles = self._profiles(db, self.source)
+                rows = network.refresh(devices, walks, now, profiles, manual)
+                for n in range(0, len(rows), 250):
+                    self.ingest('network', rows[n : n + 250], snapshot, now)
 
     def run(self, stop):
         next_discovery = 0

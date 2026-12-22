@@ -15,6 +15,7 @@ import {
 import { api } from './api';
 import { Pager, Switcher, serviceTitle } from './NetworkViews';
 import Connections from './GuardConnections';
+import NetworkOverview from './NetworkOverview';
 import './guard.css';
 
 const kinds = {
@@ -72,6 +73,15 @@ function useData(path, reload) {
     };
   }, [path, reload]);
   return [data?.path === path ? data.result : null, error];
+}
+
+export function NetworkDashboard({ l, reload, stale, onDevice }) {
+  const [data, error] = useData('/engine/network-overview', reload);
+  if (error || stale) return <div className="z-warning" role="alert">
+    {l('אין תמונת רשת עדכנית. בדקו את החיבור למנוע הניטור.', 'Network readings unavailable. Check the monitoring engine.')}
+  </div>;
+  if (!data) return <p>{l('טוען נתוני רשת…','Loading network readings…')}</p>;
+  return <NetworkOverview {...{data,l,onDevice}}/>;
 }
 
 function Scores({ data, l, onSelect, selection, canAcknowledge }) {
@@ -418,18 +428,23 @@ function Trend({ host, metric, l, field }) {
   );
 }
 
-function SwitchPorts({ports, l}) {
+function SwitchPorts({ports, l, capacity}) {
   const [page, go] = useState(1);
   const [selected, choose] = useState('');
   const [issues, filter] = useState(false);
-  const problem = p => (p.required && !p.up) || p.errors>0;
+  const problem = p => (p.required && !p.up) || p.errors>0 || [4,6].includes(p.poe_state);
+  const total = ports.every(p=>p.watts!=null) ? ports.reduce((s,p)=>s+p.watts,0) : null;
+  const power = [null, l('כבוי','Disabled'), l('מחפש','Searching'), l('מספק מתח','Delivering power'),
+    l('תקלה','Fault'), l('מצב בדיקה','Test'), l('תקלה אחרת','Other fault')];
   const rows = issues ? ports.filter(problem) : ports;
   const current = Math.min(page, Math.max(1, Math.ceil(rows.length/16)));
   const visible = rows.slice((current-1)*16,current*16);
   const port = visible.find(p=>p.port===selected) || visible.find(problem) || visible[0];
   return <section className="z-stack g-port-panel">
     <div className="z-between">
-      <strong>{l('פורטים','Ports')} · {ports.filter(p=>p.up).length}/{ports.length} · <bdi>{fmt(ports.reduce((s,p)=>s+p.watts,0))} W</bdi></strong>
+      <strong>{l('פורטים','Ports')} · <bdi>{ports.filter(p=>p.up).length}/{ports.length}</bdi>
+        {total!=null && <> · <bdi>{fmt(total)} W</bdi></>}
+        {capacity!=null && <> · {l('תקציב','Budget')} <bdi>{fmt(capacity)} W</bdi></>}</strong>
       <button aria-pressed={issues} onClick={()=>{filter(!issues);go(1);}}>{l('חריגים','Issues')} · {ports.filter(problem).length}</button>
     </div>
     <div className="g-port-grid">
@@ -439,9 +454,15 @@ function SwitchPorts({ports, l}) {
       </button>)}
     </div>
     {port && <div className="z-copy">
-      <small><bdi>{port.port} · {port.up?'UP':'DOWN'} · {fmt(port.watts)} W</bdi> · {l('שגיאות לדקה','Errors/min')} {port.errors}
+      <small><bdi>{port.port} · {port.up?'UP':'DOWN'}</bdi>
+        {port.alias && <> · <bdi>{port.alias}</bdi></>}
+        {port.peer && <> · LLDP <bdi>{port.peer}</bdi></>}
         {port.required && l(' · נדרש',' · Required')}</small>
-      {port.load!=null && <small dir="ltr">↓ {fmt(port.in_bps)} bps · ↑ {fmt(port.out_bps)} bps · {port.load}%</small>}
+      <small>{port.speed_bps!=null && <><bdi>{fmt(port.speed_bps)} bps</bdi> · </>}
+        {l('שגיאות לדקה','Errors/min')} {fmt(port.errors)}
+        {port.poe_state && <> · PoE {power[port.poe_state]}</>}
+        {port.watts!=null && <> · <bdi>{fmt(port.watts)} W</bdi></>}</small>
+      {port.in_bps!=null && <small dir="ltr">↓ {fmt(port.in_bps)} bps · ↑ {fmt(port.out_bps)} bps {port.load!=null && '· '+port.load+'%'}</small>}
     </div>}
     <Pager l={l} page={current} size={16} total={rows.length} onChange={go}/>
   </section>;
@@ -456,6 +477,7 @@ function Checks({ d, l, data, time, keys, admin, post, busy, act, compact = fals
     (k) => d.checks[k]?.value != null || d.checks[k]?.stamp || d.checks[k]?.passed === false
   );
   const missing = fields.length - present.length;
+  const unknownPorts = d.ports?.length ? (d.required_ports || []).filter(name=>!d.ports.some(p=>p.port===name)) : [];
   return (
     <div className="z-stack">
       {compact && missing > 0 && (
@@ -513,7 +535,19 @@ function Checks({ d, l, data, time, keys, admin, post, busy, act, compact = fals
           {d.checks[metric].stamp > 0 && <Trend host={d.id} metric={metric} {...{ l }} field={data.fields[metric]} />}
         </div>
       )}
-      {d.ports?.length > 0 && <SwitchPorts ports={d.ports} l={l}/>}
+      {d.ports?.length > 0 && <SwitchPorts ports={d.ports} capacity={d.poe_capacity} l={l}/>}
+      {unknownPorts.length > 0 && <small className="z-warning">
+        {l('פורטים נדרשים שלא נמצאו','Required ports not found')} · <bdi>{unknownPorts.join(', ')}</bdi>
+      </small>}
+      {d.radios?.length > 0 && <section className="z-stack g-port-panel">
+        <strong>{l('רדיו אלחוטי','Wireless radios')}</strong>
+        {d.radios.map(r=><div className="z-between" key={r.radio}>
+          <bdi>{r.band ? r.band+' GHz' : l('רדיו','Radio')+' '+r.radio}</bdi>
+          <small>{l('ערוץ','Channel')} <bdi>{r.channel || '—'}</bdi></small>
+          <small>{l('לקוחות','Clients')} {r.clients ?? '—'}</small>
+          <small>{l('ניצול ערוץ','Channel utilization')} <bdi>{r.load==null?'—':r.load+'%'}</bdi></small>
+        </div>)}
+      </section>}
       {d.firmware && (
         <small>
           {l('קושחה מדווחת על ידי המתקין', 'Installer supplied firmware')} · <bdi>{d.firmware}</bdi>
@@ -528,9 +562,11 @@ function Checks({ d, l, data, time, keys, admin, post, busy, act, compact = fals
               ev.preventDefault();
               const form = new FormData(ev.currentTarget);
               const limits = {};
-              for (const [key, v] of form) if (key !== 'firmware' && v !== '') limits[key] = Number(v);
+              for (const [key, v] of form) if (data.fields[key] && v !== '') limits[key] = Number(v);
+              const required = form.get('required_ports')?.split(',').map(v=>v.trim()).filter(Boolean);
               act(
-                () => post('/engine/guard/profile/' + d.id, { kind, firmware: form.get('firmware'), limits }),
+                () => post('/engine/guard/profile/' + d.id, { kind, firmware: form.get('firmware'), limits,
+                  ...(required ? {required_ports: required} : {}) }),
                 l('הפרופיל נשמר', 'Profile saved')
               );
             }}
@@ -549,6 +585,13 @@ function Checks({ d, l, data, time, keys, admin, post, busy, act, compact = fals
               {l('גרסת קושחה', 'Firmware version')}
               <input dir="ltr" name="firmware" defaultValue={d.firmware || ''} maxLength={80} />
             </label>
+            {kind==='switch' && <label>
+              {l('פורטים נדרשים ב־SNMP המקומי', 'Required local SNMP ports')}
+              <input name="required_ports" dir="ltr" defaultValue={(d.required_ports||[]).join(', ')}
+                placeholder={d.ports?.slice(0,3).map(p=>p.port).join(', ') || '1, 2, 8'}/>
+              <small>{l('שמות מדויקים מופרדים בפסיקים. התרעה תופעל רק על פורט שנבחר ונמדד כמנותק.',
+                'Enter exact names separated by commas. Only selected ports measured down trigger alerts.')}</small>
+            </label>}
             <small>
               {l(
                 'שדה ריק משתמש בברירת המחדל. ספים נבדקים בדיווח הבא.',

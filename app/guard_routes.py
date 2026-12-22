@@ -55,7 +55,8 @@ def register_guard(app, core, require_role):
         snapshot = discovery_identity(snapshot, core, g.engine.identities.current(), g.learned_addresses())
         catalog = load(g.engine, g.source)
         signals = g.engine.video.snapshot()[0]
-        snapshot['devices'] = [enrich_video(d, catalog, signals) for d in snapshot['devices']]
+        snapshot['devices'] = [g.engine.network.enrich(enrich_video(d, catalog, signals), snapshot.get('stale'))
+                               for d in snapshot['devices']]
         report = g.dashboard(snapshot, details=can_review(user))
         if host:
             return {field: report[field] for field in ('devices', 'profiles', 'fields', 'stale')}
