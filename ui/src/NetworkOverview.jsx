@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { Pager } from './NetworkViews';
 import NetworkMap, { band, countRadio, display, keyOf, radioKey, rate, sumPorts, clientName } from './NetworkMap';
+import NetworkPower from './NetworkPower';
 import './network-overview.css';
 
 const weak = w => w.weak === true;
@@ -158,7 +159,7 @@ function ClientTable({rows, l, names, scope, scopes, inspect, filter, setFilter,
   </section>;
 }
 
-export default function NetworkOverview({data,l,onDevice}) {
+export default function NetworkOverview({data,l,onDevice,refresh}) {
   const [switchId,setSwitch]=useState('');
   const [scope,select]=useState('');
   const [page,go]=useState(1);
@@ -172,6 +173,8 @@ export default function NetworkOverview({data,l,onDevice}) {
   const switches=devices.filter(d=>d.kind==='switch');
   const aps=devices.filter(d=>d.kind==='wifi');
   const main=switches.find(d=>d.id===switchId)||switches[0];
+  const power=main?.poe_model || main?.poe_w!=null || main?.ports.some(p=>p.watts!=null);
+  const visibleView=view==='poe' && !power?'map':view;
   const names=new Map(devices.map(d=>[d.id,d.name]));
   const known=new Map(devices.filter(d=>d.mac).map(d=>[d.mac,d]));
   const rows=(data.clients||[]).map(c=>({...c,equipment:known.get(c.mac)}));
@@ -225,6 +228,8 @@ export default function NetworkOverview({data,l,onDevice}) {
       add(warnings,l('טמפרטורה גבוהה','High temperature')+' · '+d.temperature+'°C');
     if(d.capacity>0 && d.poe_w!=null && d.limits?.poe!=null && 100*d.poe_w/d.capacity>d.limits.poe)
       add(warnings,l('ניצול PoE גבוה','High PoE usage'));
+    if(d.poe_status && d.poe_status!=='ok')
+      add(warnings,d.poe_status==='partial'?l('מדידת PoE חלקית','Partial PoE reading'):l('בדיקת PoE נכשלה','PoE check failed'));
     for (const p of d.ports) {
       if(p.required && !p.up) add(faults,l('קישור נדרש מנותק','Required link down'),p);
       if([4,6].includes(p.poe_state)) add(faults,l('תקלת PoE','PoE fault'),p);
@@ -239,11 +244,12 @@ export default function NetworkOverview({data,l,onDevice}) {
   if(!devices.length) return <section className="hnm-lan"><h1>{l('תמונת מצב רשת','Network overview')}</h1>
     <p>{l('כדי להציג נתונים, הוסיפו מתג או נקודת גישה והפעילו ניטור מקומי בכרטיס ההתקן.','Add a switch or access point and enable local monitoring on its device card.')}</p></section>;
   const tabs=[['map',l('מפת רשת','Map')],['traffic',l('תעבורה','Traffic')],['clients',l('חיבורים','Connections'),rows.length],['alerts',l('התראות','Alerts'),marked]];
+  if(power) tabs.splice(2,0,['poe','PoE']);
   const Arrow=l(true,false)?ArrowLeft:ArrowRight;
   return <div className="hnm-lan" ref={root}>
     <div className="nm-bar">
       <nav className="nm-nav" aria-label={l('תצוגת רשת','Network view')}>
-        {tabs.map(([id,label,count])=><button key={id} data-view={id} aria-label={count==null?label:label+' '+count} aria-pressed={view===id}
+        {tabs.map(([id,label,count])=><button key={id} data-view={id} aria-label={count==null?label:label+' '+count} aria-pressed={visibleView===id}
           onClick={()=>id==='clients'?choose():navigate(id)}>
           {label}{count!=null && <b className={id==='alerts' && marked?(faults.length?'hnm-bad':'hnm-weak'):''}>{count}</b>}
         </button>)}
@@ -254,11 +260,12 @@ export default function NetworkOverview({data,l,onDevice}) {
         {data.captured && <bdi dir="ltr">{new Date(data.stamp*1000).toLocaleDateString('en-GB')}</bdi>}
       </div>
     </div>
-    {switches.length>1 && (view==='map'||view==='traffic') &&
+    {switches.length>1 && (view==='map'||view==='traffic'||view==='poe') &&
       <select className="nm-switch" aria-label={l('מתג','Switch')} value={main.id} onChange={e=>{setSwitch(e.target.value);setCurrent({});}}>
         {switches.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}
       </select>}
-    {view==='map' && <NetworkMap {...{main,aps,rows,byPort,current,pick,choose,l,onDevice,navigate,interval:data.interval}}/>}
+    {visibleView==='map' && <NetworkMap {...{main,aps,rows,byPort,current,pick,choose,l,onDevice,navigate,interval:data.interval}}/>}
+    {visibleView==='poe' && <NetworkPower key={main.id+'-'+main.ip} device={main} {...{l,byPort,pick,refresh}}/>}
     {view==='alerts' && <section className="nm-alerts">
       <div className="z-between"><h2>{l('תקלות והתראות','Faults and alerts')}</h2>
         <small>{faults.length} {l('תקלות','faults')} · {warnings.length+weakRows.length} {l('התראות','warnings')}</small></div>

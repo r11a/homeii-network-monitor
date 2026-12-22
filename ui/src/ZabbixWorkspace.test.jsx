@@ -969,6 +969,42 @@ it('filters observed paths and weak stations without treating unused ports as fa
   expect(screen.queryByText('Printer')).toBeNull();
 });
 
+it('shows Alta PoE output by physical port, verifies the host and keeps the existing port name',async()=>{
+  const original=api.getMockImplementation();
+  const path='/engine/hosts/42/alta-poe';
+  const device={id:'42',name:'Core switch',kind:'switch',ip:'10.0.0.2',stamp:1,poe_model:'S8-POE',
+    poe_count:4,capacity:60,radios:[],ports:Array.from({length:8},(_,i)=>({port:i===1?'Entry':'Port '+(i+1),slot:i+1,
+      poe_slot:i<4?i+1:null,up:i<3?1:0,watts:null}))};
+  const config={state:'ready',fingerprint:'SHA256:test',public_key:'ssh-ed25519 example'};
+  let ready=false,active=false;
+  api.mockImplementation(async(p,opts)=>{
+    if(p==='/engine/network-overview') return {equipment:[active?{...device,poe_w:17.5,poe_status:'ok',
+      ports:device.ports.map((v,i)=>({...v,watts:[8,2.5,7,0][i]??null}))}:device],clients:[]};
+    if(p===path){
+      const {action}=JSON.parse(opts.body);
+      if(action==='prepare') ready=true;
+      if(action==='enable') active=true;
+      return active?{...config,state:'enabled'}:ready?config:{state:'new'};
+    }
+    return original(p,opts);
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Network'}));
+  fireEvent.click(await screen.findByRole('button',{name:'PoE'}));
+  expect(screen.queryByText('0 W')).toBeNull();
+  fireEvent.click(await screen.findByText('Prepare SSH key'));
+  expect((await screen.findByLabelText('Public key')).value).toBe(config.public_key);
+  fireEvent.click(screen.getByText('Verify and enable'));
+  expect(await screen.findByText('17.5 W')).toBeTruthy();
+  expect(screen.getByText('42.5 W')).toBeTruthy();
+  expect(screen.getByText('0 W')).toBeTruthy();
+  expect(screen.queryByText('Port 5')).toBeNull();
+  expect(api).toHaveBeenCalledWith(path,{method:'POST',body:JSON.stringify({
+    action:'enable',expected_ip:device.ip,fingerprint:config.fingerprint})});
+  fireEvent.click(screen.getByRole('button',{name:/Entry.*2\.5 W/}));
+  expect(screen.getByText('2.5 W')).toBeTruthy();
+});
+
 it('shows reported PoE, load and required link failures without a long port list',async()=>{
   const original=api.getMockImplementation();
   api.mockImplementation(async(path,opts)=>path==='/engine/guard?host=42'?{

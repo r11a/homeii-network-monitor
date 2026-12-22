@@ -13,6 +13,7 @@ from .video_inventory import enrich_video, load
 from .guard_catalog import FIELDS, PROFILES, LEARN, POLICY, SOURCES, classify
 from .guard_sites import Sources, init_sites, invalid, short
 from .network_monitor import KEYS as NETWORK_KEYS, TTL as NETWORK_TTL
+from . import alta_poe
 from .zabbix import EngineError
 
 
@@ -918,12 +919,22 @@ class Guard(Sources):
             for n in range(0, len(rows), 500):
                 self.ingest('zabbix', rows[n : n + 500], snapshot, now)
         if walks or network.reports:
+            # Do SSH I/O outside the inventory lock. Never connect to new discoveries.
+            power = {}
+            for host in walks:
+                if host in devices:
+                    d = devices[host]
+                    reading = alta_poe.poll(self.engine, self.source, d, network.report(d, now))
+                    if reading:
+                        power[host] = reading
+            if power:
+                now = max(now, max(p.get('stamp', now) for p in power.values()))
             with self.engine.lock:
                 if network is not self.engine.network or network.generation != generation:
                     return
                 with closing(self.core.db()) as db:
                     profiles = self._profiles(db, self.source)
-                rows = network.refresh(devices, walks, now, profiles, manual)
+                rows = network.refresh(devices, walks, now, profiles, manual, power)
                 for n in range(0, len(rows), 250):
                     self.ingest('network', rows[n : n + 250], snapshot, now)
 

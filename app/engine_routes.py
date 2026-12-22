@@ -459,6 +459,36 @@ def register_engine_routes(app, core, require_role):
     @app.get('/api/engine/hosts/{hostid}/metrics')
     def read_metrics(hostid: str): return metrics(current(), hostid)
 
+    @app.post('/api/engine/hosts/{hostid}/alta-poe')
+    async def alta_power(hostid: str, request: Request):
+        from . import alta_poe
+        require_role(request, 'admin')
+        data = await body(request)
+
+        def setup():
+            target = current()
+            snapshot = target.snapshot()
+            if snapshot.get('stale'):
+                raise EngineError('engine_unavailable')
+            host = next((d for d in snapshot['devices'] if d['id'] == hostid), None)
+            if not host:
+                raise EngineError('host_not_found')
+            device = enrich({'devices':[host]})['devices'][0]
+            network = target.network
+            report = network.report(device, int(time.time()))
+            model = report.get('poe_model')
+            result = alta_poe.configure(target, desk_for(core).source, device, model, data)
+            if 'reading' in result or (data.get('action') == 'disable' and 'error' not in result):
+                with target.lock:
+                    fresh = network.report(device, int(time.time()))
+                    if network is target.network and fresh.get('poe_model') == model:
+                        network.generation += 1
+                        updated = {**fresh, 'ports':[dict(p) for p in fresh['ports']]}
+                        alta_poe.merge(updated, result.get('reading'))
+                        network.reports[hostid, device['ip']] = updated
+            return JSONResponse(result, headers={'Cache-Control':'no-store'})
+        return await run_in_threadpool(setup)
+
     @app.post('/api/engine/hosts/{hostid}/metrics')
     async def add_metrics(hostid: str, request: Request):
         data = await body(request)

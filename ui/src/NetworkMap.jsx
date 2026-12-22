@@ -127,7 +127,7 @@ function Inspector({main,ap,port,client,connections,select,show,l,onDevice,clear
       <div className="nm-lines">
         <Metric label={l('ניצול קישור','Link utilization')} value={port.load==null?'—':port.load+'%'}/>
         <Metric label={l('שגיאות בדקה','Errors per minute')} value={display(port.errors)}/>
-        <Metric label="PoE" value={port.watts==null?'—':port.watts+' W'}/>
+        <Metric label="PoE" value={port.watts!=null?port.watts+' W':main.poe_count && port.slot>main.poe_count?l('ללא PoE','No PoE'):l('ללא מדידה','No reading')}/>
         <Metric label={l('כתובות שנצפו','Observed addresses')} value={count}/>
       </div>
       <div className="nm-peers">{[...connections].sort((a,b)=>Number(!!b.equipment)-Number(!!a.equipment)).slice(0,3).map(c=>
@@ -144,7 +144,9 @@ function Inspector({main,ap,port,client,connections,select,show,l,onDevice,clear
         <Metric label={l('פורטים פעילים','Active ports')} value={source.ports.length?source.ports.filter(p=>p.up).length+' / '+source.ports.length:'—'}/>
         <Metric label={l('כתובות דרך המתג','Addresses via switch')} value={count||'—'}/>
         <Metric label={l('גרסת קושחה','Firmware')} value={source.firmware}/>
-        <Metric label="PoE" value={source.poe_w==null?l('לא דווח','Unavailable'):source.poe_w+' W'}/>
+        {source.poe_model ? <button className="nm-metric nm-power-link" onClick={()=>navigate('poe')}>
+          <small>PoE</small><bdi dir="ltr">{source.poe_w!=null?source.poe_w+' / '+source.capacity+' W':l('פרטי הספק','Power details')} <Arrow size={14}/></bdi>
+        </button>:<Metric label="PoE" value={source.poe_w==null?l('לא דווח','Unavailable'):source.poe_w+' W'}/>}
       </div>
     </>}
     <div className="nm-actions">

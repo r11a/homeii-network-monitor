@@ -122,6 +122,45 @@ def test_alta_s8_excludes_management_from_front_panel_and_totals():
     assert samples[960]['in']==64 and samples[960]['out']==128 and samples[960]['ports_down']==1
     assert samples[960]['temperature']==42 and 'poe_w' not in samples[960]
     assert all(p['watts'] is None for p in report['ports'])
+    assert [p.get('poe_slot') for p in report['ports']] == [1,2,3,4,None,None,None,None]
+    assert report['capacity']==60 and report['poe_w'] is None
+
+
+@pytest.mark.parametrize('text,expected', [
+    ('Power Consumption: 6123 mW', 6.123), ('Consumption (mW): 2000', 2),
+    ('Voltage=54V Current=110mA', 5.94), ('Consumption: 0.000 W', 0),
+    ('Power limit: 30 W', None), ('Enabled=1', None), ('Consumption=8700', None),
+    ('Voltage: 52 V', None), ('Power: 300 W', None), ('Power: -2W', None),
+])
+def test_alta_power_requires_electrical_measurements(text, expected):
+    from app.alta_poe import watts
+    assert watts(text)==expected
+
+
+def test_alta_ssh_fixed_slot_reads_and_pinned_identity(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app import alta_poe
+    calls=[]
+    def run(argv,timeout):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stdout=''.join(
+            f'HOMEII_POE_PORT_{i}\nConsumption: {n} mW\n' for i,n in enumerate((7000,2000,8000,0))))
+    monkeypatch.setattr(alta_poe,'_run',run)
+    result=alta_poe._read(tmp_path,'10.0.0.1','S8-POE')
+    assert result['watts']==[7,2,8,0] and result['state']=='ok'
+    args,=calls
+    assert 'StrictHostKeyChecking=yes' in args and 'IdentityAgent=none' in args
+    assert 'PreferredAuthentications=publickey' in args and args[-2]=='root@10.0.0.1'
+    assert [line for line in args[-1].splitlines() if line.startswith('poe ')]==[f'poe -p {i}' for i in range(4)]
+    assert alta_poe.parse('HOMEII_POE_PORT_1\nPower: 1W',4)==[None]*4
+    report={'poe_model':'S8-POE','poe_w':None,'ports':[{'port':'Desk','poe_slot':2,'watts':None}]}
+    assert alta_poe.merge(report,result)=={'poe_w':17,'poe':28.33}
+    assert report['ports'][0]['watts']==2
+    result.update(watts=[1,0,None,2],state='partial')
+    assert not alta_poe.merge(report,result) and report['poe_w'] is None
+    assert report['ports'][0]['watts']==0
+    assert not alta_poe.merge(report,{'state':'denied'})
+    assert report['ports'][0]['watts'] is None and report['poe_w'] is None
 
 
 def test_switch_rates_poe_and_counter_discontinuity():

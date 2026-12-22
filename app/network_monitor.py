@@ -9,6 +9,7 @@ import time
 from .device_identity import clean, local_lookups, mac_address, reverse_name
 from .guard_catalog import FIELDS
 from .network_identity import brand, enrich_network, identify
+from . import alta_poe
 
 
 PREFIX = 'homeii.network.'
@@ -177,6 +178,8 @@ def interfaces(tables, stamps, previous, required, alta_ap, alta_switch=False):
         p = {'port': name, 'alias': clean(ext.get('alias')), 'up': int(state == 1), 'required': name in required,
              'errors': round(sum(errors), 2) if None not in errors else None, 'watts': None,
              'speed_bps': speed or None}
+        if alta_switch and 10001 <= int(idx) <= 10048:
+            p['slot'] = int(idx) - 10000
         if None not in rates and (not speed or max(rates) <= speed):
             p.update(in_bps=rates[0], out_bps=rates[1])
             if speed:
@@ -363,6 +366,15 @@ def decode(device, items, now, previous, required):
               'poe_w':samples.get(stamps.get('power'),{}).get('poe_w'),
               'ports': ports, 'port_stamp': stamps.get('interfaces'), 'radios': radios, 'capacity': capacity,
               'stamp': max(stamps.values(), default=0), 'expires': min(stamps.values(), default=now) + TTL}
+    # A product label entered by a user must never enable SSH. Require a live sysDescr.
+    match = re.match(r'(?i)^Alta(?: Labs)?\s+(S\d+-POE)\b', clean(system.get('description')))
+    if match and match[1].upper() in alta_poe.MODELS and kind == 'switch':
+        model = match[1].upper()
+        count, budget = alta_poe.MODELS[model]
+        report.update(poe_model=model, poe_count=count, capacity=capacity or budget)
+        for p in ports:
+            if 1 <= p.get('slot', 0) <= count:
+                p['poe_slot'] = p['slot']
     return report, counters, links, samples
 
 
@@ -399,6 +411,8 @@ def network_overview(devices, monitor, now, labels, vendor, limits=None):
         item.update(kind=kind, firmware=r.get('firmware') or d.get('firmware',''), stamp=r.get('stamp'),
                     ports=r.get('ports',[]), radios=r.get('radios',[]), temperature=r.get('temperature'),
                     capacity=r.get('capacity'), poe_w=r.get('poe_w'))
+        if alta_poe.eligible(d, r.get('poe_model')):
+            item.update({k:r.get(k) for k in ('poe_model','poe_count','poe_status','poe_stamp')})
         equipment.append(item)
         live = {p['port'] for p in item['ports'] if p['up']}
         for mac, link in r.get('direct',{}).items():
@@ -468,7 +482,7 @@ class NetworkMonitor:
         self.counters.pop((host, ip), None)
         self.links = {mac: link for mac, link in self.links.items() if link['switch'] != ip}
 
-    def refresh(self, devices, items, now, profiles, manual):
+    def refresh(self, devices, items, now, profiles, manual, power=None):
         reports, counters, observations, rows = {}, {}, defaultdict(list), []
         for host, group in items.items():
             device = devices.get(host)
@@ -477,6 +491,10 @@ class NetworkMonitor:
             key = (host, device['ip'])
             required = profiles.get(host, {}).get('required_ports', [])
             report, counters[key], links, samples = decode(device, group, now, self.counters.get(key, {}), required)
+            reading = (power or {}).get(host)
+            values = alta_poe.merge(report, reading)
+            if values:
+                samples[reading['stamp']].update(values)
             reports[key] = report
             for mac, link in links:
                 observations[mac].append({**link, 'switch': device['ip'], 'expires': report['expires']})

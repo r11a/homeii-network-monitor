@@ -76,12 +76,13 @@ function useData(path, reload) {
 }
 
 export function NetworkDashboard({ l, reload, stale, onDevice }) {
-  const [data, error] = useData('/engine/network-overview', reload);
+  const [revision,refresh] = useState(0);
+  const [data, error] = useData('/engine/network-overview', reload+'-'+revision);
   if (error || stale) return <div className="z-warning" role="alert">
     {l('אין תמונת רשת עדכנית. בדקו את החיבור למנוע הניטור.', 'Network readings unavailable. Check the monitoring engine.')}
   </div>;
   if (!data) return <p>{l('טוען נתוני רשת…','Loading network readings…')}</p>;
-  return <NetworkOverview {...{data,l,onDevice}}/>;
+  return <NetworkOverview {...{data,l,onDevice}} refresh={()=>refresh(v=>v+1)}/>;
 }
 
 function Scores({ data, l, onSelect, selection, canAcknowledge }) {
@@ -428,12 +429,12 @@ function Trend({ host, metric, l, field }) {
   );
 }
 
-function SwitchPorts({ports, l, capacity}) {
+function SwitchPorts({ports, l, capacity, measured}) {
   const [page, go] = useState(1);
   const [selected, choose] = useState('');
   const [issues, filter] = useState(false);
   const problem = p => (p.required && !p.up) || p.errors>0 || [4,6].includes(p.poe_state);
-  const total = ports.every(p=>p.watts!=null) ? ports.reduce((s,p)=>s+p.watts,0) : null;
+  const total = measured ?? (ports.every(p=>p.watts!=null) ? ports.reduce((s,p)=>s+p.watts,0) : null);
   const power = [null, l('כבוי','Disabled'), l('מחפש','Searching'), l('מספק מתח','Delivering power'),
     l('תקלה','Fault'), l('מצב בדיקה','Test'), l('תקלה אחרת','Other fault')];
   const rows = issues ? ports.filter(problem) : ports;
@@ -535,7 +536,7 @@ function Checks({ d, l, data, time, keys, admin, post, busy, act, compact = fals
           {d.checks[metric].stamp > 0 && <Trend host={d.id} metric={metric} {...{ l }} field={data.fields[metric]} />}
         </div>
       )}
-      {d.ports?.length > 0 && <SwitchPorts ports={d.ports} capacity={d.poe_capacity} l={l}/>}
+      {d.ports?.length > 0 && <SwitchPorts ports={d.ports} capacity={d.poe_capacity} measured={d.checks?.poe_w?.value} l={l}/>}
       {unknownPorts.length > 0 && <small className="z-warning">
         {l('פורטים נדרשים שלא נמצאו','Required ports not found')} · <bdi>{unknownPorts.join(', ')}</bdi>
       </small>}

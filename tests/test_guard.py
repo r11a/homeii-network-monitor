@@ -964,6 +964,68 @@ def test_network_profile_enrollment_discovery_and_access_control(stack, monkeypa
     assert c.post(path,json=profile).json()['error'] == 'network_interface_mismatch'
 
 
+def test_alta_pairing_is_admin_only_pinned_and_overlays_power_on_live_snmp(stack,monkeypatch):
+    from app import alta_poe
+    from app.guard_routes import guard_for
+    now=int(time.time())
+    ip='10.0.1.2'
+    stack.host.update(ip=ip,name='Original switch',groups=['HOMEii'],critical=False,location='')
+    monkeypatch.setattr(core,'read_proc_arp',lambda:[])
+    def item(table,rows):
+        return {'hostid':'42','key_':'homeii.network.'+table,'state':'0','lastclock':str(now),
+                'lastvalue':json.dumps([{'{#SNMPINDEX}':k,**{'{#'+n.upper()+'}':v for n,v in r.items()}}
+                                        for k,r in rows.items()])}
+    items=[item('system',{'0':{'description':'Alta S8-POE 2.5h'}}),
+           item('interfaces',{str(10000+i):{'label':'Desk' if i==2 else f'Port {i}','type':6,'up':1}
+                              for i in range(1,9)})]
+    stack.engine.client=lambda:SimpleNamespace(call=lambda method,params:items)
+    stack.engine.discoveries=lambda **kw:{'devices':[]}
+    calls=[]
+    def run(args,timeout):
+        calls.append(args[0])
+        if args[0]=='ssh-keyscan':
+            return SimpleNamespace(stdout=ip+' ssh-rsa '+'A'*140)
+        if args[0]=='ssh-keygen':
+            Path(args[-1]).write_text('test-only-private')
+            Path(args[-1]+'.pub').write_text('ssh-ed25519 '+'A'*68+' HNM-PoE')
+            return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0,stdout=''.join(
+            f'HOMEII_POE_PORT_{i}\nConsumption: {n} W\n' for i,n in enumerate((8,2.5,7.5,0))))
+    monkeypatch.setattr(alta_poe,'_run',run)
+    g=guard_for(core)
+    g.poll(stack.snap,now)
+    def power(action,**data):
+        return stack.client.post('/api/engine/hosts/42/alta-poe',json={'expected_ip':ip,'action':action,**data})
+    def device():
+        return stack.client.get('/api/engine/network-overview').json()['equipment'][0]
+    assert device()['poe_model']=='S8-POE'
+    stack.actor['role']='user'
+    assert power('prepare').status_code==403
+    stack.actor['role']='admin'
+    assert power('prepare',expected_ip='10.0.1.3').status_code==400
+    assert power('prepare',command='unwanted').status_code==400
+    assert not calls
+    response=power('prepare')
+    assert 'test-only-private' not in response.text
+    key=response.json()
+    assert key['public_key'].startswith('ssh-ed25519 ') and power('prepare').json()==key
+    assert power('enable',fingerprint='wrong').status_code==400
+    g.poll(stack.snap,now)
+    assert calls==['ssh-keyscan','ssh-keygen']
+    assert power('enable',fingerprint=key['fingerprint']).json()['state']=='enabled'
+    assert device()['poe_w']==18
+    g.poll(stack.snap,now+60)
+    d=device()
+    assert d['name']=='Original switch' and d['ports'][1]['port']=='Desk'
+    assert [p['watts'] for p in d['ports']]==[8,2.5,7.5,0,None,None,None,None]
+    assert g.history('42','poe_w')['points'][0][1]==18
+    assert g.history('42','poe')['points'][0][1]==30
+    assert power('disable',fingerprint=key['fingerprint']).json()['state']=='ready'
+    assert device()['poe_w'] is None
+    g.poll(stack.snap,now+120)
+    assert calls.count('ssh')==2 and device()['poe_w'] is None
+
+
 def test_local_snmp_to_port_alert_history_and_approved_ap_link(stack, monkeypatch):
     from app.guard_routes import guard_for
     g = guard_for(core)
