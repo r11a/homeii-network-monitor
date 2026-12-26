@@ -64,6 +64,13 @@ export function IncidentRules({ l, post, act, busy, groups=[] }) {
           </label>
         </div>
         <label className="z-checkbox">
+          <input type="checkbox" checked={!!form.follow_ip}
+            onChange={(e) => setForm({ ...form, follow_ip: e.target.checked })} />
+          {l('המשך ניטור אוטומטי בשינוי IP', 'Follow IP changes automatically')}
+        </label>
+        <small>{l('לשינויים חדשים בלבד, אחרי אימות כתובת MAC רשומה וייחודית. שינויים יופיעו בסרגל העליון ובהיסטוריית הכתובות.',
+          'New changes only, after verifying a unique registered MAC. Updates appear in the header and address history.')}</small>
+        <label className="z-checkbox">
           <input
             type="checkbox"
             checked={!!form.enabled}

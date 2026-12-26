@@ -12,9 +12,9 @@ const actions = {
 const fields = {name:'שם',icon:'אייקון',model:'דגם',manufacturer:'יצרן',category:'קטגוריה',group:'קטגוריה',
   location:'מיקום',notes:'הערות',parent:'חיבור',critical:'חשיבות',pinned:'נעיצה'};
 
-export default function Timeline({ l, time, host='', reload }) {
+export default function Timeline({ l, time, host='', reload, addresses=false }) {
   const [page,go] = useState(1);
-  const [mode,pick] = useState('all');
+  const [mode,pick] = useState(addresses?'addresses':'all');
   const [data,show]=useState(null);
   useEffect(()=>{
     let live=true;
@@ -37,7 +37,8 @@ export default function Timeline({ l, time, host='', reload }) {
     {data && !data.entries?.length && <small>{l('אין עדיין אירועים בתצוגה הזו','No events in this view yet')}</small>}
     {data?.entries?.map(e=><div className="z-history-line" key={e.seq}>
       <small><bdi>{time(e.stamp)}</bdi></small>
-      <strong>{e.action==='open' && e.code==='ip_changed'?l('זוהתה כתובת חדשה','New address detected'):
+      <strong>{e.action==='recovered' && e.actor==='HNM' && e.code==='ip_changed'?l('כתובת הניטור עודכנה אוטומטית','Monitoring address updated automatically'):
+        e.action==='open' && e.code==='ip_changed'?l('זוהתה כתובת חדשה','New address detected'):
         e.action==='open' && e.code==='identity_changed'?l('חשד להחלפת התקן','Possible device replacement'):
         actions[e.action]?l(...actions[e.action]):e.action}</strong>
       <span dir="auto">{e.action==='edit'?l(e.detail.split(', ').map(k=>fields[k]||k).join(', '),e.detail):e.detail}</span>

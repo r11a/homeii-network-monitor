@@ -129,7 +129,8 @@ class IncidentDesk:
                          (SELECT event FROM engine_subjects WHERE source=l.source AND host=?))""")
             params.extend(['device-'+host,host,host])
         if addresses:
-            where.append("(l.action IN ('move','address','added') OR (l.action='open' AND g.code IN ('ip_changed','identity_changed')))")
+            where.append("""(l.action IN ('move','address','added') OR (l.action='open' AND g.code IN ('ip_changed','identity_changed'))
+                         OR (l.action='recovered' AND l.actor='HNM' AND g.code='ip_changed'))""")
         with closing(self.core.db()) as db:
             rows = db.execute("""SELECT l.seq,l.id,l.stamp,l.action,l.actor,l.detail,g.code,m.old_ip,m.new_ip
                 FROM engine_log l LEFT JOIN guard_cases g ON l.source=g.source AND l.id='guard-'||g.id

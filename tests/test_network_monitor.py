@@ -146,6 +146,7 @@ def test_alta_ssh_fixed_slot_reads_and_pinned_identity(tmp_path, monkeypatch):
         return SimpleNamespace(returncode=0, stdout=''.join(
             f'HOMEII_POE_PORT_{i}\nConsumption: {n} mW\n' for i,n in enumerate((7000,2000,8000,0))))
     monkeypatch.setattr(alta_poe,'_run',run)
+    (tmp_path/'known_hosts').write_text('10.0.0.1 ssh-rsa '+'A'*140+'\n')
     result=alta_poe._read(tmp_path,'10.0.0.1','S8-POE')
     assert result['watts']==[7,2,8,0] and result['state']=='ok'
     args,=calls

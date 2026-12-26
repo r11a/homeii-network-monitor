@@ -223,9 +223,10 @@ function HeaderMenu({ label, icon: Icon, current, children, showLabel=false, cou
   </div>;
 }
 
-function HeaderAlerts({ snapshot, moveCount, l, time, openDevice, onService, allOffline, allMoves }) {
+function HeaderAlerts({ snapshot, moveCount, l, time, openDevice, onService, allOffline, allMoves, addressHistory }) {
   const count = snapshot.counts?.offline || 0;
-  if (!count && !moveCount) return null;
+  const recent = snapshot.moves?.recent || [];
+  if (!count && !moveCount && !recent.length) return null;
   const moves = moveCount ? (snapshot.service_events || []).filter(e=>e.service==='ip_changed')
     .sort((a,b)=>b.since-a.since).slice(0,4) : [];
   const briefTime=stamp=>{
@@ -246,7 +247,15 @@ function HeaderAlerts({ snapshot, moveCount, l, time, openDevice, onService, all
         </button>)}
       <button className="z-alert-all" onClick={allOffline}>{l('כל ההתקנים המנותקים','All disconnected devices')}<ArrowLeft size={15}/></button>
     </HeaderMenu>}
-    {moveCount>0 && <HeaderMenu label={l('שינוי כתובת IP','IP address changed')} icon={ArrowRightLeft} tone="z-move" count={moveCount}>
+    {(moveCount>0 || recent.length>0) && <HeaderMenu label={l('שינוי כתובת IP','IP address changed')} icon={ArrowRightLeft} tone="z-move" count={moveCount + (recent[0]?.total || 0)}>
+      {recent.length>0 && <>
+        <strong className="z-alert-title">{l('עודכן אוטומטית ביממה האחרונה','Updated automatically in the last 24h')}</strong>
+        {recent.map(e=><button key={e.id} onClick={()=>addressHistory(e.host)}>
+          <span><bdi>{e.name}</bdi><small dir="ltr">{e.old_ip+' → '+e.new_ip}</small></span>
+          <small title={time(e.stamp)}><bdi dir="ltr">{briefTime(e.stamp)}</bdi></small>
+        </button>)}
+        {moveCount>0 && <strong className="z-alert-title">{l('ממתינים לאישור','Pending approval')} · {moveCount}</strong>}
+      </>}
       {moves.map(e=>
         <button key={e.id} onClick={()=>onService(e.case_id)}>
           <span>
@@ -255,8 +264,9 @@ function HeaderAlerts({ snapshot, moveCount, l, time, openDevice, onService, all
           </span>
           {e.since>0 && <small title={time(e.since)}><bdi dir="ltr">{briefTime(e.since)}</bdi></small>}
         </button>)}
-      {!moves.length && snapshot.moves.name && <button onClick={allMoves}><bdi>{snapshot.moves.name}</bdi></button>}
-      <button className="z-alert-all" onClick={allMoves}>{l('כל שינויי ה־IP','All IP changes')}<ArrowLeft size={15}/></button>
+      {!moves.length && moveCount>0 && snapshot.moves.name && <button onClick={allMoves}><bdi>{snapshot.moves.name}</bdi></button>}
+      {moveCount>0 && <button className="z-alert-all" onClick={allMoves}>{l('כל שינויי ה־IP','All IP changes')}<ArrowLeft size={15}/></button>}
+      {recent.length>0 && <button className="z-alert-all" onClick={()=>addressHistory()}>{l('היסטוריית כתובות','Address history')}<ArrowLeft size={15}/></button>}
     </HeaderMenu>}
   </div>;
 }
@@ -806,6 +816,7 @@ export default function ZabbixWorkspace() {
           {!stale && config?.configured && snapshot && <HeaderAlerts
             {...{snapshot,moveCount,l,time,openDevice,onService}}
             allOffline={()=>navigate('devices',null,'offline')}
+            addressHistory={host=>setModal({timeline:true, addresses:true, host})}
             allMoves={()=>{navigate('guard');setShowMoves(showMoves+1);}}/>}
           {!compactFull && screenButton}
           {!fullScreen && width>=480 && viewButton}
@@ -1100,7 +1111,7 @@ export default function ZabbixWorkspace() {
         </Modal>
       )}
       {modal?.timeline && canAcknowledge && <Modal wide title={l('ציר זמן','Timeline')} l={l} close={close}>
-        <Timeline {...{time,l,reload}}/>
+        <Timeline {...{time,l,reload}} addresses={modal.addresses} host={modal.host}/>
       </Modal>}
       {modal?.profile && (
         <Modal title={l('התצוגה שלי', 'My view')} close={close} l={l}>

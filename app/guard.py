@@ -12,7 +12,7 @@ from .device_identity import equipment_links, mac_address, neighbors, resolve
 from .video_inventory import enrich_video, load
 from .guard_catalog import FIELDS, PROFILES, LEARN, POLICY, SOURCES, classify
 from .guard_sites import Sources, init_sites, invalid, short
-from .network_monitor import KEYS as NETWORK_KEYS, TTL as NETWORK_TTL
+from .network_monitor import KEYS as NETWORK_KEYS, TTL as NETWORK_TTL, local_address
 from . import alta_poe
 from .zabbix import EngineError
 
@@ -112,6 +112,17 @@ class Guard(Sources):
             settings['required_ports'] = list(dict.fromkeys(p.strip() for p in ports))
         return settings
 
+    def follow_ip(self, enabled=None):
+        """The local opt-in applies only to cases created after activation."""
+        key = 'follow_ip.' + self.source
+        with self.engine.lock:
+            after = self.core.get_setting(key, '')
+            if enabled is not None and enabled != bool(after):
+                with closing(self.core.db()) as db:
+                    after = str(db.execute('SELECT COALESCE(MAX(id),0) FROM guard_cases').fetchone()[0]) if enabled else ''
+                self.core.set_setting(key, after)
+            return int(after) if after else None
+
     def pending_moves(self):
         with closing(self.core.db()) as db:
             rows = db.execute(
@@ -119,7 +130,15 @@ class Guard(Sources):
                 AND closed IS NULL ORDER BY opened DESC""",
                 (self.source,),
             ).fetchall()
-        return {'count': len(rows), 'name': rows[0]['name'] if rows else ''}
+            recent = [dict(r) for r in db.execute(
+                """SELECT g.id,g.host,g.name,m.old_ip,m.new_ip,g.closed AS stamp,COUNT(*) OVER () AS total FROM guard_cases g
+                JOIN guard_moves m ON m.case_id=g.id
+                JOIN engine_log l ON l.source=g.source AND l.id='guard-'||g.id
+                WHERE g.source=? AND g.closed>=? AND l.action='recovered' AND l.actor='HNM'
+                ORDER BY g.closed DESC LIMIT 4""", (self.source, int(time.time()) - 86400))]
+        for event in recent:
+            event['name'] = event['name'].removesuffix(' · ' + event['old_ip'] + ' → ' + event['new_ip'])
+        return {'count': len(rows), 'name': rows[0]['name'] if rows else '', 'recent':recent}
 
     def count(self):
         with closing(self.core.db()) as db:
@@ -287,7 +306,7 @@ class Guard(Sources):
                 self._close(db, row, now, rules)
         return {'ok': True}
 
-    def _close(self, db, row, stamp, rules):
+    def _close(self, db, row, stamp, rules, *, automatic=False):
         if db.execute(
             'UPDATE guard_cases SET closed=? WHERE id=? AND closed IS NULL', (stamp, row['id'])
         ).rowcount:
@@ -297,7 +316,9 @@ class Guard(Sources):
                 'guard-' + str(row['id']),
                 stamp,
                 'recovered',
-                detail=message(row['code'], row['name']),
+                actor='HNM' if automatic else '',
+                detail=('Monitoring updated automatically · ' + row['name'] if automatic
+                        else message(row['code'], row['name'])),
                 notify=rules['enabled'] and rules['recovery'] and row['severity'] >= rules['severity'],
             )
 
@@ -616,12 +637,45 @@ class Guard(Sources):
                     )
         return moved, learned
 
-    def move(self, case, actor):
+    @staticmethod
+    def _can_follow(d, mac):
+        # A learned neighbor alone is sufficient for a suggestion, never for automatic writes.
+        saved = {mac_address(d.get('registered_mac')), mac_address((d.get('equipment') or {}).get('macaddress_a'))}
+        return (saved - {''} == {mac} and d.get('managed') and local_address(d['ip']) and ':' not in d['ip']
+                and d.get('status') not in ('paused', 'maintenance')
+                and not any(d.get(k) for k in ('local_host', 'video_conflict', 'maintenance', 'paused')))
+
+    def _follow_moves(self, known, rows, now):
+        after = self.follow_ip()
+        if after is None:
+            return False
+        with closing(self.core.db()) as db:
+            pending = db.execute(
+                """SELECT id,host,new_ip,mac FROM guard_cases JOIN guard_moves ON case_id=id
+                WHERE source=? AND id>? AND closed IS NULL AND owner='' AND opened<=?
+                ORDER BY id""", (self.source, after, now - 45)).fetchall()
+        changed = False
+        for event in pending:
+            ip = event['new_ip']
+            if (not local_address(ip) or ':' in ip or rows.get(ip, {}).get('mac') != event['mac']
+                    or not self._can_follow(known.get(event['host'], {}), event['mac'])):
+                continue
+            # Confirm reachability before re-reading the unique neighbor and live inventory.
+            if not self.core.ping(ip):
+                continue
+            try:
+                self.move(event['id'], 'HNM', automatic=True)
+                changed = True
+            except (EngineError, OSError) as exc:
+                logging.warning('Monitoring address pending review (%s)', type(exc).__name__)
+        return changed
+
+    def move(self, case, actor, *, automatic=False):
         with self.engine.lock:
             snap = self.engine.snapshot(force=True)
             with closing(self.core.db()) as db:
                 event = db.execute(
-                    """SELECT host,old_ip,new_ip,mac FROM guard_cases
+                    """SELECT guard_cases.*,old_ip,new_ip,mac FROM guard_cases
                     JOIN guard_moves ON id=case_id WHERE source=? AND id=? AND closed IS NULL""",
                     (self.source, case),
                 ).fetchone()
@@ -639,10 +693,21 @@ class Guard(Sources):
                 or any(item['ip'] == target for item in snap['devices'])
             ):
                 raise EngineError('identity_changed')
+            if automatic:
+                after = self.follow_ip()
+                if (after is None or case <= after or event['owner'] or not self._can_follow(d, mac)
+                        or not local_address(target) or ':' in target):
+                    raise EngineError('identity_changed')
             payload = {'ip': target}
             if d['name'] == d['ip']:
                 payload['name'] = target
-            self.engine.update_host(d['id'], payload, verified_mac=mac)
+            with alta_poe.move_pairing(self.engine, self.source, d, target):
+                self.engine.update_host(d['id'], payload, verified_mac=mac)
+            if automatic:
+                rules = self.desk.rules()
+                with closing(self.core.db()) as db, db:
+                    self._close(db, event, int(time.time()), rules, automatic=True)
+                return {'ok': True}
             return self.review(case, actor, {'action': 'close', 'note': 'IP ' + d['ip'] + ' → ' + target})
 
     def observe(self, snapshot, now=None, discovered=None):
@@ -744,6 +809,8 @@ class Guard(Sources):
                     detail=message(event['code'], event['name']),
                     notify=rules['enabled'],
                 )
+        # No network calls or nested writes while the observation transaction is open.
+        return self._follow_moves(known, rows, now)
 
     def network_limits(self):
         with closing(self.core.db()) as db:
@@ -953,7 +1020,10 @@ class Guard(Sources):
                                 discovery = self.engine.discoveries()['devices']
                             except EngineError:
                                 logging.warning('Discovery results unavailable')
-                        self.observe(snapshot, now, discovery)
+                        if self.observe(snapshot, now, discovery):
+                            snapshot = self.engine.snapshot(force=True)
+                            if snapshot.get('stale'):
+                                raise EngineError('engine_unavailable')
                         # Reuse the measured ping, never infer internet service from it.
                         samples = [
                             {

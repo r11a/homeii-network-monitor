@@ -1,5 +1,6 @@
 """Optional local PoE readings from explicitly paired Alta switches."""
 import base64
+from contextlib import contextmanager
 import hashlib
 import ipaddress
 from pathlib import Path
@@ -61,6 +62,34 @@ def _folder(engine, source, host, model):
     return engine.directory / 'alta-poe' / hashlib.sha256(identity.encode()).hexdigest()
 
 
+@contextmanager
+def move_pairing(engine, source, host, target):
+    """Carry a pinned pairing through a MAC-verified Guard move."""
+    from .network_monitor import local_address
+    from .zabbix import EngineError
+
+    with _setup:
+        # A stale SNMP report cannot identify the model during a move.
+        pairs = [(_folder(engine, source, host, model),
+                  _folder(engine, source, dict(host, ip=target), model)) for model in MODELS]
+        existing = [(old, new) for old, new in pairs if old.is_dir()]
+        if len(existing) > 1 or any(new.exists() for _, new in pairs):
+            raise EngineError('identity_changed')
+        if not existing:
+            yield
+            return
+        if not local_address(target) or ':' in target:
+            raise EngineError('network_local_only')
+        old, new = existing[0]
+        # Rename within the same directory. Never copy keys or learn a new server pin.
+        old.rename(new)
+        try:
+            yield
+        except Exception:
+            new.rename(old)
+            raise
+
+
 def eligible(host, model):
     from .network_monitor import local_address
     ip = host.get('ip')
@@ -105,13 +134,15 @@ def _status(folder):
 
 def _read(folder, ip, model, diagnostic=False):
     count = MODELS[model][0]
+    # Look up the original, pinned server identity even after a verified address change.
+    alias = ipaddress.IPv4Address((folder / 'known_hosts').read_text(encoding='ascii').partition(' ')[0])
     # Single connection, zero-based hardware slots. No user-supplied commands or port names.
     command = '\n'.join(f"echo {_separator}{i}\npoe -p {i}\necho" for i in range(count))
     args = ['ssh', '-F', '/dev/null', '-T', '-n', '-i', str(folder / 'identity')]
     for option in ('BatchMode=yes', 'IdentitiesOnly=yes', 'IdentityAgent=none',
                    'PreferredAuthentications=publickey', 'ClearAllForwardings=yes',
                    'StrictHostKeyChecking=yes', 'GlobalKnownHostsFile=/dev/null', 'UpdateHostKeys=no',
-                   'UserKnownHostsFile=' + str(folder / 'known_hosts'), 'ConnectTimeout=4'):
+                   'UserKnownHostsFile=' + str(folder / 'known_hosts'), f'HostKeyAlias={alias}', 'ConnectTimeout=4'):
         args.extend(['-o', option])
     result = _run([*args, 'root@' + ip, command], 12)
     if result.returncode:

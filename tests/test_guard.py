@@ -92,6 +92,138 @@ def test_address_move_is_remembered_deduplicated_and_rechecked(stack, monkeypatc
     assert not g.dashboard(stack.snap)['findings']
 
 
+def test_approved_address_move_keeps_alta_pairing_and_original_pin(stack, monkeypatch):
+    from app import alta_poe
+
+    g = guard(stack)
+    mac, old, new = '00:11:22:33:44:55', '10.0.1.2', '10.0.1.3'
+    stack.host.update(ip=old, registered_mac=mac, name='Main switch')
+    row = {'ip': new, 'mac': mac, 'vendor': 'Alta'}
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [row])
+    g.observe(stack.snap)
+    event, = g.dashboard(stack.snap)['findings']
+    path = '/api/engine/guard/' + str(event['id']) + '/move'
+    model = 'S8-POE'
+    paired = alta_poe._folder(stack.engine, g.source, stack.host, model)
+    target = alta_poe._folder(stack.engine, g.source, dict(stack.host, ip=new), model)
+    paired.mkdir(parents=True)
+    (paired / 'identity').write_text('test-only')
+    (paired / 'identity.pub').write_text('ssh-ed25519 ' + 'A' * 68 + ' HNM-PoE')
+    (paired / 'known_hosts').write_text(old + ' ssh-rsa ' + 'A' * 140 + '\n')
+    (paired / 'enabled').touch()
+    original = alta_poe._status(paired)
+    updates = []
+
+    def update(host, data, verified_mac):
+        updates.append((host, data, verified_mac))
+        if len(updates) == 1:
+            raise EngineError('identity_changed')
+        stack.host.update(data)
+
+    monkeypatch.setattr(stack.engine, 'update_host', update)
+    row['mac'] = '00:11:22:33:44:56'
+    assert stack.client.post(path, json={}).status_code == 400
+    assert not updates and paired.exists() and not target.exists()
+    row['mac'] = mac
+    target.mkdir()
+    assert stack.client.post(path, json={}).status_code == 400
+    assert not updates and paired.exists() and target.exists()
+    target.rmdir()
+    assert stack.client.post(path, json={}).status_code == 400
+    assert len(updates) == 1 and alta_poe._status(paired) == original and not target.exists()
+    assert stack.client.post(path, json={}).status_code == 200
+    assert updates[-1] == ('42', {'ip': new}, mac) and stack.host['name'] == 'Main switch'
+    assert not paired.exists() and alta_poe._status(target) == original
+    assert (target / 'identity').read_text() == 'test-only'
+
+    def read(args, timeout):
+        assert args[0] == 'ssh' and args[-2] == 'root@' + new
+        assert 'HostKeyAlias=' + old in args and 'StrictHostKeyChecking=yes' in args
+        assert 'UserKnownHostsFile=' + str(target / 'known_hosts') in args
+        return SimpleNamespace(returncode=1, stderr='Host key verification failed')
+
+    monkeypatch.setattr(alta_poe, '_run', read)
+    report = {'poe_model': model}
+    assert alta_poe.poll(stack.engine, g.source, stack.host, report) == {'state': 'host_changed'}
+    assert alta_poe.poll(stack.engine, g.source, dict(stack.host, ip=old), report) is None
+
+
+def test_auto_ip_opt_in_only_follows_new_verified_moves_and_notifies(stack, monkeypatch):
+    from app.guard_routes import guard_for
+    g = guard_for(core)
+    mac, old, new = '00:11:22:33:44:55', '10.0.1.2', '10.0.1.3'
+    stack.host.update(ip=old, registered_mac=mac, name='Main switch')
+    row = {'ip': '10.0.1.4', 'mac': mac}
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [row])
+    updates = []
+
+    def update(host, data, verified_mac):
+        updates.append((host, data, verified_mac))
+        stack.host.update(data)
+
+    monkeypatch.setattr(stack.engine, 'update_host', update)
+    monkeypatch.setattr(core, 'ping', lambda ip: ip == new)
+    now = int(time.time()) - 240
+    path = '/api/engine/rules'
+    policy = stack.client.get(path).json()
+    assert policy['follow_ip'] is False
+    g.observe(stack.snap, now)
+    stack.actor['role'] = 'user'
+    assert stack.client.post(path, json=dict(policy, follow_ip=True)).status_code == 403
+    stack.actor['role'] = 'admin'
+    assert stack.client.post(path, json=dict(policy, follow_ip='yes')).status_code == 400
+    policy.update(enabled=True, follow_ip=True, recovery=True)
+    assert stack.client.post(path, json=policy).json() == policy
+    assert 'follow_ip' not in g.desk.rules()
+    g.observe(stack.snap, now+60)
+    assert not updates and g.pending_moves()['count'] == 1
+    row['ip'] = new
+    g.observe(stack.snap, now+120)
+    assert not updates
+    # A routine settings save must not reset the opt-in boundary.
+    assert stack.client.post(path, json=policy).json() == policy
+    assert guard(stack).observe(stack.snap, now+180)
+    g.observe(stack.snap, now+240)
+    assert updates == [('42', {'ip': new}, mac)] and stack.host['name'] == 'Main switch'
+    assert g.pending_moves()['count'] == 0
+    item, = g.pending_moves()['recent']
+    assert (item['host'], item['name'], item['old_ip'], item['new_ip']) == ('42', 'Main switch', old, new)
+    assert any(e['actor'] == 'HNM' for e in g.desk.timeline('42', addresses=True)['entries'])
+    alert = g.desk.enrich(stack.snap, for_ha=True)['notifications'][-1]
+    assert alert['action'] == 'recovered' and alert['new_ip'] == new and 'automatically' in alert['detail']
+    assert stack.client.post(path, json=dict(policy, follow_ip=False)).json()['follow_ip'] is False
+    assert g.follow_ip() is None
+
+
+def test_automatic_move_requires_stable_unique_registered_live_mac(stack, monkeypatch):
+    g = guard(stack)
+    g.follow_ip(True)
+    now = int(time.time()) - 300
+    mac = '00:11:22:33:44:55'
+    stack.host.update(ip='10.0.0.2')
+    row = {'ip': stack.host['ip'], 'mac': mac}
+    rows = [row]
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: rows)
+    monkeypatch.setattr(core, 'ping', lambda ip: True)
+    monkeypatch.setattr(stack.engine, 'update_host', lambda *a, **k: pytest.fail('unexpected move'))
+    g.observe(stack.snap, now)
+    row['ip'] = '10.0.0.3'
+    g.observe(stack.snap, now+60)
+    g.observe(stack.snap, now+120)  # learned MAC only
+    stack.host['registered_mac'] = mac
+    rows.append(dict(row, ip='10.0.0.4'))
+    g.observe(stack.snap, now+180)
+    rows.pop()
+    monkeypatch.setattr(core, 'ping', lambda ip: False)
+    g.observe(stack.snap, now+240)
+    def changed_before_write(ip):
+        row['mac'] = '00:11:22:33:44:56'
+        return True
+    monkeypatch.setattr(core, 'ping', changed_before_write)
+    g.observe(stack.snap, now+300)
+    assert row['mac'] != mac and g.pending_moves()['count'] == 1
+
+
 def test_address_move_requires_unique_unmonitored_destination(stack, monkeypatch):
     g = guard(stack)
     stack.host['registered_mac'] = '00:11:22:33:44:55'

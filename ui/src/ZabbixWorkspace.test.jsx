@@ -53,6 +53,34 @@ it('surfaces a changed address and requires confirmation before updating monitor
   api.mockImplementation(original);
 });
 
+it('saves IP following explicitly and opens the automatic update in address history',async()=>{
+  const original=api.getMockImplementation();
+  const change={id:7,host:'42',name:'Camera',old_ip:'10.0.0.2',new_ip:'10.0.0.3',stamp:123,total:1};
+  const rules={enabled:false,severity:2,recovery:true,minutes:15,follow_ip:false};
+  api.mockImplementation(async(path,options)=>{
+    if(path==='/engine/rules') return rules;
+    if(path.startsWith('/engine/timeline?'))return {entries:[{seq:4,action:'recovered',actor:'HNM',
+      code:'ip_changed',detail:'Camera · 10.0.0.2 → 10.0.0.3',stamp:123}]};
+    const data=await original(path,options);
+    if(path.startsWith('/engine/devices'))data.moves={count:0,recent:[change]};
+    return data;
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Setup'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Notifications'}));
+  const option=await screen.findByLabelText('Follow IP changes automatically');
+  expect(option.checked).toBe(false);
+  fireEvent.click(option);
+  fireEvent.click(screen.getByRole('button',{name:'Save rules'}));
+  await waitFor(()=>expect(api.mock.calls.some(([path,opts])=>path==='/engine/rules'&&opts?.method==='POST'&&
+    JSON.parse(opts.body).follow_ip)).toBe(true));
+  fireEvent.click(await screen.findByRole('button',{name:'IP address changed · 1'}));
+  expect(screen.getByText('Updated automatically in the last 24h')).toBeTruthy();
+  fireEvent.click(screen.getByText('10.0.0.2 → 10.0.0.3'));
+  await screen.findByText('Monitoring address updated automatically');
+  expect(api.mock.calls.some(([path])=>path==='/engine/timeline?host=42&page=1&addresses=true')).toBe(true);
+});
+
 it('previews equipment and requires an explicit import',async()=>{
   const original=api.getMockImplementation();
   const imports=[];

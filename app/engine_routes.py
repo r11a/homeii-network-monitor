@@ -280,8 +280,7 @@ def register_engine_routes(app, core, require_role):
                 if item:
                     item.pop('serial',None)
         if guard:
-            if result.get('guard_count'):
-                result['moves']=guard.pending_moves()
+            result['moves']=guard.pending_moves()
         else:
             result['browser_feed']=[e for e in result['browser_feed'] if not e['id'].startswith('guard-')]
         return result
@@ -377,11 +376,22 @@ def register_engine_routes(app, core, require_role):
                             headers={'Cache-Control':'no-store'})
 
     @app.get('/api/engine/rules')
-    def rules(): return desk.rules()
+    def rules():
+        from .guard_routes import guard_for
+        return {**desk_for(core).rules(), 'follow_ip':guard_for(core).follow_ip() is not None}
 
     @app.post('/api/engine/rules')
     async def change_rules(request: Request):
-        return await run_in_threadpool(desk.rules, await body(request))
+        from .guard_routes import guard_for
+        data = await body(request)
+        if 'follow_ip' in data and type(data['follow_ip']) is not bool:
+            raise EngineError('invalid_request')
+        follow = data.pop('follow_ip', None)
+        def save():
+            # Never enable local address updates through a portable alert policy import.
+            result = desk_for(core).rules(data)
+            return {**result, 'follow_ip':guard_for(core).follow_ip(follow) is not None}
+        return await run_in_threadpool(save)
 
     @app.get('/api/engine/service-metrics')
     def service_metrics(request: Request):
