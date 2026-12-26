@@ -442,7 +442,10 @@ async def enforce_api_permissions(request: Request, call_next):
             scope = await run_in_threadpool(guard_for(_engine_core).authorize,header,False,True) if request.method=='GET' else None
             if not scope:
                 return JSONResponse({'error':'permission_denied'},status_code=403)
-            request.state.analytics = scope['kind']
+            if scope['kind']=='ha_read':
+                request.state.ha_read = True
+            else:
+                request.state.analytics = scope['kind']
             return await call_next(request)
         if request.method == 'GET' and valid_ha_token(request.headers.get('authorization', ''), BASE_DIR):
             return await call_next(request)
@@ -1099,7 +1102,7 @@ def api_ha_dashboard(request: Request):
             return analytics_dashboard(BASE_DIR, _engine_core if request.state.analytics=='analytics_services' else None)
         auth = request.headers.get('authorization', '')
         return ha_dashboard(BASE_DIR, _engine_core, valid_ha_token(auth, BASE_DIR, identity=True),
-                            paired=valid_ha_token(auth, BASE_DIR))
+                            paired=getattr(request.state,'ha_read',False) or valid_ha_token(auth, BASE_DIR))
     ensure_background_workers()
     status = status_payload()
     devices = get_devices(include_quarantined=True)

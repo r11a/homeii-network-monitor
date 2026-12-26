@@ -451,6 +451,7 @@ PROFILES = {
 POLICY = ['policy_ok', 'supported', 'patch_ok', 'kev']
 EVENTS = ['ids_alert', 'firewall_alert', 'auth_failures', 'config_changed', 'permissions_changed']
 SOURCES = {
+    'ha_read': [],
     'analytics': [],
     'analytics_services': [],
     'equipment': [],

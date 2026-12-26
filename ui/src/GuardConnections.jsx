@@ -2,6 +2,11 @@ import { useState } from 'react';
 import { Copy, KeyRound } from 'lucide-react';
 
 const help = {
+  ha_read: [
+    'Home Assistant · Read only',
+    'קריאת מצב האתר, תקלות והמלצות 5GHz באינטגרציה. ללא סנכרון זהויות או כתיבה.',
+    'Read site status, incidents and 5 GHz advice in the integration. No identity sync or writes.',
+  ],
   equipment: [
     'Camera inventory · מלאי ציוד',
     'לעדכון אוטומטי ממערכת חיצונית, ייבאו תחילה את הציוד במסך הזיהוי. מפתח זה מאפשר עדכון מלאי קיים לפי MAC בלבד.',
@@ -112,7 +117,7 @@ export default function Connections({ data, l, act, post, busy, time }) {
   const field = fields.includes(metric) ? metric : fields[0];
   const spec = data.fields[field];
   const site = kind === 'site';
-  const relay = !['ha', 'export', 'analytics','analytics_services'].includes(kind);
+  const relay = !['ha', 'ha_read', 'export', 'analytics','analytics_services'].includes(kind);
   const sample =
     kind === 'ha'
       ? [...lines, ...(entity ? [ip + ' ' + field + ' ' + entity.trim()] : [])].join('\n')

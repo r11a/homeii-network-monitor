@@ -1241,6 +1241,30 @@ def test_rf_alert_tracks_each_band_and_rearms_after_advantage_ends(stack):
         assert not db.execute("SELECT * FROM guard_cases WHERE code='rf_channel' AND closed IS NULL").fetchone()
 
 
+def test_independent_mobile_key_keeps_primary_and_cannot_write(stack, monkeypatch):
+    c = stack.client
+    path = '/api/ha/dashboard'
+    primary = c.post('/api/engine/ha-token?identities=true').json()['token']
+    body = {'kind':'ha_read','label':'Local'}
+    stack.actor['role'] = 'user'
+    assert c.post('/api/engine/guard/keys',json=body).status_code == 403
+    stack.actor['role'] = 'admin'
+    key = c.post('/api/engine/guard/keys',json=body).json()
+    headers = {'Authorization':'Bearer '+key['token']}
+    with monkeypatch.context() as m:
+        m.setattr(api,'session_user',lambda _:None)
+        data = c.get(path,headers=headers).json()
+        assert 'rf_5ghz' in data and 'identity_targets' not in data
+        assert c.post('/api/ha/identities',headers=headers,json={}).status_code==403
+        assert c.post('/api/guard/receive',headers=headers,json={}).status_code==403
+        assert c.get('/api/guard/export',headers=headers).status_code==403
+        assert c.post('/api/engine/ha-token',headers=headers).status_code==401
+    assert c.post('/api/engine/guard/keys/'+key['id']+'/revoke').status_code==200
+    monkeypatch.setattr(api,'session_user',lambda _:None)
+    assert c.get(path,headers=headers).status_code==403
+    assert c.get(path,headers={'Authorization':'Bearer '+primary}).status_code==200
+
+
 def test_rf_mobile_read_only_5ghz_and_dismissal(stack):
     from app.guard_routes import guard_for
     g = guard_for(core)

@@ -115,7 +115,7 @@ class Sources:
                 'SELECT id,kind FROM guard_keys WHERE source=? AND digest=? AND revoked=0',
                 (self.source, digest),
             ).fetchone()
-            if row and (row['kind'] == 'export') == export and (row['kind'] in ('analytics','analytics_services')) == analytics:
+            if row and (row['kind'] == 'export') == export and (row['kind'] in ('analytics','analytics_services','ha_read')) == analytics:
                 if analytics:
                     with db:
                         now = int(time.time())

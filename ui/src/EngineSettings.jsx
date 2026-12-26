@@ -276,6 +276,14 @@ export default function EngineSettings({
                   )}
                 </p>
                 {config?.ha_paired && !haToken && <small>{l('כבר הונפק מפתח חיבור', 'A connection key was already issued')}</small>}
+                {!identities && !haToken && (
+                  <button className="z-primary" disabled={busy} onClick={() => act(async () => {
+                    const key = await post('/engine/guard/keys', {kind:'ha_read', label:'Home Assistant · Read only'});
+                    setHaToken(key.token);
+                  })}>
+                    {l('יצירת מפתח קריאה נפרד', 'Create a separate read-only key')}
+                  </button>
+                )}
                 <label className="z-checkbox">
                   <input
                     type="checkbox"
@@ -309,11 +317,14 @@ export default function EngineSettings({
                     })
                   }
                 >
-                  {l('צור מפתח חיבור חדש', 'Generate a new connection key')}
+                  {l('יצירה או החלפה של המפתח הראשי', 'Create or replace the primary key')}
                 </button>
                 {haToken && (
                   <label>
-                    {l(
+                    {haToken.startsWith('hm.') ? l(
+                      'מפתח קריאה נפרד · ביטול דרך אבטחה ← חיבור מקורות',
+                      'Separate read-only key · revoke under Security → Connections'
+                    ) : l(
                       'מפתח חיבור — יצירת מפתח חדש מבטלת את הקודם',
                       'Connection key — generating another revokes the previous key'
                     )}
