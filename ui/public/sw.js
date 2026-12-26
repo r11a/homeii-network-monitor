@@ -1,4 +1,4 @@
-const CACHE = 'homeii-shell-v9.3.1'
+const CACHE = 'homeii-shell-v9.4.0'
 const SHELL = ['./', './manifest.webmanifest', './icons/homeii-192.png']
 
 self.addEventListener('install', (event) => {

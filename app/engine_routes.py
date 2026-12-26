@@ -169,6 +169,7 @@ def ha_dashboard(directory, core=None, identity_sync=False, *, paired=False):
         if paired:
             from .guard_routes import guard_for
             delivery['rf_5ghz'] = guard_for(core).rf_5ghz(snapshot['devices'],int(time.time()))
+            desk.cycle('ha')
         if identity_sync:
             delivery['identity_targets'] = targets(neighbors(core))
     for d in snapshot['devices']:
@@ -278,6 +279,7 @@ def register_engine_routes(app, core, require_role):
             ]
             if guard:
                 guard.triage(result)
+                result['monitor_health'] = guard.monitor_health(result, admin=actor['role']=='admin')
             return result
         result=desk.enrich(current().inventory(search[:200], state, page, limit, group, focus, enrich=overview))
         result['categories'] = desk.categories()

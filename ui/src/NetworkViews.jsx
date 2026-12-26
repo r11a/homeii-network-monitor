@@ -341,11 +341,23 @@ export function Categories({
   );
 }
 
+export function moveLabel(state, l) {
+  return ({
+    verified:l('התאמה חוזרת ל־MAC רשום','Repeated registered MAC match'),
+    seen:l('התאמה ראשונה','First match'),
+    learned:l('MAC נלמד · נדרש אימות ידני','Learned MAC · verify manually'),
+    conflict:l('התנגשות כתובת או זהות','Address or identity conflict'),
+    unseen:l('אין התאמה עדכנית','No current match'),
+  })[state] || '';
+}
+
 export function EventEvidence({event:e, l, compact=false}) {
   if (e.suppressed || e.reading_stale || e.related_to) return null;
   const r=e.reading;
   let hint;
-  if(e.possible_address) {
+  if(e.service==='ip_changed' && e.move_state) {
+    hint=moveLabel(e.move_state,l);
+  } else if(e.possible_address) {
     hint=<>{l('כתובת אפשרית חדשה','Possible new address')} · <bdi>{e.possible_address}</bdi> · {l('אמתו מול הנתב','Verify with router')}</>;
   } else if(e.identity_conflict) {
     hint=l('ה־MAC השתנה. בדקו אם הוחלף הציוד.','MAC changed. Check for a replacement.');
@@ -401,6 +413,12 @@ export function Incidents({
   const [page, setPage] = useState(1);
   const closed = filter === 'closed' && canAcknowledge && !compact;
   const shift = filter === 'unassigned' || filter === 'late';
+  const linked = new Map();
+  for (const event of events) {
+    if (!event.symptom) continue;
+    if (!linked.has(event.related_to)) linked.set(event.related_to, []);
+    linked.get(event.related_to).push(event);
+  }
   const choose = (value) => {
     setFilter(value);
     setPage(1);
@@ -413,7 +431,7 @@ export function Incidents({
     Number(Boolean(e.escalated && !e.acknowledged)) * 2 +
     Number(!e.acknowledged);
   const rows = events
-    .filter((e) => !e.related_to || (!compact && !shift && filter !== 'all'))
+    .filter((e) => !e.related_to || (!e.symptom && !compact && !shift && filter !== 'all'))
     .filter((e) =>
       shift
         ? !e.suppressed && (filter === 'late' ? e.escalated && !e.acknowledged : !e.owner)
@@ -433,6 +451,8 @@ export function Incidents({
             {closed ? '' : stale ? '—' : rows.length}
             {truncated ? '+' : ''}
           </small>
+          {!compact && !stale && !truncated && filter==='all' && linked.size>0 &&
+            <small className="z-merged">{l('מתוך','of')} {events.length} {l('התראות','alerts')} · {events.filter(e=>e.symptom).length} {l('מדדים קובצו לפי ניתוק','readings grouped by outage')}</small>}
         </h2>
         {compact && <Pager l={l} page={current} total={rows.length} size={size} onChange={setPage} />}
         {!compact && (
@@ -509,6 +529,14 @@ export function Incidents({
                       </div>
                     )}
                     {!stale && <EventEvidence event={e} {...{l,compact}}/>}
+                    {!compact && !stale && linked.has(e.id) && <details className="z-symptoms">
+                      <summary>{l('מדדים חסרים','Missing measurements')} · {linked.get(e.id).length}</summary>
+                      <div className="z-linked">
+                        {linked.get(e.id).map(item=><button key={item.id} disabled={busy} onClick={()=>onService(item.case_id)}>
+                          {l(...item.label)}{item.hostids[0]!==e.hostids[0] && ' · '+item.hosts[item.hostids[0]]}
+                        </button>)}
+                      </div>
+                    </details>}
                     {!stale && e.upstream_failure && <button onClick={()=>onDevice(e.upstream_failure.id)}>
                       {l('בדקו קודם את החיבור','Check upstream first')} · {e.upstream_failure.name}
                     </button>}

@@ -5,16 +5,32 @@ from contextlib import closing
 import json
 import logging
 import math
+import shutil
 import statistics
 import time
 
 from .device_identity import equipment_links, mac_address, neighbors, resolve
+from .incident_desk import reachability_failures
 from .video_inventory import enrich_video, load
 from .guard_catalog import FIELDS, PROFILES, LEARN, POLICY, SOURCES, classify
 from .guard_sites import Sources, init_sites, invalid, short
 from .network_monitor import KEYS as NETWORK_KEYS, TTL as NETWORK_TTL, local_address
 from . import alta_poe, alta_rf, network_replay
 from .zabbix import EngineError
+
+
+def linked_outage(row, failures):
+    if row['origin'] == 'zabbix' and row['code'] in ('missing.latency', 'missing.loss'):
+        parent = failures.get(row['host'])
+        if parent:
+            return parent.get('related_to') or parent['id']
+
+
+def move_status(row, now, stale):
+    state = row['move_state']
+    if stale or not row['checked'] or not 0 <= now - row['checked'] <= 180:
+        state = 'unseen'
+    return dict(move_state=state, last_seen=row['last_seen'], observations=row['observations'] or 0)
 
 
 def video_status(kind, checks, unavailable):
@@ -70,6 +86,9 @@ class Guard(Sources):
                   source TEXT, host TEXT, ip TEXT, mac TEXT, destination TEXT, PRIMARY KEY(source,host));
                 CREATE TABLE IF NOT EXISTS guard_moves(
                   case_id INTEGER PRIMARY KEY, old_ip TEXT, new_ip TEXT, mac TEXT);
+                CREATE TABLE IF NOT EXISTS guard_move_checks(
+                  move_id INTEGER PRIMARY KEY, move_state TEXT, checked INTEGER,
+                  first_seen INTEGER, last_seen INTEGER, observations INTEGER);
                 CREATE TABLE IF NOT EXISTS guard_seen(
                   source TEXT, ip TEXT, stamp INTEGER, PRIMARY KEY(source,ip));
                 CREATE TABLE IF NOT EXISTS guard_rf_advice(
@@ -151,6 +170,19 @@ class Guard(Sources):
                 'SELECT COUNT(*) FROM guard_cases WHERE source=? AND closed IS NULL', (self.source,)
             ).fetchone()[0]
 
+    def linked_alerts(self, db, source, snapshot, feed):
+        """The delivery poll may run before the collector has recorded a new outage."""
+        if 'service_events' in snapshot:
+            return {e['id'] for e in snapshot['service_events'] if e.get('symptom')}
+        failures = reachability_failures(snapshot)
+        ids = [r['id'][6:] for r in feed if r['id'].startswith('guard-')]
+        if not failures or not ids:
+            return set()
+        params = ','.join('?' for _ in ids)
+        return {'guard-'+str(row['id']) for row in db.execute(
+            f"""SELECT id,host,origin,code FROM guard_cases WHERE source=? AND closed IS NULL
+                AND id IN ({params})""", (source,*ids)) if linked_outage(row, failures)}
+
     def triage(self, snapshot, now=None):
         """Operator-only. Attach service cases without changing Zabbix IDs, recovery or notifications."""
         now = now or int(time.time())
@@ -158,8 +190,9 @@ class Guard(Sources):
         with closing(self.core.db()) as db:
             cases = db.execute(
                 """SELECT c.id,c.host,c.name,c.code,c.origin,c.opened,c.updated,c.severity,c.owner,c.escalated,
-                   c.value,c.threshold,c.baseline,m.old_ip,m.new_ip,
+                   c.value,c.threshold,c.baseline,m.old_ip,m.new_ip,v.move_state,v.checked,v.last_seen,v.observations,
                    COUNT(*) OVER () AS total FROM guard_cases c LEFT JOIN guard_moves m ON c.id=m.case_id
+                   LEFT JOIN guard_move_checks v ON c.id=v.move_id
                    WHERE c.source=? AND c.closed IS NULL
                    ORDER BY severity DESC, escalated DESC, opened, id LIMIT 500""",
                 (source,),
@@ -179,12 +212,14 @@ class Guard(Sources):
                         }
         snapshot['guard_count'] = cases[0]['total'] if cases else 0
         snapshot['services_truncated'] = snapshot['guard_count'] > len(cases)
+        snapshot['grouped_count'] = 0
+        failures = reachability_failures(snapshot)
         alerts = snapshot['service_events'] = []
         if not cases and not ports and not snapshot.get('events'):
             return
         hosts = {d['id']: d for d in snapshot['devices']}
         links = equipment_links(snapshot['devices']) if not snapshot.get('stale') else {}
-        moves = {c['host']: c['new_ip'] for c in cases if c['code']=='ip_changed' and c['new_ip']}
+        moves = {}
         storage = {c['host'] for c in cases if c['code'] in ('disk_ok', 'free_disk')
                    and 0 <= now - c['updated'] <= FIELDS[c['code']]['ttl']}
         for row in cases:
@@ -206,7 +241,14 @@ class Guard(Sources):
                 'hosts': {row['host']: host['name']} if host else {},
             }
             if row['code'] == 'ip_changed':
-                event.update(old_ip=row['old_ip'], new_ip=row['new_ip'])
+                event.update(old_ip=row['old_ip'], new_ip=row['new_ip'],
+                             **move_status(row, now, snapshot.get('stale')))
+                if event['move_state'] in ('seen', 'verified', 'learned') and row['new_ip']:
+                    moves[row['host']] = row['new_ip']
+            parent = linked_outage(row, failures)
+            if parent:
+                event.update(related_to=parent, symptom=True)
+                snapshot['grouped_count'] += 1
             if field and field['rule'] != 'event' and not row['code'].startswith('missing.'):
                 ttl = NETWORK_TTL if row['origin'] == 'network' else field['ttl']
                 event['reading_stale'] = not 0 <= now - row['updated'] <= ttl
@@ -326,6 +368,11 @@ class Guard(Sources):
                         else message(row['code'], row['name'])),
                 notify=rules['enabled'] and rules['recovery'] and row['severity'] >= rules['severity'],
             )
+            # Keep the recovery in the journal, with one outward notification for the outage.
+            if row['origin'] == 'zabbix' and row['code'] in ('missing.latency', 'missing.loss'):
+                db.execute("""UPDATE engine_grouped SET through_seq=last_insert_rowid()
+                              WHERE source=? AND id=? AND stamp BETWEEN ? AND ?""",
+                           (row['source'], 'guard-' + str(row['id']), stamp-180, stamp))
 
     def _flag(
         self,
@@ -640,13 +687,58 @@ class Guard(Sources):
                         WHERE source=? AND host=? AND code='ip_changed' AND closed IS NULL""",
                         (ip, dest, mac, source, host),
                     )
+        self._check_moves(db, source, known, rows, occupied, now)
         return moved, learned
+
+    @staticmethod
+    def _registered(device):
+        return {mac_address(device.get('registered_mac')),
+                mac_address((device.get('equipment') or {}).get('macaddress_a'))} - {''}
+
+    def _owners(self, db, source, known):
+        owners = defaultdict(set)
+        for host, device in known.items():
+            for mac in self._registered(device):
+                owners[mac].add(host)
+        for host, ip, mac in db.execute('SELECT host,ip,mac FROM guard_bindings WHERE source=?', (source,)):
+            if host in known and known[host]['ip'] == ip and not self._registered(known[host]):
+                owners[mac].add(host)
+        return owners
+
+    def _check_moves(self, db, source, known, rows, occupied, now):
+        """A long-open suggestion is not proof of a stable address. Count separate local checks."""
+        pending = db.execute("""SELECT g.id,g.host,m.*,v.* FROM guard_cases g
+            JOIN guard_moves m ON g.id=m.case_id LEFT JOIN guard_move_checks v ON v.move_id=g.id
+            WHERE g.source=? AND g.closed IS NULL""", (source,)).fetchall()
+        if not pending:
+            return
+        owners = self._owners(db, source, known)
+        for e in pending:
+            host, ip, mac = e['host'], e['new_ip'], e['mac']
+            device = known.get(host, {})
+            observed = rows.get(ip, {}).get('mac')
+            registered = self._registered(device)
+            first, last, checks = 0, e['last_seen'] or 0, 0
+            if (ip in occupied or device.get('ip') != e['old_ip'] or owners[mac] != {host}
+                    or registered - {mac} or (observed and observed != mac)):
+                state = 'conflict'
+            elif not observed or device['status'] in ('paused', 'maintenance') or not device.get('managed'):
+                state = 'unseen'
+            else:
+                continuing = (e['move_state'] in (('seen','verified') if registered else ('learned',))
+                              and 0 <= now-last <= 180)
+                first = e['first_seen'] if continuing else now
+                checks = e['observations'] + int(now > last) if continuing else 1
+                last = now
+                state = ('learned' if not registered else
+                         'verified' if checks >= 2 and last-first >= 45 else 'seen')
+            db.execute('INSERT OR REPLACE INTO guard_move_checks VALUES(?,?,?,?,?,?)',
+                       (e['id'], state, now, first, last, checks))
 
     @staticmethod
     def _can_follow(d, mac):
         # A learned neighbor alone is sufficient for a suggestion, never for automatic writes.
-        saved = {mac_address(d.get('registered_mac')), mac_address((d.get('equipment') or {}).get('macaddress_a'))}
-        return (saved - {''} == {mac} and d.get('managed') and local_address(d['ip']) and ':' not in d['ip']
+        return (Guard._registered(d) == {mac} and d.get('managed') and local_address(d['ip']) and ':' not in d['ip']
                 and d.get('status') not in ('paused', 'maintenance')
                 and not any(d.get(k) for k in ('local_host', 'video_conflict', 'maintenance', 'paused')))
 
@@ -657,8 +749,9 @@ class Guard(Sources):
         with closing(self.core.db()) as db:
             pending = db.execute(
                 """SELECT id,host,new_ip,mac FROM guard_cases JOIN guard_moves ON case_id=id
-                WHERE source=? AND id>? AND closed IS NULL AND owner='' AND opened<=?
-                ORDER BY id""", (self.source, after, now - 45)).fetchall()
+                JOIN guard_move_checks ON move_id=id
+                WHERE source=? AND id>? AND closed IS NULL AND owner='' AND move_state='verified' AND checked=?
+                ORDER BY id""", (self.source, after, now)).fetchall()
         changed = False
         for event in pending:
             ip = event['new_ip']
@@ -669,21 +762,23 @@ class Guard(Sources):
             if not self.core.ping(ip):
                 continue
             try:
-                self.move(event['id'], 'HNM', automatic=True)
+                self.move(event['id'], 'HNM', automatic=True, checked=now)
                 changed = True
             except (EngineError, OSError) as exc:
                 logging.warning('Monitoring address pending review (%s)', type(exc).__name__)
         return changed
 
-    def move(self, case, actor, *, automatic=False):
+    def move(self, case, actor, *, automatic=False, checked=None):
         with self.engine.lock:
             snap = self.engine.snapshot(force=True)
             with closing(self.core.db()) as db:
                 event = db.execute(
-                    """SELECT guard_cases.*,old_ip,new_ip,mac FROM guard_cases
-                    JOIN guard_moves ON id=case_id WHERE source=? AND id=? AND closed IS NULL""",
+                    """SELECT guard_cases.*,old_ip,new_ip,mac,move_state,checked FROM guard_cases
+                    JOIN guard_moves ON id=case_id LEFT JOIN guard_move_checks ON id=move_id
+                    WHERE source=? AND id=? AND closed IS NULL""",
                     (self.source, case),
                 ).fetchone()
+                owners = self._owners(db, self.source, {d['id']:d for d in snap['devices']})
             if not event or snap.get('stale'):
                 raise EngineError('identity_changed')
             d = next((d for d in snap['devices'] if d['id'] == event['host']), None)
@@ -698,14 +793,15 @@ class Guard(Sources):
                 or not d['managed']
                 or d['ip'] != event['old_ip']
                 or d['status'] in ('paused', 'maintenance')
-                or mac_address(d.get('registered_mac')) not in ('', mac)
+                or owners[mac] != {d['id']} or self._registered(d) - {mac}
                 or observed.get(target, {}).get('mac') != mac
-                or any(item['ip'] == target for item in snap['devices'])
+                or any(item['ip'] == target for item in [*snap['devices'], *self.engine.archived.values()])
             ):
                 raise EngineError('identity_changed')
             if automatic:
                 after = self.follow_ip()
                 if (after is None or case <= after or event['owner'] or not self._can_follow(d, mac)
+                        or event['move_state'] != 'verified' or event['checked'] != checked
                         or not local_address(target) or ':' in target):
                     raise EngineError('identity_changed')
             payload = {'ip': target}
@@ -726,6 +822,7 @@ class Guard(Sources):
         now, source, rules = now or int(time.time()), self.source, self.desk.rules()
         known = {d['id']: d for d in snapshot['devices']}
         catalog = load(self.engine, source)
+        failures = reachability_failures(snapshot)
         hints = self.engine.identities.current()
         rows = neighbors(self.core)
         with closing(self.core.db()) as db, db:
@@ -805,11 +902,26 @@ class Guard(Sources):
                 if not seen or now - seen[0] > 86400:
                     self._flag(db, source, rules, '', ip, 'new_device', 'local', now, True)
                 db.execute('INSERT OR REPLACE INTO guard_seen VALUES(?,?,?)', (source, ip, now))
+            # Preserve ownership and history. A later independent escalation has a new sequence.
+            linked = set()
+            if failures:
+                for case in db.execute("""SELECT id,host,origin,code FROM guard_cases
+                        WHERE source=? AND closed IS NULL AND origin='zabbix'""", (source,)):
+                    if linked_outage(case, failures):
+                        linked.add(case['id'])
+                seq = db.execute('SELECT COALESCE(MAX(seq),0) FROM engine_log').fetchone()[0]
+                db.executemany('INSERT OR REPLACE INTO engine_grouped VALUES(?,?,?,?)',
+                               [(source, 'guard-'+str(key), now, seq) for key in linked])
             for event in db.execute(
                 """SELECT * FROM guard_cases WHERE source=? AND closed IS NULL AND
                     code!='rf_channel' AND owner='' AND escalated=0 AND opened<=? AND severity>=?""",
                 (source, now - rules['minutes'] * 60, rules['severity']),
             ):
+                # Observe runs just before ingest. Give returning hosts one cycle to report.
+                if event['id'] in linked or (event['origin']=='zabbix' and db.execute(
+                        'SELECT 1 FROM engine_grouped WHERE source=? AND id=? AND stamp BETWEEN ? AND ?',
+                        (source, 'guard-'+str(event['id']), now-180, now)).fetchone()):
+                    continue
                 db.execute('UPDATE guard_cases SET escalated=1 WHERE id=?', (event['id'],))
                 self.desk.record(
                     db,
@@ -826,6 +938,61 @@ class Guard(Sources):
     def network_limits(self):
         with closing(self.core.db()) as db:
             return {host:profile.get('limits', {}) for host,profile in self._profiles(db, self.source).items()}
+
+    def monitor_health(self, snapshot, now=None, admin=False):
+        """Inventory-wide evidence, before pagination. No active probes or remote requests."""
+        now = now or int(time.time())
+        paired = (self.engine.directory/'home-assistant-token.sha256').is_file()
+        if not paired:
+            with closing(self.core.db()) as db:
+                paired = db.execute("""SELECT 1 FROM guard_keys WHERE source=?
+                    AND kind='ha_read' AND revoked=0 LIMIT 1""", (self.source,)).fetchone() is not None
+        cycles = self.desk.cycles(now, paired)
+        starting = any(r['key']=='collector' and r['state']=='starting' for r in cycles)
+        stale = snapshot.get('stale')
+        rows = []
+
+        def coverage(key, values, waiting=False):
+            total = len(values)
+            known = 0 if stale else sum(bool(value) for value in values)
+            state = ('late' if stale else 'starting' if not total or (waiting and not known)
+                     else 'ok' if total == known else 'partial')
+            rows.append(dict(key=key, state=state, current=known, total=total))
+
+        devices = [d for d in snapshot['devices'] if d['status'] not in ('maintenance','paused')]
+        coverage('probes', [d['status'] in ('online','offline') for d in devices])
+        rows.extend(cycles)
+        reports = [self.engine.network.report(d, now) for d in devices if d.get('managed') and d.get('snmp_interface')]
+        if reports:
+            coverage('snmp', reports, starting)
+            power = [r.get('poe_stamp') and 0 <= now-r['poe_stamp'] <= NETWORK_TTL
+                     for r in reports if 'poe_status' in r]
+            if power:
+                coverage('poe', power)
+        radios = self.rf_5ghz(devices, now)
+        if radios:
+            coverage('rf', [r['decision']!='stale' for r in radios], starting)
+        if snapshot.get('events_truncated') or snapshot.get('services_truncated'):
+            rows.append(dict(key='events', state='partial'))
+        if admin:
+            from .transfer import Transfer
+            try:
+                transfer = Transfer(self.core)
+                if transfer.daily()['enabled']:
+                    paths = transfer.paths('daily')
+                    stamp = int(paths[0].stat().st_mtime) if paths else 0
+                    rows.append(dict(key='backup', stamp=stamp, state='ok' if 0 <= now-stamp <= 90000 else 'late'))
+            except (OSError, ValueError, EngineError, TypeError, KeyError):
+                rows.append(dict(key='backup', state='error'))
+            try:
+                disk = shutil.disk_usage(self.engine.directory)
+                rows.append(dict(key='disk', free_mb=disk.free//1048576,
+                                 state='low' if disk.free < 512*1048576 else 'ok'))
+            except OSError:
+                rows.append(dict(key='disk', state='error'))
+        state = ('partial' if any(r['state'] not in ('ok','starting') for r in rows)
+                 else 'starting' if any(r['state']=='starting' for r in rows) else 'ok')
+        return dict(state=state, rows=rows)
 
     def dashboard(self, snapshot, now=None, details=True):
         now, source = now or int(time.time()), self.source
@@ -859,14 +1026,22 @@ class Guard(Sources):
                     dict(r)
                     for r in db.execute(
                         f"""SELECT id,host,name,code,origin,opened,updated,value,
-                    threshold AS 'limit',baseline,severity,owner,closed,escalated,old_ip,new_ip,mac FROM guard_cases
+                    threshold AS 'limit',baseline,severity,owner,closed,escalated,old_ip,new_ip,mac,
+                    move_state,checked,last_seen,observations FROM guard_cases
                     LEFT JOIN guard_moves ON id=case_id
+                    LEFT JOIN guard_move_checks ON id=move_id
                     WHERE source=? AND closed {condition} ORDER BY {sort}""",
                         (source,),
                     )
                 ]
 
             active, closed = cases(False), cases(True)
+            failures = reachability_failures(snapshot)
+            for case in active:
+                if case['code'] == 'ip_changed':
+                    case.update(move_status(case, now, snapshot.get('stale')))
+                if linked_outage(case, failures):
+                    case['symptom'] = True
         scores = {k: {'total': 0, 'known': 0, 'ok': 0} for k in ('network', 'video', 'home', 'policy')}
         devices = []
         for d in snapshot['devices']:
@@ -1125,7 +1300,9 @@ class Guard(Sources):
                         for start in range(0, len(samples), 500):
                             self.ingest('zabbix', samples[start : start + 500], snapshot, now)
                         self.poll(snapshot, now)
+                    self.desk.cycle('collector', not snapshot.get('stale'))
             except Exception as exc:
+                self.desk.cycle('collector', False)
                 logging.warning('HOMEii service monitor will retry (%s)', type(exc).__name__)
             stop.wait(60)
 

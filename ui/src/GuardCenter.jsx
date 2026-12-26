@@ -13,7 +13,7 @@ import {
   ListChecks,
 } from 'lucide-react';
 import { api } from './api';
-import { Pager, Switcher, serviceTitle } from './NetworkViews';
+import { Pager, Switcher, serviceTitle, moveLabel } from './NetworkViews';
 import Connections from './GuardConnections';
 import NetworkOverview from './NetworkOverview';
 import './guard.css';
@@ -121,7 +121,7 @@ function Scores({ data, l, onSelect, selection, canAcknowledge }) {
   );
 }
 
-function AddressChange({ e, l, admin, closed, busy, act, post }) {
+function AddressChange({ e, l, admin, closed, busy, act, post, time }) {
   const [confirm, ask] = useState(false);
   const [copy, status] = useState('');
   return (
@@ -135,7 +135,12 @@ function AddressChange({ e, l, admin, closed, busy, act, post }) {
         </strong>
         <small dir="ltr">MAC · {e.mac}</small>
       </div>
-      {!closed && (
+      {!closed && e.move_state && <small>
+        {moveLabel(e.move_state,l)}
+        {!!e.observations && !['unseen','conflict'].includes(e.move_state) && <> · {e.observations} {l('תצפיות','observations')}</>}
+        {!!e.last_seen && <> · {l('התאמה אחרונה','Last match')} <bdi>{time(e.last_seen)}</bdi></>}
+      </small>}
+      {!closed && e.move_state!=='conflict' && (
         <div className="z-toolbar">
           <button
             onClick={async () => {
@@ -220,6 +225,8 @@ function Finding({ e, data, l, time, act, post, busy, openDevice, add, admin, cl
           <strong>{title}</strong>
           <small>
             <bdi>{e.name}</bdi> · {e.origin}
+            {!closed && e.move_state && <> · {moveLabel(e.move_state,l)}</>}
+            {!closed && e.symptom && <> · {l('מקושר לניתוק','Linked to outage')}</>}
           </small>
         </span>
         <span className="z-copy">
@@ -263,7 +270,7 @@ function Finding({ e, data, l, time, act, post, busy, openDevice, add, admin, cl
               ? l('בדקו שהמקור מחובר וממשיך לדווח.', 'Verify the connection and reporting interval.')
               : f && l(...f.help)}
           </p>
-          {e.code === 'ip_changed' && <AddressChange {...{ e, l, admin, closed, busy, act, post }} />}
+          {e.code === 'ip_changed' && <AddressChange {...{ e, l, admin, closed, busy, act, post, time }} />}
           {prefix === 'anomaly' && (
             <small>
               {l(
@@ -319,12 +326,17 @@ function Cases(props) {
   const { data, l } = props;
   const [closed, toggle] = useState(false);
   const [q, set] = useState(props.showMoves ? l('שינוי כתובת IP', 'IP address changed') : '');
+  const [includeLinked, showLinked] = useState(false);
+  const [moveFilter, filterMoves] = useState('');
+  const linkedCount = data.findings.filter(e=>e.symptom).length;
+  const moves = data.findings.filter(e=>e.code==='ip_changed' && e.move_state);
   const [page, go] = useState(1);
   const rows = (closed ? data.closed : data.findings).filter((e) =>
     props.serviceCase
       ? e.id === props.serviceCase
-      : [
+      : (closed || ((!e.symptom || includeLinked) && (!moveFilter || e.move_state===moveFilter))) && [
           e.name,
+          e.old_ip, e.new_ip, e.mac,
           e.origin,
           e.owner,
           e.code,
@@ -366,6 +378,20 @@ function Cases(props) {
           </button>
         </div>
       )}
+      {!props.serviceCase && !closed && <div className="z-linked">
+        {moves.length>0 && <select aria-label={l('אימות שינויי כתובת','IP verification')} value={moveFilter}
+          onChange={e=>{filterMoves(e.target.value);go(1);}}>
+          <option value="">{l('כל מצבי האימות','All verification states')}</option>
+          {['verified','seen','learned','conflict','unseen'].map(state=>{
+            const count=moves.filter(e=>e.move_state===state).length;
+            return count>0 && <option key={state} value={state}>{moveLabel(state,l)} · {count}</option>;
+          })}
+        </select>}
+        {linkedCount>0 && !moveFilter && !props.showMoves && <button aria-pressed={includeLinked}
+          onClick={()=>{showLinked(!includeLinked);go(1);}}>
+          {includeLinked ? l('הסתרת מדדים מקושרים','Hide linked readings') : l('הצגת מדדים מקושרים','Show linked readings')} · {linkedCount}
+        </button>}
+      </div>}
       <div className="g-list">
         {rows.slice((current - 1) * size, current * size).map((e) => (
           <Finding key={e.id} {...props} e={e} closed={closed} />

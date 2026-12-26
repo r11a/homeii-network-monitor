@@ -57,6 +57,95 @@ def guard(stack):
     return Guard(IncidentDesk(core, stack.engine))
 
 
+def test_grouping_preserves_raw_cases_and_filters_both_feeds_until_recovery(stack, monkeypatch):
+    from app.incident_desk import correlate
+    from app.guard_routes import guard_for
+    g = guard_for(core)
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: [])
+    rules = g.desk.rules(dict(enabled=True, minutes=1, recovery=True, severity=0))
+    now = int(time.time())
+    stack.host.update(status='offline')
+    stack.snap['events'] = [dict(id='8', name='Camera unavailable by ICMP ping', hostids=['42'],
+                                 severity=4, since=now-100, acknowledged=False)]
+    correlate(stack.snap)
+    with core.db() as db:
+        for code in ('missing.latency', 'missing.loss', 'loss'):
+            g._flag(db,g.source,rules,'42','Camera',code,'zabbix',now-90,True)
+        g._flag(db,g.source,rules,'42','Camera','missing.loss','manual',now-90,True)
+    g.desk.observe(stack.snap)
+    assert len(g.desk.enrich(stack.snap,True)['notifications'])==3
+    g.observe(stack.snap, now)
+    g.triage(stack.snap, now)
+    hidden = {e['id'] for e in stack.snap['service_events'] if e.get('related_to')=='8'}
+    assert len(hidden) == stack.snap['grouped_count'] == 2
+    assert stack.snap['guard_count'] == 4
+    assert sum(bool(e.get('symptom')) for e in g.dashboard(stack.snap)['findings']) == 2
+    for key, for_ha in [('browser_feed',False),('notifications',True)]:
+        ids = {r['id'] for r in g.desk.enrich(stack.snap,for_ha)[key]}
+        assert len(ids)==3 and '8' in ids and not hidden.intersection(ids)
+    for change in ({'events_truncated':True},{'stale':True},{'events':[]},
+                   {'events':[dict(stack.snap['events'][0],suppressed=True)]}):
+        other = dict(stack.snap, **change)
+        g.triage(other,now)
+        assert not other['grouped_count']
+    stack.host.update(status='online')
+    g.observe(stack.snap,now+60)
+    g.triage(stack.snap,now+60)
+    assert stack.snap['grouped_count']==0 and stack.snap['guard_count']==4
+    with core.db() as db:
+        for code in ('missing.latency','missing.loss'):
+            g._flag(db,g.source,rules,'42','Camera',code,'zabbix',now+60,False)
+    assert len(g.dashboard(stack.snap)['closed'])==2
+    assert not any(e['id'] in hidden for e in g.desk.enrich(stack.snap, True)['notifications'])
+
+
+def test_health_counts_measured_outages_and_excludes_maintenance(stack):
+    g = guard(stack)
+    now = int(time.time())
+    stack.host['status']='offline'
+    stack.snap['devices'].append(dict(stack.host, id='43',status='maintenance'))
+    g.desk.cycle('journal', now=now)
+    g.desk.cycle('collector', now=now)
+    health = g.monitor_health(stack.snap,now)
+    assert health['state']=='ok' and health['rows'][0]['current']==health['rows'][0]['total']==1
+    stack.host['status']='unknown'
+    g.desk.cycle('collector',False,now+10)
+    health = g.monitor_health(stack.snap,now+100)
+    rows = {r['key']:r for r in health['rows']}
+    assert rows['probes']['current']==0 and rows['journal']['state']=='late'
+    assert rows['collector']['state']=='error' and rows['collector']['stamp']==now
+    assert 'disk' not in rows and 'ha' not in rows and health['state']=='partial'
+    stack.host['snmp_interface']=True
+    (stack.engine.directory/'home-assistant-token.sha256').touch()
+    rows = {r['key']:r for r in g.monitor_health(stack.snap,now+1000,admin=True)['rows']}
+    assert rows['ha']['state']=='late' and rows['snmp']['current']==0 and 'disk' in rows
+
+
+def test_address_check_resets_on_gap_and_blocks_inventory_collisions(stack, monkeypatch):
+    g = guard(stack)
+    now = int(time.time())-480
+    mac = '00:11:22:33:44:55'
+    stack.host.update(registered_mac=mac, ip='10.0.0.5')
+    row = dict(ip='10.0.0.9',mac=mac)
+    monkeypatch.setattr(core,'read_proc_arp',lambda:[row])
+    monkeypatch.setattr(stack.engine,'update_host',lambda *a,**k:pytest.fail('unexpected write'))
+    def check(offset):
+        g.observe(stack.snap,now+offset)
+        return g.dashboard(stack.snap,now+offset)['findings'][0]
+    assert check(0)['move_state']=='seen' and check(0)['observations']==1
+    assert check(60)['move_state']=='verified'
+    assert check(360)['move_state']=='seen'
+    stack.snap['devices'].append(dict(stack.host,id='51',ip='10.0.0.10'))
+    case=check(420)
+    assert case['move_state']=='conflict'
+    with pytest.raises(EngineError):
+        g.move(case['id'],'operator')
+    stack.snap['devices'].pop()
+    stack.engine.archived['51'] = dict(ip=row['ip'])
+    with pytest.raises(EngineError):
+        g.move(case['id'],'operator')
+
+
 def test_address_move_is_remembered_deduplicated_and_rechecked(stack, monkeypatch):
     g = guard(stack)
     mac = '00:11:22:33:44:55'

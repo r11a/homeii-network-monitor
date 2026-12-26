@@ -7,7 +7,7 @@ import AddDevices from './AddDevices';
 import { BulkEditor, DeviceEditor, IdentityReview, Telemetry } from './DeviceAdmin';
 import EngineSettings from './EngineSettings';
 import { DeviceMonitor, DeviceIdentity } from './EngineHistory';
-import { Categories, Devices, Incidents, Switcher } from './NetworkViews';
+import { Categories, Devices, Incidents, Switcher, moveLabel } from './NetworkViews';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
@@ -223,6 +223,42 @@ function HeaderMenu({ label, icon: Icon, current, children, showLabel=false, cou
   </div>;
 }
 
+function MonitorHealth({health, l, time, stale}) {
+  const checks = {
+    probes: [l('בדיקות רשת עדכניות','Fresh network checks'),l('כולל התקנים שנמדדו ולא ענו','Includes measured offline devices')],
+    journal: [l('יומן תקלות','Incident journal'),l('בדקו את חיבור Zabbix ואת רישום התקלות','Check Zabbix and the event journal')],
+    collector: [l('איסוף מדדים ובדיקת IP','Metrics and IP checks'),l('בדקו את יומן איסוף המדדים','Check the collector log')],
+    ha: [l('קריאת Home Assistant','Home Assistant read'),l('בדקו את החיבור ואת מרווח הרענון','Check pairing and refresh interval')],
+    snmp: [l('ציוד SNMP','SNMP devices'),l('בדקו דיווחים אחרונים במסך הרשת','Check last reports in Network')],
+    poe: [l('מדידות הספק PoE','PoE readings'),l('בדקו את חיבור המתג','Check switch connectivity')],
+    rf: [l('סריקות RF · 5 GHz','RF scans · 5 GHz'),l('בדקו את מועד הסריקה בכל נקודה','Review the last scan on each AP')],
+    events: [l('רשימת תקלות','Incident list'),l('רק חלק מהאירועים זמינים','Only some events are available')],
+    backup: [l('גיבוי יומי','Daily backup'),l('בדקו את הגיבוי האחרון','Review the latest backup')],
+    disk: [l('שטח פנוי','Free space'),l('בדקו את האחסון בשרת','Check server storage')],
+  };
+  const states = {ok:l('תקין','Current'),starting:l('ממתין לנתונים','Waiting'),late:l('לא עדכני','Overdue'),
+    partial:l('חלקי','Partial'),error:l('שגיאה','Error'),low:l('שטח נמוך','Low space')};
+  if (stale || !health) return <p>{l('אין נתוני ניטור עדכניים','No current monitoring data')}</p>;
+  return <div className="z-health-list">
+    {health.rows.map(r=>{
+      const ok=r.state==='ok', waiting=r.state==='starting';
+      const [title, hint]=checks[r.key] || [r.key,''];
+      return <div key={r.key} className={ok?'z-online':waiting?'z-unknown':'z-warn'}>
+        <span><strong>{title}</strong>
+          {r.key==='probes' && <small>{hint}</small>}
+          {r.key!=='probes' && !ok && !waiting && <small>{hint}</small>}
+          {!!r.stamp && <small>{l('הצלחה אחרונה','Last success')} · <bdi>{time(r.stamp)}</bdi></small>}
+        </span>
+        <span className="z-state">
+          {r.current!=null && <bdi dir="ltr">{r.current} / {r.total}</bdi>}
+          {r.free_mb!=null && <bdi dir="ltr">{(r.free_mb/1024).toFixed(1)} GB</bdi>}
+          {(!ok || (r.current==null && r.free_mb==null)) && states[r.state]}
+        </span>
+      </div>;
+    })}
+  </div>;
+}
+
 function HeaderAlerts({ snapshot, moveCount, l, time, openDevice, onService, allOffline, allMoves, addressHistory }) {
   const count = snapshot.counts?.offline || 0;
   const recent = snapshot.moves?.recent || [];
@@ -261,6 +297,7 @@ function HeaderAlerts({ snapshot, moveCount, l, time, openDevice, onService, all
           <span>
             <bdi>{e.hosts?.[e.hostids?.[0]] || e.name}</bdi>
             {e.old_ip && e.new_ip && <small dir="ltr">{e.old_ip+' → '+e.new_ip}</small>}
+            {e.move_state && <small>{moveLabel(e.move_state,l)}</small>}
           </span>
           {e.since>0 && <small title={time(e.since)}><bdi dir="ltr">{briefTime(e.since)}</bdi></small>}
         </button>)}
@@ -612,6 +649,12 @@ export default function ZabbixWorkspace() {
     ? [...events, ...snapshot.service_events]
     : events;
   const incidentCount = incidents.filter(e=>!e.related_to).length;
+  const serviceCount = (snapshot?.guard_count || 0) - (snapshot?.grouped_count || 0);
+  const health = snapshot?.monitor_health;
+  const healthTone = stale || !snapshot || health?.state==='starting' ? 'z-unknown'
+    : health?.state==='partial' ? 'z-warn' : 'z-online';
+  const healthText = healthTone==='z-unknown' ? l('ממתינים למדידה','Waiting for current data')
+    : healthTone==='z-warn' ? l('ניטור חלקי','Partial monitoring') : l('הניטור פעיל','Monitoring live');
   useEffect(() => {
     if (!snapshot || stale) return;
     const ids = new Set(events.map((e) => e.id + '-' + Number(!!e.escalated)));
@@ -758,7 +801,7 @@ export default function ZabbixWorkspace() {
     <button key={key} onClick={()=>navigate(key)} aria-current={tab===key?'page':undefined}>
       <Icon size={17}/><span>{name}</span>
       {key==='events' && !stale && incidentCount>0 && <b>{incidentCount}{(snapshot?.events_truncated || snapshot?.services_truncated)?'+':''}</b>}
-      {key==='guard' && !stale && snapshot?.guard_count>0 && <b>{snapshot.guard_count}</b>}
+      {key==='guard' && !stale && serviceCount>0 && <b>{serviceCount}</b>}
     </button>
   );
   const moveCount = canAcknowledge ? snapshot?.moves?.count || 0 : 0;
@@ -961,10 +1004,10 @@ export default function ZabbixWorkspace() {
             <>
               <div className={admin && tab==='devices' ? 'z-between z-inventory-bar' : 'z-between'}>
                 <div className="z-live">
-                  <i className={snapshot && !stale ? 'z-online' : 'z-unknown'} />
-                  {snapshot && !stale
-                    ? l('הניטור פעיל', 'Monitoring live')
-                    : l('ממתינים למדידה', 'Waiting for current data')}
+                  {health ? <button className="z-health-trigger" onClick={()=>setModal({health:true})}
+                    aria-label={l('בריאות הניטור','Monitoring health')+' · '+healthText} aria-haspopup="dialog">
+                    <i className={healthTone}/>{healthText}<Activity size={14}/>
+                  </button> : <><i className={healthTone}/>{healthText}</>}
                   <bdi title={time(snapshot?.updated_at)}>{importButton && width<=640 && snapshot?.updated_at
                     ? new Date(snapshot.updated_at*1000).toLocaleTimeString('en-GB') : time(snapshot?.updated_at)}</bdi>
                   <button aria-label={l('רענון', 'Refresh')} onClick={() => setReload((n) => n + 1)}>
@@ -1110,6 +1153,9 @@ export default function ZabbixWorkspace() {
           </form>
         </Modal>
       )}
+      {modal?.health && <Modal title={l('בריאות הניטור','Monitoring health')} l={l} close={close}>
+        <MonitorHealth {...{health,l,time,stale}}/>
+      </Modal>}
       {modal?.timeline && canAcknowledge && <Modal wide title={l('ציר זמן','Timeline')} l={l} close={close}>
         <Timeline {...{time,l,reload}} addresses={modal.addresses} host={modal.host}/>
       </Modal>}

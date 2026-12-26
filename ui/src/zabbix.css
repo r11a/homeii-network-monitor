@@ -188,6 +188,17 @@
   .z-grid .z-category .z-art .lucide { color:color-mix(in srgb,var(--material) 74%,var(--z-text)); }
   .z-event.z-offline,.z-event.z-warn { background:var(--z-panel); }
   .z-live .z-online { box-shadow:0 0 0 4px color-mix(in srgb,var(--z-online) 13%,transparent); }
+  .z-live .z-health-trigger { width:auto; gap:7px; font:inherit; padding:0 3px; }
+  .z-live .z-health-trigger:hover { color:var(--z-text); }
+  .z-health-list>div { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:13px 0; }
+  .z-health-list>div+div { border-top:1px solid var(--z-line); }
+  .z-health-list strong { font-size:14px; font-weight:560; }
+  .z-health-list small,.z-merged { display:block; font-size:12px; font-weight:400; color:var(--z-muted); }
+  .z-health-list .z-state { display:flex; flex-wrap:wrap; justify-content:flex-end; max-width:46%; font-variant-numeric:tabular-nums; gap:6px; }
+  .z-symptoms { color:var(--z-muted); font-size:13px; }
+  .z-symptoms summary { width:fit-content; cursor:pointer; padding:4px 0; }
+  .z-symptoms summary:hover { color:var(--z-detail); }
+  .z-linked select { min-width:0; max-width:100%; font-size:13px; }
   button.z-pending { color:var(--z-text); background:var(--z-panel); box-shadow:var(--z-shadow); border-radius:15px; padding:11px 16px; gap:10px; text-align:start; }
   .z-pending svg { color:var(--z-copper); }
   .z-pending span { margin-inline-start:auto; font-size:13px; color:var(--z-detail); }

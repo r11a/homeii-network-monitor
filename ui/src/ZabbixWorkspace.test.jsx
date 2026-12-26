@@ -105,6 +105,42 @@ it('previews equipment and requires an explicit import',async()=>{
 });
 
 
+it('keeps linked readings accessible without repeating a disconnection in the queue',()=>{
+  const onService=vi.fn();
+  const host={hostids:['42'],hosts:{42:'Lobby'},acknowledged:false,since:30,severity:3};
+  const events=[
+    {...host,id:'1',name:'Offline',diagnosis:{code:'verify_path'}},
+    {...host,id:'guard-12',case_id:12,service:'missing.loss',label:['אובדן','Loss'],symptom:true,related_to:'1'},
+    {...host,id:'guard-13',case_id:13,service:'ip_changed',label:['כתובת','IP'],old_ip:'192.0.2.1',new_ip:'192.0.2.2',move_state:'unseen'},
+  ];
+  render(<Incidents events={events} canAcknowledge onService={onService} l={(_,en)=>en} time={String}/>);
+  expect(screen.getAllByRole('article')).toHaveLength(2);
+  expect(screen.getByText(/of 3 alerts/)).toBeTruthy();
+  expect(screen.getByText('No current match')).toBeTruthy();
+  fireEvent.click(screen.getByText(/Missing measurements/));
+  fireEvent.click(screen.getByRole('button',{name:'Loss'}));
+  expect(onService).toHaveBeenCalledWith(12);
+  fireEvent.click(screen.getByText('Pending'));
+  expect(screen.getAllByRole('article')).toHaveLength(2);
+});
+
+it('distinguishes monitor health from device uptime and shows the last successful collection',async()=>{
+  const original=api.getMockImplementation();
+  api.mockImplementation(async(path,opts)=>{
+    const data=await original(path,opts);
+    if(path.startsWith('/engine/devices'))data.monitor_health={state:'partial',rows:[
+      {key:'probes',state:'ok',current:48,total:48},{key:'collector',state:'late',stamp:123}
+    ]};
+    return data;
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Monitoring health · Partial monitoring'}));
+  const dialog=within(screen.getByRole('dialog'));
+  expect(dialog.getByText('48 / 48')).toBeTruthy();
+  expect(dialog.getByText('Overdue')).toBeTruthy();
+  expect(dialog.getByText(/Last success/)).toBeTruthy();
+});
+
 it('shows measured handover times and filters the pending escalation',async()=>{
   api.mockResolvedValue({total:3,acknowledged:2,recovered:0,response:180,recovery:null,escalations:1});
   const events=[

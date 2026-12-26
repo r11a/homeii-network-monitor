@@ -3,6 +3,7 @@ from contextlib import closing
 import hashlib
 import json
 import logging
+import threading
 import time
 
 from .zabbix import EngineError
@@ -10,18 +11,25 @@ from .zabbix import EngineError
 DEFAULT_RULES = {'enabled': False, 'minutes': 15, 'severity': 0, 'recovery': True}
 
 
-def correlate(snapshot):
-    """Group concurrent reachability failures only along explicit dependencies."""
+def reachability_failures(snapshot):
+    """Only an unambiguous, current ICMP problem can explain missing ping measurements."""
     if snapshot.get('stale') or snapshot.get('events_truncated'):
-        return
+        return {}
     hosts = {d['id']: d for d in snapshot['devices']}
     failures = {}
-    for event in snapshot['events']:
+    for event in snapshot.get('events', []):
         ids = event.get('hostids', [])
         if (len(ids) == 1 and not event.get('suppressed') and
-                'unavailable by icmp ping' in event['name'].lower() and
+                'unavailable by icmp ping' in event.get('name', '').lower() and
                 hosts.get(ids[0], {}).get('status') == 'offline'):
             failures[ids[0]] = event
+    return failures
+
+
+def correlate(snapshot):
+    """Group concurrent reachability failures only along explicit dependencies."""
+    failures = reachability_failures(snapshot)
+    hosts = {d['id']: d for d in snapshot['devices']}
     for child, event in failures.items():
         device = hosts[child]
         upstream = hosts.get(device.get('parent'))
@@ -61,6 +69,9 @@ class IncidentDesk:
     def __init__(self, core, engine):
         self.core = core
         self.engine = engine
+        self._clock_lock = threading.Lock()
+        self._started = int(time.time())
+        self._cycles = {}
         with closing(core.db()) as conn:
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS engine_cases(
@@ -76,7 +87,29 @@ class IncidentDesk:
                   action TEXT, actor TEXT, detail TEXT, notify INTEGER);
                 CREATE INDEX IF NOT EXISTS engine_actions ON engine_log(source,id,seq);
                 CREATE INDEX IF NOT EXISTS engine_delivery ON engine_log(source,notify,seq);
+                CREATE TABLE IF NOT EXISTS engine_grouped(
+                  source TEXT, id TEXT, stamp INTEGER, through_seq INTEGER, PRIMARY KEY(source,id));
             """)
+
+    def cycle(self, worker, ok=True, now=None):
+        source = self.source
+        with self._clock_lock:
+            last = self._cycles.get((source, worker), (0, False))[0]
+            self._cycles[source, worker] = ((now or int(time.time())) if ok else last, ok)
+
+    def cycles(self, now, paired):
+        source = self.source
+        deadlines = {'journal': 90, 'collector': 240}
+        if paired:
+            deadlines['ha'] = 900
+        with self._clock_lock:
+            rows = []
+            for worker, deadline in deadlines.items():
+                stamp, ok = self._cycles.get((source, worker), (0, True))
+                state = ('error' if not ok else 'late' if not 0 <= now-(stamp or self._started) <= deadline
+                         else 'ok' if stamp else 'starting')
+                rows.append(dict(key=worker, stamp=stamp, state=state))
+            return rows
 
     @property
     def source(self):
@@ -252,15 +285,21 @@ class IncidentDesk:
                 'SELECT id,owner,accepted,escalated FROM engine_cases WHERE source=? AND closed IS NULL', (source,))}
             for event in result['events']:
                 event.update(known.get(event['id'], {}))
-            result['notifications' if for_ha else 'browser_feed'] = self.feed(conn, source, for_ha)
+            feed = self.feed(conn, source, for_ha)
+            if feed and hasattr(self, 'guard'):
+                linked = self.guard.linked_alerts(conn, source, result, feed)
+                feed = [r for r in feed if r['id'] not in linked]
+            result['notifications' if for_ha else 'browser_feed'] = feed
         return result
 
     def feed(self, conn, source, for_ha):
         rules = self.rules()
         if for_ha and not rules['enabled']:
             return []
-        rows = conn.execute("""SELECT seq,id,stamp,action,detail FROM engine_log
+        rows = conn.execute("""SELECT seq,id,stamp,action,detail FROM engine_log l
             WHERE source=? AND (notify=1 OR ?=0) AND action IN ('open','escalate','recovered')
+              AND NOT EXISTS (SELECT 1 FROM engine_grouped g
+                              WHERE g.source=l.source AND g.id=l.id AND l.seq<=g.through_seq)
               AND (action!='recovered' OR ?=1) AND stamp>=? ORDER BY seq DESC LIMIT ?""",
             (source, int(for_ha),int(rules['recovery']),int(time.time())-(86400 if for_ha else 300),500 if for_ha else 100))
         feed = list(reversed([dict(r) for r in rows]))
@@ -341,7 +380,10 @@ class IncidentDesk:
         while not stop.is_set() and self.core.zabbix_enabled():
             try:
                 if self.engine.public_config()['configured']:
-                    self.observe(self.engine.snapshot())
+                    snapshot = self.engine.snapshot()
+                    self.observe(snapshot)
+                    self.cycle('journal', not snapshot.get('stale') and not snapshot.get('events_truncated'))
             except Exception as exc:
+                self.cycle('journal', False)
                 logging.warning('HOMEii incident journal will retry (%s)', type(exc).__name__)
             stop.wait(15)
