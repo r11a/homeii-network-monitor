@@ -13,6 +13,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .api import HomeiiApiClient, HomeiiApiClientError
 from .const import DOMAIN
 from .identity import registry_matches
+from . import rf_notify
 from .telemetry import parse, rows
 
 
@@ -40,6 +41,15 @@ class HomeiiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._service_key=(settings or {}).get('service_key','')
         self._extended = (settings or {}).get('extended_identity',False)
         self._mapping=parse((settings or {}).get('service_entities',''))
+        mobile, due = rf_notify.settings(settings or {}, hass.config.time_zone)
+        self.radio = rf_notify.RadioDelivery(mobile, due, Store(hass, 1, f"{DOMAIN}.rf.{entry_id}")) if mobile else None
+
+    async def _radio_notifications(self, dashboard):
+        if self.radio:
+            try:
+                await self.radio.update(dashboard, time.time(), self.hass.services.async_call)
+            except Exception as err:
+                self.logger.warning("5 GHz notification will retry (%s)", type(err).__name__)
 
     async def _sync_identities(self, dashboard):
         targets = dashboard.get('identity_targets')
@@ -83,7 +93,9 @@ class HomeiiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             dashboard = await self.client.async_fetch_dashboard()
         except HomeiiApiClientError as err:
+            await self._radio_notifications({})
             raise UpdateFailed(str(err)) from err
+        await self._radio_notifications(dashboard)
         try:
             await self._deliver(dashboard)
         except Exception as err:
@@ -105,4 +117,5 @@ class HomeiiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "devices": dashboard.get("devices", []),
             "alerts": dashboard.get("alerts", []),
             "availability": dashboard.get("availability", {}),
+            "rf_5ghz": dashboard.get("rf_5ghz", []),
         }

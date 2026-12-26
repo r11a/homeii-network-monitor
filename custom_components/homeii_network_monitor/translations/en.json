@@ -1,0 +1,47 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect HOMEII NETWORK MONITOR PRO",
+        "description": "Connect to your HOMEii add-on. An identity key shares matching local device names, manufacturers and models with that server. Use a read-only key for status only.",
+        "data": {
+          "url": "Addon URL",
+          "rf_mobile": "5 GHz notifications (optional, notify.mobile_app_…)",
+          "rf_summary_at": "One-time 5 GHz summary (optional, YYYY-MM-DD HH:MM in local time)",
+          "extended_identity": "Also share serial number, firmware and integration name for MAC matches (identity key only)",
+          "service_key": "Optional HOMEii service key (ha)",
+          "service_entities": "Optional mappings, e.g. 192.0.2.10 battery sensor.panel_battery",
+          "access_token": "HOMEii connection key", "scan_interval": "Refresh interval (seconds)"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure HOMEII NETWORK MONITOR PRO",
+        "description": "An identity key shares matching local device names, manufacturers and models with your HOMEii server. Use a read-only key for status only.",
+        "data": {
+          "url": "Addon URL",
+          "rf_mobile": "5 GHz notifications (optional, notify.mobile_app_…)",
+          "rf_summary_at": "One-time 5 GHz summary (optional, YYYY-MM-DD HH:MM in local time)",
+          "extended_identity": "Also share serial number, firmware and integration name for MAC matches (identity key only)",
+          "service_key": "Optional HOMEii service key (ha)",
+          "service_entities": "Optional mappings, e.g. 192.0.2.10 battery sensor.panel_battery",
+          "access_token": "HOMEii connection key", "scan_interval": "Refresh interval (seconds)"
+        }
+      },
+      "devices": {
+        "title": "Choose device entities",
+        "description": "Select only devices that need individual Home Assistant entities. Summary and dashboard sensors are always created.",
+        "data": {
+          "device_entities": "Devices with individual entities"
+        }
+      }
+    },
+    "error": {
+      "invalid_radio": "Check the mobile action, local date and time, and the HNM 9.3+ connection key.",
+      "invalid_service_mapping": "Enter the service key and one line per sensor with IP, metric and entity ID, separated by spaces.",
+      "cannot_connect": "Failed to connect to the HOMEii API"
+    },
+    "abort": {
+      "single_instance_allowed": "Only one HOMEII NETWORK MONITOR PRO integration can be configured"
+    }
+  }
+}

@@ -4,7 +4,7 @@ from homeassistant.const import Platform
 
 DOMAIN = "homeii_network_monitor"
 DEFAULT_SCAN_INTERVAL = 60
-DEFAULT_URL = "http://homeassistant.local:8383"
+DEFAULT_URL = "http://homeassistant.local:8384"
 CONF_SCAN_INTERVAL = "scan_interval"
 CONF_DEVICE_ENTITIES = "device_entities"
 # Per-device binary sensors are created only for IPs explicitly selected in

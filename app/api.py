@@ -1097,8 +1097,9 @@ def api_ha_dashboard(request: Request):
         if getattr(request.state,'analytics',False):
             from app.engine_routes import analytics_dashboard
             return analytics_dashboard(BASE_DIR, _engine_core if request.state.analytics=='analytics_services' else None)
-        return ha_dashboard(BASE_DIR, _engine_core, valid_ha_token(
-            request.headers.get('authorization', ''), BASE_DIR, identity=True))
+        auth = request.headers.get('authorization', '')
+        return ha_dashboard(BASE_DIR, _engine_core, valid_ha_token(auth, BASE_DIR, identity=True),
+                            paired=valid_ha_token(auth, BASE_DIR))
     ensure_background_workers()
     status = status_payload()
     devices = get_devices(include_quarantined=True)

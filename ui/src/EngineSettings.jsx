@@ -271,10 +271,11 @@ export default function EngineSettings({
                 <h2>Home Assistant</h2>
                 <p>
                   {l(
-                    'הדביקו את המפתח באינטגרציית HOMEii. ברירת המחדל היא קריאת מצב בלבד.',
-                    'Paste the key into the HOMEii integration. New keys are read-only by default.'
+                    'הדביקו את המפתח באינטגרציית HOMEii. לקבלת סיכום והתראות 5GHz מספיק מפתח קריאה.',
+                    'Paste the key into the HOMEii integration. A read-only key supports 5 GHz reports and alerts.'
                   )}
                 </p>
+                {config?.ha_paired && !haToken && <small>{l('כבר הונפק מפתח חיבור', 'A connection key was already issued')}</small>}
                 <label className="z-checkbox">
                   <input
                     type="checkbox"

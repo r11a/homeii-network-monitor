@@ -1241,6 +1241,30 @@ def test_rf_alert_tracks_each_band_and_rearms_after_advantage_ends(stack):
         assert not db.execute("SELECT * FROM guard_cases WHERE code='rf_channel' AND closed IS NULL").fetchone()
 
 
+def test_rf_mobile_read_only_5ghz_and_dismissal(stack):
+    from app.guard_routes import guard_for
+    g = guard_for(core)
+    now = int(time.time())-2
+    low = dict(channel=6,band=2.4,decision='consider',suggested=1)
+    high = dict(channel=149,band=5,decision='consider',suggested=36,percent=48,votes=5,
+                width=80,channels=['secret-neighbor'])
+    rf = dict(auto=True,paired=True,stamp=now,radios=[low, high])
+    with core.db() as db:
+        g._rf_events(db,g.source,g.desk.rules(),[dict(stack.host,rf=rf)],now)
+    path = '/api/ha/dashboard'
+    token = stack.client.post('/api/engine/ha-token').json()['token']
+    assert 'rf_5ghz' not in stack.client.get(path).json()
+    dashboard = stack.client.get(path,headers={'Authorization':'Bearer '+token}).json()
+    assert not dashboard['notifications']
+    report, = dashboard['rf_5ghz']
+    assert report['channel']==149 and report['percent']==48 and report['suggested']==36
+    assert 'secret-neighbor' not in str(report)
+    assert g.rf_5ghz([stack.host],now+400)[0]['decision']=='stale'
+    assert 'incident' not in g.rf_5ghz([dict(stack.host,status='offline')],now)[0]
+    g.review(report['incident'],'test',{'action':'close','note':'Read'})
+    assert 'incident' not in g.rf_5ghz([stack.host],now)[0]
+
+
 def test_alta_rf_scan_requires_ap_pin_and_site_key(stack,monkeypatch):
     from app import alta_poe, alta_rf
     from app.guard_routes import guard_for

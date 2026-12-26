@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 import voluptuous as vol
@@ -8,6 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_URL
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_track_point_in_utc_time
 
 from .api import HomeiiApiClient
 from .const import (
@@ -55,6 +57,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "coordinator": coordinator,
     }
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    if coordinator.radio and coordinator.radio.due:
+        due = coordinator.radio.due.astimezone(timezone.utc)
+        if due > datetime.now(timezone.utc):
+            async def send_summary(_now):
+                await coordinator.async_refresh()
+            entry.async_on_unload(async_track_point_in_utc_time(hass, send_summary, due))
     return True
 
 

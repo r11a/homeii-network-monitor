@@ -10,6 +10,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import HomeiiApiClient, HomeiiApiClientError
 from .telemetry import parse
+from . import rf_notify
 from .const import CONF_DEVICE_ENTITIES, CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL, DEFAULT_URL, DOMAIN
 
 
@@ -27,6 +28,8 @@ class HomeiiNetworkMonitorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             {
                 vol.Required(CONF_URL, default=default_url): str,
                 vol.Optional('access_token', default=token): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
+                vol.Optional('rf_mobile',default=previous.get('rf_mobile','')): str,
+                vol.Optional('rf_summary_at',default=previous.get('rf_summary_at','')): str,
                 vol.Optional('extended_identity',default=previous.get('extended_identity',False)): bool,
                 vol.Optional('service_key',default=previous.get('service_key','')): selector.TextSelector(
                     selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
@@ -53,6 +56,12 @@ class HomeiiNetworkMonitorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             user_input.get('access_token', ''),
         )
         dashboard = await client.async_fetch_dashboard()
+        try:
+            service, _ = rf_notify.settings(user_input, self.hass.config.time_zone)
+            if service and ('rf_5ghz' not in dashboard or not self.hass.services.has_service('notify', service)):
+                raise ValueError
+        except ValueError as err:
+            raise HomeiiApiClientError('invalid_radio') from err
         if mapping:
             known = {d.get('ip') for d in dashboard.get('devices', [])}
             fields = dashboard.get('service_fields', [])
@@ -67,13 +76,15 @@ class HomeiiNetworkMonitorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             try:
                 dashboard = await self._validate(user_input)
             except HomeiiApiClientError as err:
-                errors["base"] = "invalid_service_mapping" if str(err)=="invalid_service_mapping" else "cannot_connect"
+                errors["base"] = str(err) if str(err) in ("invalid_service_mapping","invalid_radio") else "cannot_connect"
             else:
                 await self.async_set_unique_id(DOMAIN)
                 self._abort_if_unique_id_configured()
                 self._pending_data = {
                     CONF_URL: user_input[CONF_URL].rstrip("/"),
                     'access_token': user_input.get('access_token', ''),
+                    'rf_mobile':user_input.get('rf_mobile',''),
+                    'rf_summary_at':user_input.get('rf_summary_at',''),
                     'extended_identity':user_input.get('extended_identity',False),
                     'service_key':user_input.get('service_key',''),
                     'service_entities':user_input.get('service_entities',''),
@@ -118,13 +129,15 @@ class HomeiiNetworkMonitorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             try:
                 await self._validate(user_input)
             except HomeiiApiClientError as err:
-                errors["base"] = "invalid_service_mapping" if str(err)=="invalid_service_mapping" else "cannot_connect"
+                errors["base"] = str(err) if str(err) in ("invalid_service_mapping","invalid_radio") else "cannot_connect"
             else:
                 return self.async_update_reload_and_abort(
                     entry,
                     data_updates={
                         CONF_URL: user_input[CONF_URL].rstrip("/"),
                         'access_token': user_input.get('access_token', ''),
+                        'rf_mobile':user_input.get('rf_mobile',''),
+                        'rf_summary_at':user_input.get('rf_summary_at',''),
                         'extended_identity':user_input.get('extended_identity',False),
                         'service_key':user_input.get('service_key',''),
                         'service_entities':user_input.get('service_entities',''),

@@ -157,7 +157,7 @@ def desk_for(core):
     return current.desk
 
 
-def ha_dashboard(directory, core=None, identity_sync=False):
+def ha_dashboard(directory, core=None, identity_sync=False, *, paired=False):
     from .guard_catalog import SOURCES
     snapshot = engine(directory).snapshot()
     if snapshot['stale']:
@@ -166,6 +166,9 @@ def ha_dashboard(directory, core=None, identity_sync=False):
     if core is not None:
         desk = desk_for(core)
         delivery = {'notifications': desk.enrich(snapshot, for_ha=True)['notifications'], 'source': desk.source}
+        if paired:
+            from .guard_routes import guard_for
+            delivery['rf_5ghz'] = guard_for(core).rf_5ghz(snapshot['devices'],int(time.time()))
         if identity_sync:
             delivery['identity_targets'] = targets(neighbors(core))
     for d in snapshot['devices']:
@@ -244,7 +247,8 @@ def register_engine_routes(app, core, require_role):
 
     @app.get('/api/engine/config')
     def config():
-        return {**current().public_config(), 'active': core.zabbix_enabled(), 'version_label': APP_VERSION}
+        return {**current().public_config(), 'active': core.zabbix_enabled(), 'version_label': APP_VERSION,
+                'ha_paired': (Path(core.BASE_DIR)/'home-assistant-token.sha256').is_file()}
 
     @app.post('/api/engine/connect')
     async def connect(request: Request):

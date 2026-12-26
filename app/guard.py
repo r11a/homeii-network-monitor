@@ -74,6 +74,8 @@ class Guard(Sources):
                   source TEXT, ip TEXT, stamp INTEGER, PRIMARY KEY(source,ip));
                 CREATE TABLE IF NOT EXISTS guard_rf_advice(
                   source TEXT, host TEXT, band TEXT, choice TEXT, stamp INTEGER, PRIMARY KEY(source,host,band));
+                CREATE TABLE IF NOT EXISTS guard_rf_5ghz(
+                  source TEXT, host TEXT, observed INTEGER, stamp INTEGER, details TEXT, PRIMARY KEY(source,host));
             """)
 
     @property
@@ -953,12 +955,43 @@ class Guard(Sources):
                     db.execute('UPDATE guard_cases SET closed=? WHERE id=?', (now, row['id']))
                     self.desk.record(db, source, 'guard-' + str(row['id']), now, 'closed', detail='SNMP monitoring stopped')
 
+    def rf_5ghz(self, devices, now):
+        """Expose the background decision, including a quiet day, without a new scan."""
+        hosts = {d['id']:d for d in devices if d.get('managed')}
+        with closing(self.core.db()) as db:
+            rows = db.execute("""SELECT r.*, c.id AS incident FROM guard_rf_5ghz r
+                LEFT JOIN guard_cases c ON c.source=r.source AND c.host=r.host AND c.code='rf_channel'
+                  AND c.origin='RF 5 GHz' AND c.closed IS NULL WHERE r.source=? ORDER BY r.host""",
+                (self.source,)).fetchall()
+        result = []
+        for row in rows:
+            device = hosts.get(row['host'])
+            if not device:
+                continue
+            info = json.loads(row['details'])
+            if (device.get('status')!='online' or device.get('identity_changed') or
+                    not 0 <= now-row['observed'] <= NETWORK_TTL or
+                    not 0 <= now-row['stamp'] <= alta_rf.INTERVAL+600):
+                info = {'decision':'stale'}
+            if info.get('decision')=='consider' and row['incident']:
+                info['incident'] = row['incident']
+            result.append(dict(info, name=device['name'], stamp=row['stamp']))
+        return result
+
     def _rf_events(self, db, source, rules, equipment, now):
         # Retain the choice after manual dismissal until the advantage actually ends.
         previous = {(row['host'],row['band']):row for row in db.execute(
             'SELECT * FROM guard_rf_advice WHERE source=?',(source,))}
         for device in equipment:
             rf = device.get('rf',{})
+            if rf.get('paired') and rf.get('auto'):
+                radio = next((r for r in rf.get('radios',[]) if r['band']==5),{})
+                fields = ('decision','channel','width','votes','required','overlap','suggested','percent')
+                details = {k:radio[k] for k in fields if k in radio} or {'decision':'insufficient'}
+                db.execute('INSERT OR REPLACE INTO guard_rf_5ghz VALUES(?,?,?,?,?)',
+                           (source,device['id'],now,rf.get('stamp',0),json.dumps(details)))
+            elif 'rf' in device:
+                db.execute('DELETE FROM guard_rf_5ghz WHERE source=? AND host=?',(source,device['id']))
             for r in rf.get('radios',[]):
                 host, band = device['id'], str(r['band'])
                 if r['decision']=='stale':

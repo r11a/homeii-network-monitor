@@ -1,0 +1,49 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "חיבור ל־HOMEii Network Monitor",
+        "description": "לתצוגה והתראות מספיק מפתח קריאה של HNM. לסנכרון זהויות נדרש מפתח מתאים.",
+        "data": {
+          "url": "כתובת התוסף",
+          "access_token": "מפתח חיבור ל־HOMEii",
+          "rf_mobile": "התראות 5GHz לנייד (אופציונלי, notify.mobile_app_…)",
+          "rf_summary_at": "סיכום 5GHz חד־פעמי (אופציונלי, YYYY-MM-DD HH:MM בשעה המקומית)",
+          "extended_identity": "שיתוף מספר סידורי, גרסה ושם האינטגרציה בזיהוי לפי MAC",
+          "service_key": "מפתח שירות אופציונלי",
+          "service_entities": "מיפוי חיישנים אופציונלי",
+          "scan_interval": "זמן בין עדכונים בשניות"
+        }
+      },
+      "reconfigure": {
+        "title": "חיבור ל־HOMEii Network Monitor",
+        "description": "לתצוגה והתראות מספיק מפתח קריאה של HNM. לסנכרון זהויות נדרש מפתח מתאים.",
+        "data": {
+          "url": "כתובת התוסף",
+          "access_token": "מפתח חיבור ל־HOMEii",
+          "rf_mobile": "התראות 5GHz לנייד (אופציונלי, notify.mobile_app_…)",
+          "rf_summary_at": "סיכום 5GHz חד־פעמי (אופציונלי, YYYY-MM-DD HH:MM בשעה המקומית)",
+          "extended_identity": "שיתוף מספר סידורי, גרסה ושם האינטגרציה בזיהוי לפי MAC",
+          "service_key": "מפתח שירות אופציונלי",
+          "service_entities": "מיפוי חיישנים אופציונלי",
+          "scan_interval": "זמן בין עדכונים בשניות"
+        }
+      },
+      "devices": {
+        "title": "בחירת התקנים",
+        "description": "הסיכום וההתראות זמינים גם ללא בחירת התקנים בודדים.",
+        "data": {
+          "device_entities": "התקנים להצגה"
+        }
+      }
+    },
+    "error": {
+      "invalid_radio": "בדקו את פעולת ההתראה, התאריך והשעה ואת מפתח החיבור ל־HNM 9.3 ומעלה.",
+      "invalid_service_mapping": "בדקו את מפתח השירות ואת מיפוי החיישנים.",
+      "cannot_connect": "לא ניתן להתחבר ל־HNM"
+    },
+    "abort": {
+      "single_instance_allowed": "כבר קיים חיבור ל־HNM"
+    }
+  }
+}

@@ -14,6 +14,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 
 SUMMARY_SENSORS = [
+    {"key": "rf_5ghz", "name": "5 GHz recommendations", "icon": "mdi:wifi-cog"},
     {"key": "total", "name": "Total devices", "icon": "mdi:counter"},
     {"key": "online", "name": "Connected devices", "icon": "mdi:lan-connect"},
     {"key": "offline", "name": "Disconnected devices", "icon": "mdi:lan-disconnect"},
@@ -160,6 +161,8 @@ class HomeiiSummarySensor(CoordinatorEntity, SensorEntity):
 
     @property
     def native_value(self) -> Any:
+        if self._key == "rf_5ghz":
+            return sum(bool(r.get('incident')) for r in self.coordinator.data['rf_5ghz'])
         status = self.coordinator.data.get("status", {})
         scan = status.get("scan", {})
         if self._key == "open_alerts":
@@ -180,6 +183,14 @@ class HomeiiSummarySensor(CoordinatorEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
+        if self._key == "rf_5ghz":
+            radio = self.coordinator.radio
+            return {
+                'access_points': self.coordinator.data['rf_5ghz'],
+                'mobile_enabled': bool(radio),
+                'summary_at': radio.due.isoformat() if radio and radio.due else None,
+                'last_summary': (radio.state or {}).get('summary') if radio else None,
+            }
         status = self.coordinator.data.get("status", {})
         return {
             "scan_mode": status.get("scan", {}).get("last_mode"),
