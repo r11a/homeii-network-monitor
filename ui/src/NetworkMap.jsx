@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, ArrowLeft, ArrowRight, X } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, ArrowLeft, ArrowRight, X, History, Wifi, EthernetPort } from 'lucide-react';
 
 export const display = n => n == null ? '—' : String(Number(n.toFixed(2)));
 export const rate = n => n == null ? '—' : n >= 1e9 ? display(n/1e9)+' Gbps' :
   n >= 1e6 ? display(n/1e6)+' Mbps' : n >= 1000 ? display(n/1000)+' Kbps' : display(n)+' bps';
-export const band = mhz => mhz >= 5925 ? 6 : mhz >= 4900 ? 5 : mhz >= 2400 ? 2.4 : null;
+export const band = mhz => mhz >= 5925 && mhz <= 7125 ? 6 : mhz >= 4900 && mhz < 5925 ? 5 : mhz >= 2400 && mhz < 2500 ? 2.4 : null;
 export const keyOf = (id, port) => JSON.stringify([id,port]);
 export const radioKey = (id, frequency) => JSON.stringify(['wifi',id,frequency]);
 export const countRadio = ap => ap.radios.length && ap.radios.every(r=>r.clients!=null) ?
@@ -13,7 +13,7 @@ export const sumPorts = (d,field) => d.ports.length && d.ports.every(p=>p[field]
   d.ports.reduce((s,p)=>s+p[field],0) : null;
 export const clientName = c => c.name||c.vendor||c.ip||c.mac;
 
-function RadioNode({ap, clients, pick, current, l, choose}) {
+function RadioNode({ap, clients, pick, current, l, choose, explore}) {
   const total=countRadio(ap)??(clients.length||null);
   const radius=44;
   const dots=clients.slice(0,48);
@@ -36,6 +36,11 @@ function RadioNode({ap, clients, pick, current, l, choose}) {
     <button className="nm-node-name" onClick={open}>
       <bdi>{ap.name}</bdi><small dir={l('rtl','ltr')}>{ap.status==='offline'?l('מנותק','Offline'):total==null?l('ללא מדידה','No reading'):total+' '+l('חיבורים','connections')}</small>
     </button>
+    {explore && ap.radios.length>0 && <button className="nh-bands" dir="ltr"
+      aria-label={'Wi-Fi · '+ap.name} onClick={()=>explore('wifi',ap.id)}>
+      {[...ap.radios].sort((a,b)=>a.band-b.band).map(r=>
+        <span key={r.radio} data-band={r.band} data-hot={r.busy}><i/>{r.band||'#'+r.radio} <b>{r.load==null?'—':r.load+'%'}</b></span>)}
+    </button>}
     {clients.length>dots.length && <button className="nm-more" onClick={()=>choose(ap.id)}>
       +{clients.length-dots.length} {l('ברשימה','in list')}</button>}
   </div>;
@@ -70,7 +75,7 @@ function RadioUsage({ap,r,show,l}) {
   </button>:<div className="nm-band">{details}</div>;
 }
 
-function Inspector({main,ap,port,client,connections,select,show,l,onDevice,clear,interval,hover,over,from,navigate}) {
+function Inspector({main,ap,port,client,connections,select,show,l,onDevice,clear,interval,hover,over,from,navigate,explore,switches}) {
   const source=ap||main;
   const wireless=client?.wifi.find(w=>w.ap===ap?.id);
   const preview=!client && !ap && !port && main.ports[hover];
@@ -91,6 +96,9 @@ function Inspector({main,ap,port,client,connections,select,show,l,onDevice,clear
   const count=connections.length;
   const cta=l('הצגת חיבורים','See connections');
   const Arrow=l(true,false)?ArrowLeft:ArrowRight;
+  const route=ap?.route;
+  const upstream=switches.find(s=>s.id===route?.switch);
+  const link=upstream?.ports.find(p=>p.port===route.port);
   return <section className="nm-inspect" aria-live="polite" aria-label={l('פרטי הבחירה','Selection details')}>
     <div className="nm-heading">
       <small>{parts.filter(Boolean).map((part,i)=><span key={i}>{i>0 && ' · '}<bdi>{part}</bdi></span>)}</small>
@@ -98,6 +106,14 @@ function Inspector({main,ap,port,client,connections,select,show,l,onDevice,clear
       <h2><bdi>{title}</bdi></h2>
       <small><bdi>{caption}</bdi></small>
     </div>
+    {explore && <div className="nh-actions">
+      {upstream && link && <button onClick={()=>select({port:link.port},upstream.id)}>
+        <EthernetPort size={15}/><bdi>{upstream.name} · {link.port}</bdi>
+        <small dir="ltr">{route.via}{link.watts!=null?' · '+display(link.watts)+' W':''}</small>
+      </button>}
+      {ap && <button onClick={()=>explore('wifi',ap.id)}><Wifi size={15}/>{l('איכות Wi-Fi','Wi-Fi quality')}</button>}
+      <button onClick={()=>explore('replay',source.id,port?.port)}><History size={15}/>{l('שחזור','Replay')} · {ap?'AP':port?port.port:l('מתג','Switch')}</button>
+    </div>}
     {(!client || wireless) && <div className="nm-rates">
       <div><small><ArrowDownLeft size={16}/>{wireless?'RX':l('נכנס','Inbound')}</small><bdi dir="ltr">{rate(incoming)}</bdi></div>
       <div><small><ArrowUpRight size={16}/>{wireless?'TX':l('יוצא','Outbound')}</small><bdi dir="ltr">{rate(outgoing)}</bdi></div>
@@ -150,15 +166,15 @@ function Inspector({main,ap,port,client,connections,select,show,l,onDevice,clear
       </div>
     </>}
     <div className="nm-actions">
-      {client?<button className="nm-action" onClick={from?()=>navigate(from):clear}>
-        {from==='clients'?l('חזרה לרשימה','Back to list'):from==='alerts'?l('חזרה להתראות','Back to alerts'):l('חזרה לחיבור','Back to connection')}<Arrow/>
+      {client?<button className="nm-action" onClick={from==='wifi' && ap?()=>explore('wifi',ap.id):from?()=>navigate(from):clear}>
+        {from==='clients'?l('חזרה לרשימה','Back to list'):from==='wifi'?l('חזרה לאיכות Wi-Fi','Back to Wi-Fi quality'):from==='alerts'?l('חזרה להתראות','Back to alerts'):l('חזרה לחיבור','Back to connection')}<Arrow/>
       </button>:
         <button className="nm-action" onClick={()=>show(scope)}>{cta} <Arrow size={17}/></button>}
       {!client && !port && onDevice && <button className="nm-quiet" onClick={()=>onDevice(source.id)}>{l('כרטיס התקן','Device details')}</button>}
     </div>
   </section>;
 }
-export default function NetworkMap({main,aps,rows,byPort,current,pick,choose,l,onDevice,navigate,interval}) {
+export default function NetworkMap({main,aps,rows,byPort,current,pick,choose,l,onDevice,navigate,interval,explore,switches=[]}) {
   const [hover,over]=useState(-1);
   const ports=main?.ports||[];
   const ap=aps.find(a=>a.id===current.ap) || (!main?aps[0]:null);
@@ -169,7 +185,7 @@ export default function NetworkMap({main,aps,rows,byPort,current,pick,choose,l,o
   const nodes=aps.map(device=>{
     const paths=rows.find(c=>c.mac===device.mac)?.paths||[];
     const direct=paths.filter(p=>p.via==='LLDP');
-    const route=direct.length===1?direct[0]:paths.length===1?paths[0]:null;
+    const route=device.route || (direct.length===1?direct[0]:paths.length===1?paths[0]:null);
     const idx=route && route.switch===main?.id?ports.findIndex(p=>p.port===route.port):-1;
     const clients=rows.flatMap(c=>c.wifi.filter(w=>w.ap===device.id).map(w=>({c,w}))).sort((a,b)=>Number(b.w.weak)-Number(a.w.weak));
     return {device,idx,route,clients};
@@ -216,8 +232,9 @@ export default function NetworkMap({main,aps,rows,byPort,current,pick,choose,l,o
       {nodes.length>0 && <div className="nm-nodes" dir="ltr">
         {nodes.map(({device,idx,clients,route})=><div key={device.id} className="nm-branch">
           {idx>=0 && <button className="nm-portlabel" aria-label={route.via+' · '+ports[idx].port}
-            onClick={()=>pick({port:ports[idx].port})}>{ports[idx].port} · {rate(ports[idx].speed_bps)}</button>}
-          <RadioNode {...{ap:device,clients,pick,current,l,choose}}/>
+            onClick={()=>pick({port:ports[idx].port})}>{ports[idx].port} · {rate(ports[idx].speed_bps)}
+            {ports[idx].watts!=null && <bdi> · {display(ports[idx].watts)} W</bdi>}</button>}
+          <RadioNode {...{ap:device,clients,pick,current,l,choose,explore}}/>
         </div>)}
       </div>}
       <div className="nm-legend">
@@ -227,6 +244,6 @@ export default function NetworkMap({main,aps,rows,byPort,current,pick,choose,l,o
         {nodes.some(n=>n.route?.via==='FDB' && n.idx>=0) && <span><b/>{l('נתיב דרך המתג','Forwarding path')}</span>}
       </div>
     </div>
-    <Inspector {...{main,ap,port,client,connections:selected,select:pick,show:choose,l,onDevice,clear:back,interval,hover,over,from:current.from,navigate}}/>
+    <Inspector {...{main,ap,port,client,connections:selected,select:pick,show:choose,l,onDevice,clear:back,interval,hover,over,from:current.from,navigate,explore,switches}}/>
   </div>;
 }

@@ -1,5 +1,6 @@
 """Authenticated HOMEii product API for the independent local Zabbix engine."""
 import csv
+from contextlib import closing
 import hashlib
 import io
 import ipaddress
@@ -20,6 +21,7 @@ from .device_identity import discovery_identity, display_identity, mac_address, 
 from .device_metrics import metrics, setup_metrics
 from .network_identity import brand
 from .network_monitor import local_address, network_overview
+from . import network_replay
 from .incident_desk import IncidentDesk
 from .video_inventory import compare_inventory, complete_video, enrich_video, inventory, load, reference_rows
 from .zabbix import Engine, EngineError
@@ -310,9 +312,31 @@ def register_engine_routes(app, core, require_role):
         devices = enrich(snapshot)['devices']
         labels = {row['mac']:row for row in neighbors(core).values()}
         guard = guard_for(core)
-        result = network_overview(devices, engine.network, int(time.time()), labels, core.vendor_from_mac,
-                                  guard.network_limits())
+        source, now = guard.source, int(time.time())
+        with closing(core.db()) as db:
+            known = network_replay.latest(db, source, now)
+            # Keep a monitored AP visible during outages without presenting old telemetry as live.
+            for d in devices:
+                if (d.get('snmp_interface') and d['id'] in known and
+                        d.get('device_type') in ('',None,'network') and
+                        (d.get('status') == 'offline' or not engine.network.report(d, now))):
+                    d['device_type'] = known[d['id']]
+            result = network_overview(devices, engine.network, now, labels, core.vendor_from_mac,
+                                      guard.network_limits())
+            result['changes'] = network_replay.events(db, source, {d['id'] for d in result['equipment']}, now)
         return JSONResponse(result, headers={'Cache-Control':'no-store'})
+
+    @app.get('/api/engine/network-replay')
+    def replay(request: Request, host: str = Query(..., min_length=1, max_length=64),
+               hours: int = Query(6, ge=1, le=24), port: str = Query('', max_length=128)):
+        from .guard_routes import guard_for
+        require_role(request, 'admin')
+        guard = guard_for(core)
+        if not any(d['id']==host and d.get('managed') for d in current().snapshot()['devices']):
+            raise EngineError('host_not_found')
+        with closing(core.db()) as db:
+            data = network_replay.history(db, guard.source, host, int(time.time()), hours, port)
+        return JSONResponse(data, headers={'Cache-Control':'no-store'})
 
     @app.post('/api/engine/video-inventory')
     async def video_inventory(request: Request):

@@ -138,6 +138,8 @@ if not os.environ.get('REQUIRE_PERSISTED'):
     overview = request('/api/engine/network-overview')
     assert isinstance(overview['equipment'], list) and isinstance(overview['clients'], list)
     assert 'isolated-test' not in json.dumps(overview)
+    history = request('/api/engine/network-replay?hours=1&host='+lan['id'])
+    assert isinstance(history['samples'],list) and 'isolated-test' not in json.dumps(history)
     assert request(path+'/metrics', {'network':False,'expected_ip':lan['ip']})['ok']
     assert request(path+'/metrics')['network']['state'] == 'disabled'
     assert request(path+'/delete', {'confirm':lan['ip']})['ok']

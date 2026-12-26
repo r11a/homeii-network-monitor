@@ -952,6 +952,39 @@ it('restores from the inventory bin using the exact listed host',async()=>{
   expect(api).toHaveBeenCalledWith('/engine/recycle-bin/7',{method:'POST',body:JSON.stringify({action:'restore',confirm:'192.0.2.7'})});
 });
 
+it('opens radio health and replays a port loss without assuming that PoE stopped',async()=>{
+  const initial=api.getMockImplementation();
+  const radio={radio:'1',band:2.4,mhz:2437,channel:6,load:16,clients:2,measured:2,weak:1,median:-65};
+  const equipment=[
+    {id:'s',kind:'switch',name:'Main',ports:[{port:'Port 3',up:1,watts:5}],radios:[],stamp:340},
+    {id:'a',kind:'wifi',name:'Roof',ports:[],radios:[radio],stamp:340}
+  ];
+  const changes=[{stamp:280,host:'s',port:'Port 3',code:'link_down'}];
+  const samples=[220,280,340].map(stamp=>({stamp,measured:stamp,status:'online',radios:[],
+    link:{up:stamp===280?0:1,watts:5,ap:'a',previous:stamp===280}}));
+  api.mockImplementation(async(path,opts)=>path==='/engine/network-overview'?{stamp:340,equipment,clients:[],changes}:
+    path.startsWith('/engine/network-replay?')?{samples:path.includes('host=s')?samples:[{stamp:340,radios:[radio]}]}:initial(path,opts));
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Network'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Wi-Fi · Roof'}));
+  expect(screen.getByText('Median signal')).toBeTruthy();
+  expect(screen.getByText(/2437 MHz/)).toBeTruthy();
+  expect(screen.getByText(/Compare reception near the AP/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Replay utilization 2.4 GHz'}));
+  fireEvent.click(await screen.findByRole('button',{name:/Link down.*Main/}));
+  expect(await screen.findByText(/still supplied power/)).toBeTruthy();
+  expect(screen.getByLabelText('Replay port').value).toBe('Port 3');
+  const scrub=screen.getByLabelText('Replay time');
+  expect(scrub.value).toBe('280');
+  fireEvent.click(screen.getByLabelText('Previous sample'));
+  expect(scrub.value).toBe('220');
+  expect(screen.queryByText(/still supplied power/)).toBeNull();
+  fireEvent.keyDown(scrub,{key:'ArrowRight'});
+  expect(scrub.value).toBe('280');
+  fireEvent.click(screen.getByLabelText('Next sample'));
+  expect(scrub.value).toBe('340');
+});
+
 it('filters observed paths and weak stations without treating unused ports as faults',async()=>{
   const initial=api.getMockImplementation();
   const equipment=[

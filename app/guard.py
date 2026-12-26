@@ -13,7 +13,7 @@ from .video_inventory import enrich_video, load
 from .guard_catalog import FIELDS, PROFILES, LEARN, POLICY, SOURCES, classify
 from .guard_sites import Sources, init_sites, invalid, short
 from .network_monitor import KEYS as NETWORK_KEYS, TTL as NETWORK_TTL, local_address
-from . import alta_poe
+from . import alta_poe, network_replay
 from .zabbix import EngineError
 
 
@@ -45,6 +45,7 @@ class Guard(Sources):
         self.desk, self.core, self.engine = desk, desk.core, desk.engine
         with closing(self.core.db()) as db:
             init_sites(db)
+            network_replay.init(db)
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS guard_profiles(
                   source TEXT, host TEXT, settings TEXT, PRIMARY KEY(source,host));
@@ -726,6 +727,7 @@ class Guard(Sources):
         with closing(self.core.db()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('DELETE FROM guard_history WHERE hour<?', (now // 3600 - 720,))
+            db.execute('DELETE FROM network_frames WHERE stamp<?', (now - network_replay.DAY,))
             for row in db.execute(
                 'SELECT * FROM guard_latest WHERE source=? AND stamp<?', (source, now - 600)
             ):
@@ -1009,6 +1011,11 @@ class Guard(Sources):
                 rows = network.refresh(devices, walks, now, profiles, manual, power)
                 for n in range(0, len(rows), 250):
                     self.ingest('network', rows[n : n + 250], snapshot, now)
+                source = self.source
+            # Archive outside the inventory lock. A history failure must not prevent live polling.
+            if walks:
+                with closing(self.core.db()) as db, db:
+                    network_replay.capture(db, source, devices, network, walks, profiles, now, neighbors(self.core))
 
     def run(self, stop):
         next_discovery = 0

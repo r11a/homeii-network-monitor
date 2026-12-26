@@ -999,6 +999,67 @@ def test_network_overview_is_fresh_and_admin_only(stack,monkeypatch):
     assert stack.client.get(path).json()['error']=='engine_unavailable'
 
 
+def test_network_replay_keeps_real_samples_routes_and_privacy(stack, monkeypatch):
+    from app.guard_routes import guard_for
+    from app import network_replay
+    g = guard_for(core)
+    now = int(time.time()) - 300
+    stack.host.update(ip='10.0.1.2', name='Main', groups=['HOMEii'], critical=False, location='', snmp_interface=True)
+    ap = dict(stack.host, id='43', name='Roof', ip='10.0.1.3', registered_mac='00:11:22:33:44:55')
+    stack.snap['devices'].append(ap)
+    monkeypatch.setattr(core,'read_proc_arp',lambda:[])
+    items = []
+    stack.engine.client = lambda: SimpleNamespace(call=lambda method, params: items)
+    def poll(stamp, up, load=78, channel=6):
+        items.clear()
+        def table(host,key, index, **fields):
+            row = {'{#SNMPINDEX}':index, **{'{#'+k.upper()+'}':str(v) for k,v in fields.items()}}
+            items.append({'key_':'homeii.network.'+key, 'lastvalue':json.dumps([row]),
+                          'state':'0','lastclock':str(stamp),'hostid':host})
+        table('42','system','0',description='Alta S8-POE')
+        table('42','interfaces','10003',label='Port 3',type=6,up=1 if up else 2)
+        table('42','local','3',id='Port 3')
+        if up:
+            table('42','neighbors','9.3.1',mac=ap['registered_mac'],subtype=4)
+        table('43','system','0',description='Alta AP6')
+        table('43','alta_radio','1',band=2,load=load,channel=channel)
+        table('43','alta_stations','3',mac='00:11:22:00:00:88',mhz=2437,signal=-83,ip='10.0.1.40')
+        ap['status']='online' if up else 'offline'
+        g.poll(stack.snap,stamp)
+    for i in range(3):
+        poll(now+i*60,True)
+    poll(now+120,True)
+    poll(now+180,False)
+    poll(now+240,True,load=8,channel=11)
+    path = '/api/engine/network-replay?host=43'
+    stack.actor['role']='user'
+    assert stack.client.get(path).status_code == 403
+    stack.actor['role']='admin'
+    assert stack.client.get(path+'&hours=25').status_code==422
+    assert stack.client.get(path+'0').status_code==400
+    data = stack.client.get(path)
+    assert '00:11:22' not in data.text and '10.0.1.40' not in data.text
+    samples = data.json()['samples']
+    assert len(samples)==5 and samples[2]['radios'][0]['streak']==3
+    assert samples[0]['radios'][0]['median']==-83 and samples[0]['radios'][0]['weak']==1
+    assert samples[0]['route']['via']=='LLDP' and samples[0]['uplink']['up']==1
+    assert samples[3]['route']['previous'] and samples[3]['uplink']['up']==0 and not samples[3]['radios']
+    assert samples[4]['radio_stamp']==now+240
+    switch=stack.client.get('/api/engine/network-replay?host=42&port=Port%203').json()
+    assert switch['samples'][3]['link']['up']==0 and 'watts' not in switch['samples'][3]['link']
+    assert switch['samples'][3]['link']['ap']=='43' and switch['samples'][3]['link']['previous']
+    assert not switch['samples'][4]['link']['previous']
+    overview = stack.client.get('/api/engine/network-overview').json()
+    assert {e['code'] for e in overview['changes']} >= {'busy','offline','online','link_down','link_up'}
+    assert not network_replay.changes(samples[0],samples[-1])
+    with core.db() as db:
+        assert network_replay.history(db,'other','43',now+300,1,'')['samples']==[]
+        assert not network_replay.history(db,g.source,'43',now+87000,24,'')['samples']
+        monkeypatch.setattr(network_replay,'MAX_BYTES',1)
+        network_replay.trim(db)
+        assert db.execute('SELECT COUNT(*) FROM network_frames').fetchone()[0]==0
+
+
 def test_local_alta_discovery_and_review_without_snmp(stack, monkeypatch):
     import http.client
     import socket

@@ -6,7 +6,9 @@ import {
 import { Pager } from './NetworkViews';
 import NetworkMap, { band, countRadio, display, keyOf, radioKey, rate, sumPorts, clientName } from './NetworkMap';
 import NetworkPower from './NetworkPower';
+import { RadioHealth, Replay } from './NetworkHistory';
 import './network-overview.css';
+import './network-history.css';
 
 const weak = w => w.weak === true;
 const time = t => new Date(t * 1000).toLocaleTimeString('en-GB',{hour12:false});
@@ -98,7 +100,7 @@ function ClientTable({rows, l, names, scope, scopes, inspect, filter, setFilter,
   const matches=w=>w.ap===scope || radioKey(w.ap,band(w.mhz))===scope;
   const visible=rows.filter(c=> {
     const found=!scope || c.wifi.some(matches) || c.paths.some(p=>keyOf(p.switch,p.port)===scope || keyOf(p.switch,null)===scope);
-    if (!found || (filter==='weak' && !c.wifi.some(weak)) || (filter==='wifi' && !c.wifi.length) ||
+    if (!found || (filter==='weak' && !c.wifi.some(w=>weak(w)&&(!scope||matches(w)||!c.wifi.some(matches)))) || (filter==='wifi' && !c.wifi.length) ||
         (filter==='bridge' && c.wifi.length)) return false;
     return [c.name,c.mac,c.vendor,c.ip,...c.paths.map(p=>p.port),...c.wifi.map(w=>names.get(w.ap))]
       .join(' ').toLowerCase().includes(text);
@@ -169,12 +171,13 @@ export default function NetworkOverview({data,l,onDevice,refresh}) {
   const root=useRef(null);
   const [view,setView]=useState('map');
   const [current,setCurrent]=useState({});
+  const [target,focus]=useState({});
   const devices=data.equipment||[];
   const switches=devices.filter(d=>d.kind==='switch');
   const aps=devices.filter(d=>d.kind==='wifi');
   const main=switches.find(d=>d.id===switchId)||switches[0];
   const power=main?.poe_model || main?.poe_w!=null || main?.ports.some(p=>p.watts!=null);
-  const visibleView=view==='poe' && !power?'map':view;
+  const visibleView=(view==='poe' && !power)||(view==='wifi' && !aps.length)?'map':view;
   const names=new Map(devices.map(d=>[d.id,d.name]));
   const known=new Map(devices.filter(d=>d.mac).map(d=>[d.mac,d]));
   const rows=(data.clients||[]).map(c=>({...c,equipment:known.get(c.mac)}));
@@ -200,7 +203,13 @@ export default function NetworkOverview({data,l,onDevice,refresh}) {
   const selected=paths.some(([id])=>scope===id)?scope:'';
   function navigate(view) {
     setView(view);
+    if (view==='replay' || view==='wifi') focus({});
+    requestAnimationFrame(()=>root.current?.querySelector('.nm-nav [aria-pressed=true]')?.scrollIntoView?.({block:'nearest',inline:'nearest'}));
     if (root.current?.getBoundingClientRect().top<0) root.current.scrollIntoView?.({block:'start'});
+  }
+  function explore(view, host, port='', stamp=null) {
+    navigate(view);
+    focus({host,port,stamp});
   }
   function choose(id='',poor=false) {
     setQuery('');setFilter(poor?'weak':'all');select(id);go(1);
@@ -224,6 +233,8 @@ export default function NetworkOverview({data,l,onDevice,refresh}) {
     const add=(group,detail,p)=>group.push({d,p,detail});
     if(d.status==='offline') add(faults,l('אין מענה','Unreachable'));
     else if(!d.stamp) add(warnings,l('אין מדידה עדכנית','No fresh reading'));
+    for (const r of d.radios) if (r.busy) add(warnings,
+      l('ניצול ערוץ גבוה','High channel use')+' · '+(r.band?r.band+' GHz':'#'+r.radio)+' · '+r.load+'%');
     if(d.temperature!=null && d.limits?.temperature!=null && d.temperature>d.limits.temperature)
       add(warnings,l('טמפרטורה גבוהה','High temperature')+' · '+d.temperature+'°C');
     if(d.capacity>0 && d.poe_w!=null && d.limits?.poe!=null && 100*d.poe_w/d.capacity>d.limits.poe)
@@ -245,6 +256,7 @@ export default function NetworkOverview({data,l,onDevice,refresh}) {
     <p>{l('כדי להציג נתונים, הוסיפו מתג או נקודת גישה והפעילו ניטור מקומי בכרטיס ההתקן.','Add a switch or access point and enable local monitoring on its device card.')}</p></section>;
   const tabs=[['map',l('מפת רשת','Map')],['traffic',l('תעבורה','Traffic')],['clients',l('חיבורים','Connections'),rows.length],['alerts',l('התראות','Alerts'),marked]];
   if(power) tabs.splice(2,0,['poe','PoE']);
+  if(!data.captured) tabs.splice(1,0,...(aps.length?[['wifi','Wi-Fi']]:[]),['replay',l('שחזור','Replay')]);
   const Arrow=l(true,false)?ArrowLeft:ArrowRight;
   return <div className="hnm-lan" ref={root}>
     <div className="nm-bar">
@@ -264,13 +276,16 @@ export default function NetworkOverview({data,l,onDevice,refresh}) {
       <select className="nm-switch" aria-label={l('מתג','Switch')} value={main.id} onChange={e=>{setSwitch(e.target.value);setCurrent({});}}>
         {switches.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}
       </select>}
-    {visibleView==='map' && <NetworkMap {...{main,aps,rows,byPort,current,pick,choose,l,onDevice,navigate,interval:data.interval}}/>}
+    {visibleView==='map' && <NetworkMap {...{main,aps,rows,byPort,current,pick,choose,l,onDevice,navigate,interval:data.interval}}
+      explore={data.captured?null:explore} switches={switches}/>}
+    {visibleView==='wifi' && <RadioHealth {...{aps,rows,choose,inspect,l,explore,pick,target,data}}/>}
+    {visibleView==='replay' && <Replay {...{devices,l,data,explore,target,pick}}/>}
     {visibleView==='poe' && <NetworkPower key={main.id+'-'+main.ip} device={main} {...{l,byPort,pick,refresh}}/>}
     {view==='alerts' && <section className="nm-alerts">
       <div className="z-between"><h2>{l('תקלות והתראות','Faults and alerts')}</h2>
         <small>{faults.length} {l('תקלות','faults')} · {warnings.length+weakRows.length} {l('התראות','warnings')}</small></div>
       {!marked && <p className="hnm-via"><CheckCircle2 size={18}/>{l('לא זוהו חריגות בנתונים שהתקבלו','No issues detected in reported measurements')}</p>}
-      {[...faults,...warnings].map(({d,p,detail},i)=><button key={i} onClick={()=>d.kind==='wifi'?pick({ap:d.id}):pick({port:p?.port},d.id)}>
+      {[...faults,...warnings].map(({d,p,detail},i)=><button key={i} onClick={()=>d.kind==='wifi' && d.radios.length && !data.captured?explore('wifi',d.id):d.kind==='wifi'?pick({ap:d.id}):pick({port:p?.port},d.id)}>
         <CircleAlert size={20} className={i<faults.length?'hnm-bad':'hnm-weak'}/>
         <span><strong>{detail}</strong><small><bdi>{d.name}</bdi>{p && <> · <bdi>{p.port}</bdi></>}</small></span><Arrow size={18}/>
       </button>)}

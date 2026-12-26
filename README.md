@@ -2,9 +2,15 @@
 
 # HOMEII NETWORK MONITOR PRO
 
-**8.0.7** · Local monitoring for Home Assistant with an integrated Zabbix engine and PostgreSQL. Hebrew RTL and English, supported on AMD64 and ARM64.
+**9.0.0** · Local monitoring for Home Assistant with an integrated Zabbix engine and PostgreSQL. Hebrew RTL and English, supported on AMD64 and ARM64.
 
 [מדריך בעברית](DOCS.md) · [Release notes](CHANGELOG.md) · [Install in Home Assistant](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fr11a%2Fhomeii-network-monitor)
+
+## Network map and replay
+
+Open **Network** as an administrator. Select an AP to inspect its observed switch port and PoE. LLDP identifies a neighbor, while a learned MAC path can include another switch. **Wi-Fi** shows per-band channel use, signal statistics, drops and suggested checks when supported. Three successive radio readings at or above 70% on the same channel trigger a utilization event. Signal warnings follow the device's RSSI threshold. These readings cannot establish physical obstructions. Radio settings remain unchanged.
+
+In **Replay**, select an event, device or port and scrub the timeline to compare power, link state and radio conditions. Gaps indicate missing data. Recording starts on upgrade and runs locally with the monitoring worker. Up to one frame per minute per monitored network device is retained for up to 24 hours, with a combined 32 MiB limit on compressed frames and events. Replay excludes station lists and credentials.
 
 ## Upgrade safely
 

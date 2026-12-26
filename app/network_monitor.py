@@ -4,6 +4,7 @@ import http.client
 import ipaddress
 import json
 import re
+from statistics import median
 import time
 
 from .device_identity import clean, local_lookups, mac_address, reverse_name
@@ -18,6 +19,7 @@ LLDP = '.1.0.8802.1.1.2.1.'
 INSTANT = '.1.3.6.1.4.1.14823.2.3.3.1.2.'
 ALTA = '.1.3.6.1.4.1.61802.'
 TTL = 180
+BUSY_CHANNEL = 70  # Advisory channel utilization threshold, separate from Ethernet load.
 
 # Keep optional MIBs independent of link state. Only read the listed columns.
 TABLES = {
@@ -361,6 +363,8 @@ def decode(device, items, now, previous, required):
             station_rows, stamps['alta_stations'], previous.get('_stations', {}))
     report = {'ip': device['ip'], 'name': name, 'description': description, 'firmware': firmware,
               'stations':stations, 'forwarding':{name:sorted(macs) for name,macs in learned.items()},
+              'radio_stamp':stamps.get('alta_radio') or stamps.get('radios'),
+              'station_stamp':stamps.get('alta_stations'),
               'direct':{mac:link for mac,link in links if link['via']=='LLDP'},
               'temperature':samples.get(stamps.get('alta_temp'),{}).get('temperature'),
               'poe_w':samples.get(stamps.get('power'),{}).get('poe_w'),
@@ -376,6 +380,28 @@ def decode(device, items, now, previous, required):
             if 1 <= p.get('slot', 0) <= count:
                 p['poe_slot'] = p['slot']
     return report, counters, links, samples
+
+
+def radio_quality(radios, stations, minimum):
+    """Associate measured stations only when one radio matches their frequency."""
+    groups = defaultdict(list)
+    for station in stations:
+        mhz = station.get('mhz') or 0
+        freq = 2.4 if 2400 <= mhz < 2500 else 5 if 4900 <= mhz < 5925 else 6 if 5925 <= mhz <= 7125 else None
+        if freq:
+            groups[freq].append(station)
+    bands = [r.get('band') for r in radios]
+    for r in radios:
+        band = r.get('band')
+        group = groups[band] if band and bands.count(band) == 1 else []
+        signals = [w['signal'] for w in group if w.get('signal') is not None]
+        frequencies = {w['mhz'] for w in group}
+        drops = [w['drops_ps'] for w in group if w.get('drops_ps') is not None]
+        yield {**r, 'busy':r.get('load') is not None and r['load'] >= BUSY_CHANNEL,
+               'mhz':next(iter(frequencies)) if len(frequencies)==1 else None,
+               'measured':len(signals), 'median':median(signals) if signals else None,
+               'weak':sum(v < minimum for v in signals) if signals and minimum is not None else None,
+               'drops_ps':round(sum(drops), 2) if drops and len(drops)==len(group) else None}
 
 
 def network_overview(devices, monitor, now, labels, vendor, limits=None):
@@ -409,8 +435,10 @@ def network_overview(devices, monitor, now, labels, vendor, limits=None):
         item['limits'] = {k:(limits or {}).get(d['id'],{}).get(k,FIELDS[k]['limit'])
                           for k in ('rssi','temperature','load','poe')}
         item.update(kind=kind, firmware=r.get('firmware') or d.get('firmware',''), stamp=r.get('stamp'),
-                    ports=r.get('ports',[]), radios=r.get('radios',[]), temperature=r.get('temperature'),
+                    radio_stamp=r.get('radio_stamp'), station_stamp=r.get('station_stamp'),
+                    ports=r.get('ports',[]), temperature=r.get('temperature'),
                     capacity=r.get('capacity'), poe_w=r.get('poe_w'))
+        item['radios'] = list(radio_quality(r.get('radios',[]), r.get('stations',[]), item['limits']['rssi']))
         if alta_poe.eligible(d, r.get('poe_model')):
             item.update({k:r.get(k) for k in ('poe_model','poe_count','poe_status','poe_stamp')})
         equipment.append(item)
@@ -434,7 +462,14 @@ def network_overview(devices, monitor, now, labels, vendor, limits=None):
             weak = minimum is not None and station['signal'] is not None and station['signal'] < minimum
             target['wifi'].append({'ap':d['id'], 'weak':weak,
                                    **{k:v for k,v in station.items() if k not in ('ip','mac')}})
-    return {'equipment':equipment, 'clients':list(clients.values()), 'stamp':now}
+    for ap in equipment:
+        if ap['kind'] != 'wifi' or not ap.get('mac'):
+            continue
+        paths = clients.get(ap['mac'], {}).get('paths', [])
+        direct = [p for p in paths if p['via']=='LLDP']
+        if len(direct or paths) == 1:
+            ap['route'] = (direct or paths)[0]
+    return {'equipment':equipment, 'clients':list(clients.values()), 'stamp':now, 'busy_channel':BUSY_CHANNEL}
 
 
 class NetworkMonitor:
