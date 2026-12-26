@@ -13,7 +13,7 @@ from .video_inventory import enrich_video, load
 from .guard_catalog import FIELDS, PROFILES, LEARN, POLICY, SOURCES, classify
 from .guard_sites import Sources, init_sites, invalid, short
 from .network_monitor import KEYS as NETWORK_KEYS, TTL as NETWORK_TTL, local_address
-from . import alta_poe, network_replay
+from . import alta_poe, alta_rf, network_replay
 from .zabbix import EngineError
 
 
@@ -1014,8 +1014,10 @@ class Guard(Sources):
                 source = self.source
             # Archive outside the inventory lock. A history failure must not prevent live polling.
             if walks:
+                observed = neighbors(self.core)
                 with closing(self.core.db()) as db, db:
-                    network_replay.capture(db, source, devices, network, walks, profiles, now, neighbors(self.core))
+                    network_replay.capture(db, source, devices, network, walks, profiles, now, observed)
+                alta_rf.schedule(self.engine, source, devices, observed, now)
 
     def run(self, stop):
         next_discovery = 0

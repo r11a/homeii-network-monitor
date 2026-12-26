@@ -952,6 +952,35 @@ it('restores from the inventory bin using the exact listed host',async()=>{
   expect(api).toHaveBeenCalledWith('/engine/recycle-bin/7',{method:'POST',body:JSON.stringify({action:'restore',confirm:'192.0.2.7'})});
 });
 
+it('pins each local Alta radio before scanning and explains individual channels',async()=>{
+  const initial=api.getMockImplementation();
+  const rf={sources:['s'],paired:false};
+  const ap={id:'a',kind:'wifi',name:'Roof',ip:'10.0.1.3',ports:[],radios:[{band:2.4,radio:'0',channel:6}],stamp:340};
+  const requests=[];
+  api.mockImplementation(async(path,opts)=>{
+    if(path==='/engine/network-overview') return {stamp:340,equipment:[{...ap,rf:{...rf}}],clients:[]};
+    if(path.startsWith('/engine/network-replay?')) return {samples:[]};
+    if(path!=='/engine/hosts/a/alta-rf') return initial(path,opts);
+    const body=JSON.parse(opts.body);requests.push(body);
+    if(body.action==='prepare') return {fingerprint:'SHA256:test'};
+    Object.assign(rf,{paired:true,stamp:340,tools:['iw'],radios:[{band:2.4,channel:6,method:'passive',width:20,
+      decision:'consider',suggested:1,seen:3,allowed:2,channels:[{channel:1,count:0,penalty:0},
+        {channel:6,count:3,penalty:43,current:true,strongest:-54}]}]});
+    return {state:'ok'};
+  });
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Network'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Wi-Fi · Roof'}));
+  fireEvent.click(screen.getByRole('button',{name:'Connect RF scan'}));
+  expect(await screen.findByText(/SHA256:test/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Verify and scan'}));
+  expect(await screen.findByText('Consider channel 1')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Channel 1'}));
+  expect(screen.getByText(/0 overlapping signals/)).toBeTruthy();
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toEqual({action:'scan',expected_ip:ap.ip,switch:'s',fingerprint:'SHA256:test'});
+});
+
 it('opens radio health and replays a port loss without assuming that PoE stopped',async()=>{
   const initial=api.getMockImplementation();
   const radio={radio:'1',band:2.4,mhz:2437,channel:6,load:16,clients:2,measured:2,weak:1,median:-65,drops_ps:7};

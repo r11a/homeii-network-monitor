@@ -278,7 +278,7 @@ export default function NetworkOverview({data,l,onDevice,refresh}) {
       </select>}
     {visibleView==='map' && <NetworkMap {...{main,aps,rows,byPort,current,pick,choose,l,onDevice,navigate,interval:data.interval}}
       explore={data.captured?null:explore} switches={switches}/>}
-    {visibleView==='wifi' && <RadioHealth {...{aps,rows,choose,inspect,l,explore,pick,target,data}}/>}
+    {visibleView==='wifi' && <RadioHealth {...{aps,rows,choose,inspect,l,explore,pick,target,data,refresh}}/>}
     {visibleView==='replay' && <Replay {...{devices,l,data,explore,target,pick}}/>}
     {visibleView==='poe' && <NetworkPower key={main.id+'-'+main.ip} device={main} {...{l,byPort,pick,refresh}}/>}
     {view==='alerts' && <section className="nm-alerts">

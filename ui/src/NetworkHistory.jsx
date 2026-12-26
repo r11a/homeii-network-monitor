@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { ArrowUpRight, Check, ChevronLeft, ChevronRight, EthernetPort, History, Signal, Wifi, Zap } from 'lucide-react';
 import { api } from './api';
+import RadioScan from './RadioScan';
 import { band, clientName, display, radioKey, rate } from './NetworkMap';
 
 const clock = t => new Date(t*1000).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
@@ -108,7 +109,7 @@ function RadioPanel({ap,r,aps,history,l,choose,threshold,explore,stations,inspec
   </article>;
 }
 
-export function RadioHealth({aps,rows,choose,inspect,l,explore,pick,target,data}) {
+export function RadioHealth({aps,rows,choose,inspect,l,explore,pick,target,data,refresh}) {
   const ap=aps.find(a=>a.id===target.host)||aps[0];
   const history=useSamples(ap.id,1,'',data.stamp);
   const stations=rows.flatMap(c=>c.wifi.filter(w=>w.ap===ap.id).map(w=>({c,w})));
@@ -125,6 +126,7 @@ export function RadioHealth({aps,rows,choose,inspect,l,explore,pick,target,data}
       <button className="nh-text-link" onClick={()=>pick({ap:ap.id},ap.route?.switch)}>
         <Wifi size={16}/>{l('במפה','Show on map')}</button>
     </div>
+    {ap.rf && <RadioScan key={ap.id+'-'+ap.ip} {...{ap,data,l,refresh}}/>}
     {!radios.length?<p>{ap.status==='offline'?l('נקודת הגישה אינה זמינה','Access point offline'):
       l('לא התקבלו מדידות רדיו.','No radio measurements received.')}</p>:
       <div className="nh-radios">{radios.map(r=><RadioPanel key={r.radio} threshold={data.busy_channel??70}

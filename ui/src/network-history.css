@@ -29,6 +29,25 @@
   & .nh-actions button small { font-size:12px; }
   & .nh-actions button:hover, & button.nh-text-link:hover { color:var(--z-detail); }
   & .nh-view { display:grid; grid-template-columns:minmax(0,1fr); gap:18px; }
+  & .rf-scan { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; padding-block:12px; border-block:var(--hnm-edge); }
+  & .rf-scan small { display:block; }
+  & .rf-auth { font-size:13px; overflow-wrap:anywhere; }
+  & .rf-scan summary, & .rf-decision { display:flex; align-items:center; gap:6px; }
+  & .rf-scan summary { width:fit-content; cursor:pointer; color:var(--z-muted); font-size:13px; }
+  & .rf-scan details[open] summary svg { transform:rotate(180deg); }
+  & .rf-scan .nh-actions button { min-height:37px; }
+  & .rf-scan .nh-actions button[aria-pressed=false] { color:var(--z-muted); }
+  & .rf-scan [role=alert] { color:var(--z-gold); }
+  & .rf-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,315px),1fr)); gap:16px 34px; }
+  & .rf-grid article { display:grid; align-content:start; gap:5px; min-width:0; }
+  & .rf-decision { font-size:15px; font-weight:540; }
+  & .rf-columns { display:flex; gap:6px; overflow:auto; padding:3px 1px; }
+  & .rf-columns button { flex:1; display:grid; align-content:end; min-width:37px; padding:5px; gap:4px; background:transparent; height:72px; }
+  & .rf-columns button[aria-pressed=true] { background:var(--z-panel); box-shadow:0 0 0 1px var(--z-line); }
+  & .rf-columns i { border-radius:4px 4px 1px 1px; background:var(--hnm-send); opacity:.65; }
+  & .rf-columns [data-best=true] i { background:var(--hnm-receive); opacity:1; }
+  & .rf-columns b { font-size:13px; font-weight:500; }
+  & .rf-columns [data-current=true] b { font-weight:700; text-decoration:underline; text-underline-offset:3px; }
   & .nh-view small { font-size:13px; line-height:1.55; color:var(--z-muted); font-weight:430; }
   & .nh-view h2 { margin:0; font-size:19px; letter-spacing:-.35px; line-height:1.45; font-weight:585; }
   & .nh-row, & .nh-step { justify-content:space-between; }

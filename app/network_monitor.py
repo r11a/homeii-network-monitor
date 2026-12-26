@@ -371,6 +371,8 @@ def decode(device, items, now, previous, required):
               'ports': ports, 'port_stamp': stamps.get('interfaces'), 'radios': radios, 'capacity': capacity,
               'stamp': max(stamps.values(), default=0), 'expires': min(stamps.values(), default=now) + TTL}
     # A product label entered by a user must never enable SSH. Require a live sysDescr.
+    if alta_radios and re.match(r'(?i)^Alta(?: Labs)?\s+AP\d+\b', clean(system.get('description'))):
+        report['alta_rf'] = True
     match = re.match(r'(?i)^Alta(?: Labs)?\s+(S\d+-POE)\b', clean(system.get('description')))
     if match and match[1].upper() in alta_poe.MODELS and kind == 'switch':
         model = match[1].upper()

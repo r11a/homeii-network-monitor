@@ -21,7 +21,7 @@ from .device_identity import discovery_identity, display_identity, mac_address, 
 from .device_metrics import metrics, setup_metrics
 from .network_identity import brand
 from .network_monitor import local_address, network_overview
-from . import network_replay
+from . import alta_rf, network_replay
 from .incident_desk import IncidentDesk
 from .video_inventory import compare_inventory, complete_video, enrich_video, inventory, load, reference_rows
 from .zabbix import Engine, EngineError
@@ -324,6 +324,7 @@ def register_engine_routes(app, core, require_role):
             result = network_overview(devices, engine.network, now, labels, core.vendor_from_mac,
                                       guard.network_limits())
             result['changes'] = network_replay.events(db, source, {d['id'] for d in result['equipment']}, now)
+        alta_rf.overview(engine,source,devices,result['equipment'],now)
         return JSONResponse(result, headers={'Cache-Control':'no-store'})
 
     @app.get('/api/engine/network-replay')
@@ -492,6 +493,21 @@ def register_engine_routes(app, core, require_role):
 
     @app.get('/api/engine/hosts/{hostid}/metrics')
     def read_metrics(hostid: str): return metrics(current(), hostid)
+
+    @app.post('/api/engine/hosts/{hostid}/alta-rf')
+    async def alta_radio(hostid: str, request: Request):
+        require_role(request, 'admin')
+        data = await body(request)
+
+        def setup():
+            target = current()
+            snapshot = target.snapshot()
+            if snapshot.get('stale'):
+                raise EngineError('engine_unavailable')
+            devices = enrich(snapshot)['devices']
+            result = alta_rf.configure(target,desk_for(core).source,devices,hostid,data)
+            return JSONResponse(result,headers={'Cache-Control':'no-store'})
+        return await run_in_threadpool(setup)
 
     @app.post('/api/engine/hosts/{hostid}/alta-poe')
     async def alta_power(hostid: str, request: Request):

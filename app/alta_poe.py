@@ -98,15 +98,20 @@ def eligible(host, model):
             and local_address(ip) and ipaddress.ip_address(ip).version == 4)
 
 
-def _prepare(folder, ip):
-    if folder.exists():
-        return
+def _hostkey(ip):
     # Probe SSH host identity without an authentication attempt. Pin it before using the key.
     result = _run(['ssh-keyscan', '-T', '4', '-t', 'rsa', ip], 7)
     hostkey = next((line for line in result.stdout.splitlines()
                     if re.fullmatch(re.escape(ip) + r' ssh-rsa [a-zA-Z0-9+/]{100,1500}={0,2}', line)), None)
     if not hostkey:
         raise ValueError('no host key')
+    return hostkey
+
+
+def _prepare(folder, ip):
+    if folder.exists():
+        return
+    hostkey = _hostkey(ip)
     folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
         path = Path(tmp)
@@ -125,42 +130,52 @@ def _status(folder):
     public = (folder / 'identity.pub').read_text(encoding='ascii').strip()
     if not re.fullmatch(r'ssh-ed25519 [A-Za-z0-9+/]{68} HNM-PoE', public):
         raise ValueError('invalid public key')
-    blob = (folder / 'known_hosts').read_text(encoding='ascii').split()[2]
-    digest = hashlib.sha256(base64.b64decode(blob, validate=True)).digest()
     return {'state':'enabled' if (folder / 'enabled').is_file() else 'ready',
-            'fingerprint':'SHA256:' + base64.b64encode(digest).decode('ascii').rstrip('='),
+            'fingerprint':_fingerprint((folder / 'known_hosts').read_text(encoding='ascii')),
             'public_key':public}
 
 
-def _read(folder, ip, model, diagnostic=False):
-    count = MODELS[model][0]
+def _fingerprint(hostkey):
+    digest = hashlib.sha256(base64.b64decode(hostkey.split()[2], validate=True)).digest()
+    return 'SHA256:' + base64.b64encode(digest).decode('ascii').rstrip('=')
+
+
+def _ssh(folder, hosts, ip, command, timeout):
     # Look up the original, pinned server identity even after a verified address change.
-    alias = ipaddress.IPv4Address((folder / 'known_hosts').read_text(encoding='ascii').partition(' ')[0])
-    # Single connection, zero-based hardware slots. No user-supplied commands or port names.
-    command = '\n'.join(f"echo {_separator}{i}\npoe -p {i}\necho" for i in range(count))
+    alias = ipaddress.IPv4Address(hosts.read_text(encoding='ascii').partition(' ')[0])
     args = ['ssh', '-F', '/dev/null', '-T', '-n', '-i', str(folder / 'identity')]
     for option in ('BatchMode=yes', 'IdentitiesOnly=yes', 'IdentityAgent=none',
                    'PreferredAuthentications=publickey', 'ClearAllForwardings=yes',
                    'StrictHostKeyChecking=yes', 'GlobalKnownHostsFile=/dev/null', 'UpdateHostKeys=no',
-                   'UserKnownHostsFile=' + str(folder / 'known_hosts'), f'HostKeyAlias={alias}', 'ConnectTimeout=4'):
+                   'UserKnownHostsFile=' + str(hosts), f'HostKeyAlias={alias}', 'ConnectTimeout=4'):
         args.extend(['-o', option])
-    result = _run([*args, 'root@' + ip, command], 12)
+    result = _run([*args, 'root@' + ip, command], timeout)
     if result.returncode:
         message = result.stderr.lower()
         reason = ('host_changed' if 'host key verification' in message or 'host identification has changed' in message
                   else 'denied' if 'permission denied' in message or 'no supported authentication' in message
                   else 'unreachable')
-        return {'state':reason}
-    if len(result.stdout) > 65536:
+        return reason, ''
+    return 'ok', result.stdout
+
+
+def _read(folder, ip, model, diagnostic=False):
+    count = MODELS[model][0]
+    # Single connection, zero-based hardware slots. No user-supplied commands or port names.
+    command = '\n'.join(f"echo {_separator}{i}\npoe -p {i}\necho" for i in range(count))
+    state, output = _ssh(folder, folder / 'known_hosts', ip, command, 12)
+    if state != 'ok':
+        return {'state':state}
+    if len(output) > 65536:
         return {'state':'format'}
-    values = parse(result.stdout, count)
+    values = parse(output, count)
     state = 'ok' if None not in values else 'partial' if any(v is not None for v in values) else 'format'
     reading = {'state':state, 'watts':values, 'stamp':int(time.time()), 'model':model}
     if diagnostic and state in ('partial','format'):
         # Show only electrical labels and numbers to the admin. Never return raw SSH output.
         reading['fields'] = re.findall(
             r'(?i)\b(?:power|consumption|current|voltage|wattage|enabled)[a-z ()_/-]{0,20}["\x27]?\s*'
-            r'[:=]\s*["\x27]?[0-9.]{1,14}(?:[ \t]*m?[wva]\b)?', result.stdout)[:10]
+            r'[:=]\s*["\x27]?[0-9.]{1,14}(?:[ \t]*m?[wva]\b)?', output)[:10]
     return reading
 
 

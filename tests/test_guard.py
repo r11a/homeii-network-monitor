@@ -1168,6 +1168,87 @@ def test_network_profile_enrollment_discovery_and_access_control(stack, monkeypa
     assert c.post(path,json=profile).json()['error'] == 'network_interface_mismatch'
 
 
+def test_rf_ranking_uses_width_and_ignores_unmeasured_channels():
+    from app import radio_scan
+    rows = '\n'.join(f'ALLOW phy1 * {5000+5*n} MHz [{n}]' for n in (36,40,44,48,149,153,157,161))
+    sample = rows+"""
+RADIO phy1 channel 153 (5765 MHz), width: 80 MHz, center1: 5775 MHz
+CELL
+freq: 5745
+signal: -49.00 dBm
+* channel width: 1 (80 MHz)
+* center freq segment 1: 155
+RESULT 0
+"""
+    r = radio_scan.parse(sample)['radios'][0]
+    assert r['seen']==1 and r['channels'][1]['current']
+    assert radio_scan.recommend(r,[])['suggested']==36
+    assert radio_scan.recommend(r,[dict(r,center=5210)])['decision']=='keep'
+    for partial in (sample.replace('[36]','[36] (no IR)'),sample.replace('RESULT 0','RESULT 1'),
+                    sample.replace('signal:', 'last seen: 99000 ms ago\nsignal:')):
+        assert radio_scan.recommend(radio_scan.parse(partial)['radios'][0],[])['decision']=='insufficient'
+
+
+def test_alta_rf_scan_requires_ap_pin_and_site_key(stack,monkeypatch):
+    from app import alta_poe, alta_rf
+    from app.guard_routes import guard_for
+    g = guard_for(core)
+    now = int(time.time())
+    stack.host.update(ip='10.0.1.2',name='Main',groups=['HOMEii'],critical=False,location='',snmp_interface=True)
+    ap = dict(stack.host,id='43',name='Roof',ip='10.0.1.3',registered_mac='00:11:22:33:44:55')
+    stack.snap['devices'].append(ap)
+    monkeypatch.setattr(core,'read_proc_arp',lambda:[])
+    rows=[]
+    for host,key,cols in [('42','system',{'DESCRIPTION':'Alta S8-POE'}),('43','system',{'DESCRIPTION':'Alta AP6 2.2'}),
+                          ('43','alta_radio',{'CHANNEL':'6','BAND':'2','LOAD':'20'})]:
+        rows.append({'key_':'homeii.network.'+key,'hostid':host,'lastclock':str(now),'state':'0',
+                     'lastvalue':json.dumps([{'{#SNMPINDEX}':'0',**{'{#'+k+'}':v for k,v in cols.items()}}])})
+    stack.engine.client=lambda:SimpleNamespace(call=lambda method,params:rows)
+    g.poll(stack.snap,now)
+    pair=alta_poe._folder(stack.engine,g.source,stack.host,'S8-POE')
+    pair.mkdir(parents=True)
+    (pair/'enabled').touch()
+    calls=[]
+    def run(args,timeout):
+        if args[0]=='ssh-keyscan':
+            return SimpleNamespace(stdout=ap['ip']+' ssh-rsa '+'A'*140)
+        assert args[0]=='ssh' and args[-2]=='root@'+ap['ip'] and 'StrictHostKeyChecking=yes' in args
+        assert 'scan passive' in args[-1] and 'set channel' not in args[-1]
+        calls.append(args)
+        return SimpleNamespace(returncode=0,stdout="""TOOL iw
+ALLOW phy0 * 2412 MHz [1]
+ALLOW phy0 * 2437 MHz [6]
+ALLOW phy0 * 2462 MHz [11] (disabled)
+RADIO phy0 channel 6 (2437 MHz), width: 20 MHz, center1: 2437 MHz
+CELL
+SSID: secret-name
+freq: 2437
+signal: -41.00 dBm
+RESULT 0
+""")
+    monkeypatch.setattr(alta_poe,'_run',run)
+    def post(action,**opts):
+        return stack.client.post('/api/engine/hosts/43/alta-rf',json={
+            'expected_ip':ap['ip'],'action':action,'switch':'42',**opts})
+    stack.actor['role']='user'
+    assert post('prepare').status_code==403
+    stack.actor['role']='admin'
+    assert post('scan',fingerprint='invalid').status_code==400
+    assert post('channel').status_code==400 and post('scan',command='x').status_code==400 and not calls
+    pin=post('prepare').json()['fingerprint']
+    assert post('scan',fingerprint=pin).json()['state']=='ok' and len(calls)==1
+    assert post('schedule').json()['auto']
+    data=stack.client.get('/api/engine/network-overview')
+    rf=next(d['rf'] for d in data.json()['equipment'] if d['id']=='43')
+    assert rf['radios'][0]['suggested']==1 and rf['auto'] and rf['sources']==['42']
+    assert 'secret-name' not in data.text and 'ssh-rsa' not in data.text
+    folder=alta_rf._folder(stack.engine,g.source,'43')
+    assert 'secret-name' not in (folder/'state.json').read_text()
+    assert not post('pause').json()['auto']
+    (pair/'enabled').unlink()
+    assert post('scan').json()['error']=='key' and len(calls)==1
+
+
 def test_alta_pairing_is_admin_only_pinned_and_overlays_power_on_live_snmp(stack,monkeypatch):
     from app import alta_poe
     from app.guard_routes import guard_for
