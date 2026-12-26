@@ -50,6 +50,9 @@
     padding:clamp(17px,2.4vw,28px); font-variant-numeric:tabular-nums;
   }
   & .nh-radio h2 { text-align:start; width:fit-content; font-size:22px; font-weight:570; }
+  & .nh-radio .nh-frequency { display:flex; align-items:baseline; gap:6px; flex-wrap:wrap; }
+  & .nh-radio .nh-drops small { width:100%; }
+  & .nh-radio .nh-drops bdi { overflow-wrap:anywhere; }
   & .nh-radio .nh-percent { text-align:end; }
   & .nh-percent strong { display:block; font-size:27px; letter-spacing:-.8px; color:var(--ink); font-weight:560; }
   & .nh-percent[data-warn=true] strong { color:inherit; }

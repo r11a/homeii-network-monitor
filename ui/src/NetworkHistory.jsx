@@ -57,7 +57,7 @@ function Trace({samples,read,ceiling,focus,low=0}) {
 function advice({r,shared,limit,l,threshold}) {
   if(r.busy) return l('ניצול הערוץ הגיע ל־'+threshold+'% ומעלה. בדקו בסריקת RF אם יש ערוץ פנוי יותר לפני שינוי.',
     'Channel use is at least '+threshold+'%. Check an RF scan for a quieter channel before changing it.');
-  if(r.weak>0) return l('אות מתחת ל־'+limit+' dBm. השוו קליטה ליד נקודת הגישה ובמיקום הקבוע. בדקו קירות, ארונות ומיקום המכשיר.',
+  if(r.weak>0) return l('אות מתחת ל־\u2066'+limit+' dBm\u2069. השוו קליטה ליד נקודת הגישה ובמיקום הקבוע. בדקו קירות, ארונות ומיקום המכשיר.',
     'Signal below '+limit+' dBm. Compare reception near the AP and at the usual location. Check walls, cabinets and placement.');
   if(r.drops_ps>0) return l('נמדדו השמטות. בדקו אם הן חוזרות בזמן עומס או כשעוצמת האות יורדת.',
     'Drops observed. Check whether they recur during high use or low signal.');
@@ -67,7 +67,7 @@ function advice({r,shared,limit,l,threshold}) {
   return l('לא זוהה עומס גבוה או אות חלש במדידה זו.','No high usage or weak signal in this reading.');
 }
 
-function RadioPanel({ap,r,aps,history,l,choose,threshold,explore}) {
+function RadioPanel({ap,r,aps,history,l,choose,threshold,explore,stations,inspect}) {
   const samples=history?.samples||[];
   const read=s=>s.radios.find(x=>x.radio===r.radio && x.band===r.band)?.load;
   const shared=r.band && r.channel && aps.some(a=>a.id!==ap.id && a.radios.some(other=>
@@ -75,12 +75,15 @@ function RadioPanel({ap,r,aps,history,l,choose,threshold,explore}) {
   const loads=samples.map(read).filter(Number.isFinite);
   const limit=ap.limits?.rssi??-75;
   const quality=r.busy||r.weak>0||r.drops_ps>0;
+  const highest=r.drops_ps>0 && stations.filter(({w})=>band(w.mhz)===r.band && w.drops_ps>0)
+    .sort((a,b)=>b.w.drops_ps-a.w.drops_ps)[0];
   const stats=[[l('לקוחות','Clients'),r.clients??'—'],[l('חציון קליטה','Median signal'),unit(r.median,' dBm')],
     [l('אות חלש','Weak signal'),r.weak==null?'—':r.weak+' / '+r.measured],[l('השמטות לשנייה','Drops per second'),unit(r.drops_ps)]];
   return <article className="nh-radio" data-band={r.band}>
     <div className="nh-row">
       <div><h2 dir="ltr">{title(r)}</h2>
-        <small>{l('ערוץ','Channel')} <bdi>{r.channel||'—'}</bdi>{r.mhz && <bdi dir="ltr"> · {r.mhz} MHz</bdi>}</small>
+        <small className="nh-frequency"><span>{l('ערוץ','Channel')} <bdi>{r.channel||'—'}</bdi></span>
+          {r.mhz && <> · <bdi dir="ltr">{r.mhz} MHz</bdi></>}</small>
       </div>
       <div className="nh-percent" data-warn={!!r.busy}><strong dir="ltr">{unit(r.load,'%')}</strong><small>{l('ניצול ערוץ','Channel use')}</small></div>
     </div>
@@ -95,6 +98,10 @@ function RadioPanel({ap,r,aps,history,l,choose,threshold,explore}) {
       {quality||shared?<Signal size={16}/>:r.load!=null && r.measured>0?<Check size={16}/>:<Wifi size={16}/>}
       <span>{advice({r,shared,limit,l,threshold})}</span>
     </div>
+    {highest && <button className="nh-text-link nh-drops" onClick={()=>inspect(highest.c,highest.w)}>
+      <small>{l('הכי הרבה השמטות לשנייה','Most drops per second')}</small>
+      <bdi>{clientName(highest.c)}</bdi><bdi dir="ltr">{unit(highest.w.drops_ps)}</bdi><ArrowUpRight size={15}/>
+    </button>}
     {r.band && <button className="nh-text-link" onClick={()=>choose(radioKey(ap.id,r.band))}>
       {l('מכשירים בתדר','Clients on')} <bdi dir="ltr">{title(r)}</bdi><ArrowUpRight size={15}/>
     </button>}
@@ -104,7 +111,8 @@ function RadioPanel({ap,r,aps,history,l,choose,threshold,explore}) {
 export function RadioHealth({aps,rows,choose,inspect,l,explore,pick,target,data}) {
   const ap=aps.find(a=>a.id===target.host)||aps[0];
   const history=useSamples(ap.id,1,'',data.stamp);
-  const measured=rows.flatMap(c=>c.wifi.filter(w=>w.ap===ap.id && w.signal!=null).map(w=>({c,w})))
+  const stations=rows.flatMap(c=>c.wifi.filter(w=>w.ap===ap.id).map(w=>({c,w})));
+  const measured=stations.filter(({w})=>w.signal!=null)
     .sort((a,b)=>a.w.signal-b.w.signal);
   const weak=measured.filter(({w})=>w.weak);
   const radios=[...ap.radios].sort((a,b)=>a.band-b.band);
@@ -120,7 +128,7 @@ export function RadioHealth({aps,rows,choose,inspect,l,explore,pick,target,data}
     {!radios.length?<p>{ap.status==='offline'?l('נקודת הגישה אינה זמינה','Access point offline'):
       l('לא התקבלו מדידות רדיו.','No radio measurements received.')}</p>:
       <div className="nh-radios">{radios.map(r=><RadioPanel key={r.radio} threshold={data.busy_channel??70}
-        {...{ap,r,aps,history,l,choose,explore}}/>)}</div>}
+        {...{ap,r,aps,history,l,choose,explore,stations,inspect}}/>)}</div>}
     <div className="nh-row"><h2>{l('קליטה לפי מכשיר','Reception by device')}</h2>
       <button className="nh-text-link" onClick={()=>choose(ap.id,weak.length>0)}>
         {weak.length?weak.length+' '+l('עם אות חלש','weak signals'):l('כל החיבורים','All connections')}<ArrowUpRight size={16}/>
@@ -181,10 +189,12 @@ function SampleView({device,devices,port,samples,at,select,l}) {
   }
   if(ap){
     const radios=new Map();
-    for(const sample of samples) for(const r of sample.radios) radios.set(r.radio,r);
+    for(const sample of samples) for(const r of sample.radios) radios.set(r.radio+'-'+r.band,r);
     for(const r of radios.values()) {
       const radio=x=>x.radios.find(y=>y.radio===r.radio && y.band===r.band);
       add(title(r),x=>radio(x)?.load,'%',100,0,r.band===5?'other':r.band===6?'warn':'');
+      if(samples.some(x=>radio(x)?.drops_ps>0))
+        add(l('השמטות/שנ׳','Drops/s')+' · '+title(r),x=>radio(x)?.drops_ps,'',undefined,0,'warn');
     }
     add(l('לקוחות','Clients'),x=>x.radios.length && x.radios.every(r=>r.clients!=null)?x.radios.reduce((n,r)=>n+r.clients,0):null);
     add(l('אות חלש','Weak signal'),x=>x.radios.some(r=>r.weak!=null)?x.radios.reduce((n,r)=>n+(r.weak||0),0):null,'',undefined,0,'warn');
