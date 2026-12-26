@@ -101,6 +101,7 @@ if not os.environ.get('REQUIRE_PERSISTED'):
     identity = request('/api/engine/devices?focus='+example['id'])['focused']
     assert identity['location']=='כניסה' and identity['model']=='CI fixture' and identity['icon']=='intercom'
     request(url+'/update', {'ip':'127.0.0.3', 'parent':host['id'], 'category':'Lab', 'icon':'dome'})
+    assert request('/api/engine/devices?focus='+example['id'])['focused']['name']=='מצלמת אינטרקום'
     changed = next(n for n in request('/api/engine/topology')['nodes'] if n['id']==example['id'])
     assert changed['parent']==host['id'] and changed['ip']=='127.0.0.3' and changed['groups']==['Lab'], changed
     edited = request('/api/engine/devices?focus='+example['id'])['focused']

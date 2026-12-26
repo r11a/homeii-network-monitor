@@ -131,6 +131,17 @@ def test_approved_address_move_keeps_alta_pairing_and_original_pin(stack, monkey
     target.rmdir()
     assert stack.client.post(path, json={}).status_code == 400
     assert len(updates) == 1 and alta_poe._status(paired) == original and not target.exists()
+    # A cold neighbor cache is refreshed only for the pending target. Ping alone is insufficient.
+    fresh = []
+    monkeypatch.setattr(core, 'read_proc_arp', lambda: fresh)
+    monkeypatch.setattr(core, 'ping', lambda ip: ip == new)
+    assert stack.client.post(path, json={}).status_code == 400
+    assert len(updates) == 1
+    def refresh(ip):
+        assert ip == new
+        fresh.append(row)
+        return True
+    monkeypatch.setattr(core, 'ping', refresh)
     assert stack.client.post(path, json={}).status_code == 200
     assert updates[-1] == ('42', {'ip': new}, mac) and stack.host['name'] == 'Main switch'
     assert not paired.exists() and alta_poe._status(target) == original

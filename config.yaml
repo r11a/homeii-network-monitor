@@ -2,7 +2,7 @@ name: "HOMEII NETWORK MONITOR PRO"
 # Keep the original application ID so existing Zabbix installations update in place.
 slug: "homeii-network-monitor-beta"
 description: "Local network, video and smart home monitoring with integrated Zabbix"
-version: "8.0.6"
+version: "8.0.7"
 build: .
 startup: services
 boot: auto

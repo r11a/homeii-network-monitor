@@ -683,13 +683,18 @@ class Guard(Sources):
                 raise EngineError('identity_changed')
             d = next((d for d in snap['devices'] if d['id'] == event['host']), None)
             target, mac = event['new_ip'], event['mac']
+            observed = neighbors(self.core)
+            # After a restart the ARP cache can be empty even for a previously verified move.
+            if not automatic and target not in observed and local_address(target) and ':' not in target:
+                if self.core.ping(target):
+                    observed = neighbors(self.core)
             if (
                 not d
                 or not d['managed']
                 or d['ip'] != event['old_ip']
                 or d['status'] in ('paused', 'maintenance')
                 or mac_address(d.get('registered_mac')) not in ('', mac)
-                or neighbors(self.core).get(target, {}).get('mac') != mac
+                or observed.get(target, {}).get('mac') != mac
                 or any(item['ip'] == target for item in snap['devices'])
             ):
                 raise EngineError('identity_changed')

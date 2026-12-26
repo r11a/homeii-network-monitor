@@ -1,4 +1,4 @@
-# HOMEII NETWORK MONITOR PRO · 8.0.6
+# HOMEII NETWORK MONITOR PRO · 8.0.7
 
 ## כלי רשת והתראות
 

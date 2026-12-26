@@ -598,6 +598,8 @@ class Engine:
                 if not interfaces or not any(i.get('ip') == device['ip'] and i.get('useip') == '1' for i in interfaces):
                     raise EngineError('invalid_ip')
                 update['host'] = host_key(ip)
+                # Zabbix can reset the visible name to the new technical host key.
+                update.setdefault('name', device['name'])
                 update['interfaces'] = [{'interfaceid': i['interfaceid'], **({'ip': ip} if
                     i.get('useip') == '1' and i['ip'] == device['ip'] else {})} for i in interfaces]
             moved = 'ip' in payload and ip != device['ip']

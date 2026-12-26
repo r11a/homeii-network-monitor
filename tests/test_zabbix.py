@@ -238,6 +238,19 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(params['iprange'], '192.168.1.4')
         self.assertNotIn('uniq', params['dchecks'][0])
 
+    def test_move_preserves_visible_name_and_both_monitoring_interfaces(self):
+        host = self.hosts[0]
+        old, new = '10.0.0.2', '10.0.0.3'
+        host.update(host=self.z.host_key(old), name='מתג ראשי', interfaces=[
+            {'interfaceid': k, 'type': k, 'main': '1', 'useip': '1', 'ip': old} for k in ('1', '2')
+        ])
+        for changes, label in [({}, 'מתג ראשי'), ({'name': 'Lab'}, 'Lab')]:
+            self.engine.update_host('42', {'ip': new, **changes}, verified_mac='00:11:22:33:44:55')
+            update = [c[0]['params'] for c in self.calls if c[0]['method']=='host.update'][-1]
+            self.assertEqual(update['name'], label)
+            self.assertEqual(update['host'], self.z.host_key(new))
+            self.assertEqual(update['interfaces'], [{'interfaceid': i, 'ip': new} for i in ('1','2')])
+
     def test_edit_identified_host_preserves_writable_tags_only(self):
         host = self.hosts[0]
         host.update(host=self.z.host_key('192.0.2.4'), hostgroups=[{'name':'HOMEii'}], tags=[
