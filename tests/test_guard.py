@@ -1184,6 +1184,17 @@ RESULT 0
     assert r['seen']==1 and r['channels'][1]['current']
     assert radio_scan.recommend(r,[])['suggested']==36
     assert radio_scan.recommend(r,[dict(r,center=5210)])['decision']=='keep'
+    # Old firmware didn't mark the DFS range. Re-check live and previously stored scans.
+    unmarked = sample.replace('RADIO phy1','\n'.join(
+        f'ALLOW phy1 * {5000+n*5} MHz [{n}]' for n in (52,56,60,64,100,104,108,112))+'\nRADIO phy1')
+    assert [c['channel'] for c in radio_scan.parse(unmarked)['radios'][0]['channels']]==[36,153]
+    r.update(stale=False)
+    r['channels'].insert(0,dict(r['channels'][0],channel=52,center=5290))
+    peer = dict(r,channels=[dict(c) for c in r['channels']])
+    peer['channels'][-1]['penalty']+=18
+    radio_scan.plan([{'id':'a','rf':{'radios':[r]}},{'id':'b','rf':{'radios':[peer]}}])
+    assert r['overlap'] and peer['overlap'] and r['decision']=='keep' and peer['suggested']==36
+    assert [c['channel'] for c in r['channels']]==[36,153]
     for partial in (sample.replace('[36]','[36] (no IR)'),sample.replace('RESULT 0','RESULT 1'),
                     sample.replace('signal:', 'last seen: 99000 ms ago\nsignal:')):
         assert radio_scan.recommend(radio_scan.parse(partial)['radios'][0],[])['decision']=='insufficient'

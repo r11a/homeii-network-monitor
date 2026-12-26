@@ -5,9 +5,6 @@ import re
 # Filter on the AP before transfer. Even diagnostic responses exclude identifiers.
 SCAN = r"""
 export LC_ALL=C
-for t in iw iwinfo iwlist cfg80211tool wlanconfig rfscan acs wlan scan; do
-    command -v "$t" >/dev/null 2>&1 && echo TOOL "$t"
-done
 if ! command -v iw >/dev/null 2>&1; then exit 0; fi
 iw phy 2>/dev/null | awk '/^Wiphy phy[0-9]+$/ {p=$2} /\* [0-9]+ MHz \[[0-9]+\]/ {print "ALLOW",p,$0}'
 iw dev 2>/dev/null | awk '
@@ -72,7 +69,9 @@ def _blocks(b):
     if b == 2.4:
         return [[2412], [2437], [2462]]
     if b == 5:
-        return [list(range(f, f+80, 20)) for f in (5180,5260,5500,5580,5660,5745,5825)]
+        # Some AP6 builds omit radar flags in iw phy. Require BOTH a conservative
+        # non-DFS block and the device's own permission for each subchannel.
+        return [list(range(5180,5260,20)),list(range(5745,5825,20)),[5825]]
     return [list(range(f, f+80, 20)) for f in range(5955,7116,80)]
 
 
@@ -102,7 +101,7 @@ def parse(output):
     allowed = {}
     for line in output.splitlines():
         m = re.match(r'ALLOW (phy\d+)\s+\*\s+(\d{4}) MHz \[\d+\]',line)
-        if m and not re.search('disabled|no IR|radar|DFS|passive|indoor only',line,re.I):
+        if m and not re.search('disabled|no IR|radar|DFS|passive|indoor only|no (?:80|40)MHz',line,re.I):
             allowed.setdefault(m[1],set()).add(int(m[2]))
     radios = []
     for block in re.split(r'(?m)^RADIO ',output)[1:9]:
@@ -126,13 +125,23 @@ def parse(output):
                        'method':'passive' if rc==0 else 'cache', 'seen':len(cells),
                        'allowed':len([f for f in allowed.get(phy,()) if band(f)==b]),
                        'channels':_ranking(b,allowed.get(phy,set()),cells,width,center,current)})
-    return {'radios':radios,'tools':re.findall(
-        r'(?m)^TOOL (iw|iwinfo|iwlist|cfg80211tool|wlanconfig|rfscan|acs|wlan|scan)$',output)[:9]}
+    return {'radios':radios}
+
+
+def comparable(radio):
+    """Recheck saved observations too, including samples collected before the DFS filter."""
+    width = radio.get('width')
+    if width not in (20,40,80):
+        return []
+    n = width//20
+    centers = {sum(block[i:i+n])//n for block in _blocks(radio['band'])
+               for i in range(0,len(block)-n+1,n)}
+    return [c for c in radio['channels'] if c['center'] in centers]
 
 
 def recommend(radio, other_radios):
     """Stay on the existing block unless the scan shows a meaningful improvement."""
-    candidates = radio['channels']
+    candidates = comparable(radio)
     base = next((c for c in candidates if c['current']),None)
     if not base or len(candidates)<2 or radio['method']!='passive':
         return {'decision':'insufficient'}
@@ -144,3 +153,29 @@ def recommend(radio, other_radios):
     change = base['penalty']-best['penalty'] >= max(12,base['penalty']*.3)
     return {'decision':'consider' if change else 'keep', 'overlap':conflict(base),
             'suggested':best['channel'] if change else base['channel']}
+
+
+def plan(equipment):
+    """Reserve a proposed block only once, giving the largest measured improvement priority."""
+    radios = [(d['id'],r) for d in equipment for r in d.get('rf',{}).get('radios',[])]
+    active = [(host,r) for host,r in radios if not r['stale']]
+    reserved = []
+    def choice(host, r):
+        return recommend(r,[other for peer,other in active if peer!=host]+reserved)
+    def priority(item):
+        host,r = item
+        pick = choice(host,r)
+        gain = 0
+        if pick['decision']=='consider':
+            gain = (next(c['penalty'] for c in r['channels'] if c['current']) -
+                    next(c['penalty'] for c in r['channels'] if c['channel']==pick['suggested']))
+        return -gain,host
+    for _,r in radios:
+        r['channels'] = comparable(r)
+        if r['stale']:
+            r['decision'] = 'stale'
+    for host,r in sorted(active,key=priority):
+        r.update(choice(host,r))
+        if r['decision']=='consider':
+            target = next(c for c in r['channels'] if c['channel']==r['suggested'])
+            reserved.append({'center':target['center'],'width':r['width'],'band':r['band']})

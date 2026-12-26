@@ -16,11 +16,12 @@ function ChannelPlan({r,l}) {
   return <article>
     <div className="nh-row"><strong dir="ltr">{r.band} GHz</strong>
       <small>{l('ערוץ','Channel')} {r.channel} {r.width && <> · <bdi dir="ltr">{r.width} MHz</bdi></>}
-        {r.noise!=null && <> · <bdi dir="ltr">{r.noise} dBm</bdi></>}</small></div>
+        {r.noise!=null && <> · {l('רעש','Noise')} <bdi dir="ltr">{r.noise} dBm</bdi></>}</small></div>
     <div className="rf-decision" data-warn={r.decision==='consider'||r.overlap}>
       {r.decision==='keep' && !r.overlap && <Check size={16}/>}{summary[r.decision]}
     </div>
-    {r.overlap && <small>{l('חפיפה עם נקודת גישה נוספת באתר','Overlaps another AP on site')}</small>}
+    {r.overlap && <small>{l('חפיפה עם נקודת גישה נוספת באתר','Overlaps another AP on site')}
+      {r.decision==='keep' && l(' · אין יתרון ברור למעבר',' · No clear benefit from switching')}</small>}
     {channels.length>0 && !r.stale && <>
       <div className="rf-columns" dir="ltr">
         {channels.map(c=><button key={c.channel} aria-pressed={selected===c} onClick={()=>choose(c.channel)}
@@ -28,7 +29,8 @@ function ChannelPlan({r,l}) {
           <i style={{height:Math.max(3,Math.round(38*c.penalty/max))}}/><b>{c.channel}</b>
         </button>)}
       </div>
-      <small aria-live="polite">{l('ערוץ','Channel')} {selected.channel} · {selected.count} {l('שידורים חופפים','overlapping signals')}
+      <small aria-live="polite">{l('ערוץ','Channel')} {selected.channel} · {selected.count===1?l('שידור חופף אחד','1 overlapping signal'):
+        selected.count+' '+l('שידורים חופפים','overlapping signals')}
         {selected.strongest!=null && <> · <bdi dir="ltr">{selected.strongest} dBm</bdi></>}</small>
     </>}
     <small>{r.method==='passive'?l('סריקה פסיבית','Passive scan'):l('נתונים שמורים בלבד','Cached readings only')} · {r.seen} {l('שידורים','signals')}</small>
@@ -88,7 +90,7 @@ export default function RadioScan({ap,data,l,refresh}) {
       l('איך נקבעת ההמלצה','How recommendations work'):l('SSH מחובר · אין נתוני סריקה זמינים','SSH connected · RF readings unavailable')}</summary>
       <small>{l('עמודה נמוכה מציינת פחות חפיפה משוערת לפי רוחב הערוץ ועוצמת השידורים שנקלטו. סריקה אחת אינה מוכיחה שיש הפרעה. HNM אינו משנה ערוצים.',
         'Lower bars mean less estimated overlap by channel width and signal strength. A scan cannot establish interference on its own. HNM never changes channels.')}</small>
-      <small dir="ltr">SSH · {rf.tools.join(' · ')||'—'} {rf.radios?.map(r=>' · '+r.band+' GHz / '+r.allowed).join('')}</small>
+      <small>{l('קו תחתון מציין את הערוץ הנוכחי. ערוצי DFS אינם נכללים בהמלצות.','The current channel is underlined. DFS channels are excluded.')}</small>
     </details>}
   </section>;
 }

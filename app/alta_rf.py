@@ -69,19 +69,13 @@ def overview(engine, source, devices, equipment, now):
         info = d['rf'] = {'sources':list(pairs), 'paired':bool(state), 'auto':state.get('auto',False)}
         if not state:
             continue
-        info.update({k:state[k] for k in ('stamp','radios','tools','switch','error','attempt') if k in state})
+        info.update({k:state[k] for k in ('stamp','radios','switch','error','attempt') if k in state})
         if state['switch'] not in pairs:
             info['error'] = 'key'
         for r in info.get('radios',[]):
-            r['stale'] = not (0 <= now-state['stamp'] <= INTERVAL+600 and
+            r['stale'] = not (not info.get('error') and 0 <= now-state['stamp'] <= INTERVAL+600 and
                               any(a.get('band')==r['band'] and a.get('channel')==str(r['channel']) for a in d['radios']))
-    for d in equipment:
-        for r in d.get('rf',{}).get('radios',[]):
-            others = [a for peer in equipment if peer!=d for a in peer.get('rf',{}).get('radios',[]) if not a['stale']]
-            if not r['stale']:
-                r.update(radio_scan.recommend(r,others))
-            else:
-                r.update(decision='stale')
+    radio_scan.plan(equipment)
 
 
 def _scan(folder, state, identity, ip):

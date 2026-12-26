@@ -42,9 +42,9 @@
   & .rf-grid article { display:grid; align-content:start; gap:5px; min-width:0; }
   & .rf-decision { font-size:15px; font-weight:540; }
   & .rf-columns { display:flex; gap:6px; overflow:auto; padding:3px 1px; }
-  & .rf-columns button { flex:1; display:grid; align-content:end; min-width:37px; padding:5px; gap:4px; background:transparent; height:72px; }
+  & .rf-columns button { flex:1; display:grid; justify-items:center; align-content:end; min-width:37px; padding:5px; gap:4px; background:transparent; height:72px; border-radius:10px; }
   & .rf-columns button[aria-pressed=true] { background:var(--z-panel); box-shadow:0 0 0 1px var(--z-line); }
-  & .rf-columns i { border-radius:4px 4px 1px 1px; background:var(--hnm-send); opacity:.65; }
+  & .rf-columns i { width:min(80%,44px); border-radius:4px 4px 1px 1px; background:var(--hnm-send); opacity:.65; }
   & .rf-columns [data-best=true] i { background:var(--hnm-receive); opacity:1; }
   & .rf-columns b { font-size:13px; font-weight:500; }
   & .rf-columns [data-current=true] b { font-weight:700; text-decoration:underline; text-underline-offset:3px; }
