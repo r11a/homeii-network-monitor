@@ -1,5 +1,15 @@
 """Passive RF observations. No interface changes, SSIDs, BSSIDs or client identifiers."""
 import re
+from statistics import median
+
+DAY = 86400
+MIN_READINGS = 5
+MIN_SPACING = 4 * 3600
+MAX_GAP = 9 * 3600
+MIN_GAIN = 12
+MIN_PERCENT = 30
+RETENTION = 30 * DAY
+MAX_HISTORY = 720
 
 # Only AP interfaces reported by the driver. A single scan for each physical radio.
 # Filter on the AP before transfer. Even diagnostic responses exclude identifiers.
@@ -139,8 +149,49 @@ def comparable(radio):
     return [c for c in radio['channels'] if c['center'] in centers]
 
 
-def recommend(radio, other_radios):
-    """Stay on the existing block unless the scan shows a meaningful improvement."""
+def history(state, now):
+    """Include the existing 9.1 snapshot exactly once. Never archive the SSH state."""
+    rows = [s for s in state.get('history',[]) if 0 <= now-s['stamp'] <= RETENTION]
+    stamp = state.get('stamp')
+    if stamp and 0 <= now-stamp <= RETENTION:
+        bands = {}
+        for r in state.get('radios',[]):
+            if r['method']!='passive':
+                continue
+            channels = comparable(r)
+            if not any(c['current'] for c in channels):
+                continue
+            bands[str(r['band'])] = {
+                'channel':r['channel'], 'width':r['width'], 'center':r['center'],
+                'scores':{str(c['center']):c['penalty'] for c in channels}}
+        rows.append({'stamp':stamp,'bands':bands})
+    if state.get('error') and 0 <= now-state['attempt'] <= RETENTION:
+        rows.append({'stamp':state['attempt'],'bands':{}})
+    unique = {s['stamp']:s for s in rows}
+    return [unique[t] for t in sorted(unique)[-MAX_HISTORY:]]
+
+
+def window(radio, samples):
+    """A rapid rescan can disprove an advantage but cannot earn a second vote."""
+    rows, votes, last = [], 0, None
+    for sample in reversed(samples):
+        stamp = sample['stamp']
+        row = sample['bands'].get(str(radio['band']))
+        if (not row or (rows and rows[-1][0]-stamp > MAX_GAP) or
+                any(row[k]!=radio[k] for k in ('channel','width','center'))):
+            break
+        rows.append((stamp,row['scores']))
+        if last is None or last-stamp >= MIN_SPACING:
+            votes += 1
+            last = stamp
+            if votes >= MIN_READINGS and rows[0][0]-stamp >= DAY:
+                break
+    ready = votes>=MIN_READINGS and rows[0][0]-last>=DAY
+    return [s for _,s in rows],votes,ready
+
+
+def recommend(radio, other_radios, samples=()):
+    """Every scan must support the same alternative, including the most recent scan."""
     candidates = comparable(radio)
     base = next((c for c in candidates if c['current']),None)
     if not base or len(candidates)<2 or radio['method']!='passive':
@@ -148,28 +199,42 @@ def recommend(radio, other_radios):
     def conflict(row):
         return any(r['band']==radio['band'] and r.get('center') and r.get('width') and
                    abs(row['center']-r['center'])<(radio['width']+r['width'])/2 for r in other_radios)
-    choices = [c for c in candidates if not conflict(c) or c['current']]
-    best = min(choices,key=lambda c:(c['penalty'],not c['current'],c['channel']))
-    change = base['penalty']-best['penalty'] >= max(12,base['penalty']*.3)
-    return {'decision':'consider' if change else 'keep', 'overlap':conflict(base),
-            'suggested':best['channel'] if change else base['channel']}
+    rows, votes, ready = window(radio,samples)
+    info = {'overlap':conflict(base),'votes':votes,'required':MIN_READINGS,
+            'decision':'keep' if ready else 'collecting'}
+    current = str(base['center'])
+    choices = []
+    for c in candidates:
+        if c['current'] or conflict(c):
+            continue
+        target = str(c['center'])
+        if not rows or any(current not in s or target not in s for s in rows):
+            continue
+        gains = [round(s[current]-s[target],1) for s in rows]
+        wins = all(g>=MIN_GAIN and round(g*100,1)>=round(s[current]*MIN_PERCENT,1) for g,s in zip(gains,rows))
+        choices.append((wins,median(gains),-c['channel'],target))
+    if choices:
+        wins,gain,negative,target = max(choices)
+        info.update(compare=-negative)
+        if ready and wins:
+            info.update(decision='consider',suggested=-negative,gain=round(gain,1),
+                        percent=int(min(round(100*(s[current]-s[target])/s[current],6) for s in rows)))
+    if info['decision']=='keep':
+        info['suggested'] = base['channel']
+    return info
 
 
-def plan(equipment):
+def plan(equipment, histories):
     """Reserve a proposed block only once, giving the largest measured improvement priority."""
     radios = [(d['id'],r) for d in equipment for r in d.get('rf',{}).get('radios',[])]
     active = [(host,r) for host,r in radios if not r['stale']]
     reserved = []
     def choice(host, r):
-        return recommend(r,[other for peer,other in active if peer!=host]+reserved)
+        return recommend(r,[other for peer,other in active if peer!=host]+reserved,histories.get(host,()))
     def priority(item):
         host,r = item
         pick = choice(host,r)
-        gain = 0
-        if pick['decision']=='consider':
-            gain = (next(c['penalty'] for c in r['channels'] if c['current']) -
-                    next(c['penalty'] for c in r['channels'] if c['channel']==pick['suggested']))
-        return -gain,host
+        return -pick.get('gain',0),host
     for _,r in radios:
         r['channels'] = comparable(r)
         if r['stale']:

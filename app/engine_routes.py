@@ -494,6 +494,20 @@ def register_engine_routes(app, core, require_role):
     @app.get('/api/engine/hosts/{hostid}/metrics')
     def read_metrics(hostid: str): return metrics(current(), hostid)
 
+    @app.get('/api/engine/hosts/{hostid}/alta-rf/history')
+    def radio_history(hostid: str, request: Request):
+        require_role(request, 'admin')
+        target = current()
+        snapshot = target.snapshot()
+        if snapshot.get('stale'):
+            raise EngineError('engine_unavailable')
+        host = next((d for d in snapshot['devices'] if d['id']==hostid),None)
+        if not host:
+            raise EngineError('host_not_found')
+        device = enrich({'devices':[host]})['devices'][0]
+        result = alta_rf.history(target,desk_for(core).source,device,int(time.time()))
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+
     @app.post('/api/engine/hosts/{hostid}/alta-rf')
     async def alta_radio(hostid: str, request: Request):
         require_role(request, 'admin')

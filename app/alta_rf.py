@@ -55,6 +55,7 @@ def _pairs(engine, source, devices):
 
 
 def overview(engine, source, devices, equipment, now):
+    histories = {}
     by_id = {d['id']:d for d in devices}
     switches = [by_id[d['id']] for d in equipment if d['kind']=='switch']
     pairs = _pairs(engine,source,switches)
@@ -69,16 +70,31 @@ def overview(engine, source, devices, equipment, now):
         info = d['rf'] = {'sources':list(pairs), 'paired':bool(state), 'auto':state.get('auto',False)}
         if not state:
             continue
+        histories[d['id']] = radio_scan.history(state,now)
         info.update({k:state[k] for k in ('stamp','radios','switch','error','attempt') if k in state})
         if state['switch'] not in pairs:
             info['error'] = 'key'
         for r in info.get('radios',[]):
             r['stale'] = not (not info.get('error') and 0 <= now-state['stamp'] <= INTERVAL+600 and
                               any(a.get('band')==r['band'] and a.get('channel')==str(r['channel']) for a in d['radios']))
-    radio_scan.plan(equipment)
+    radio_scan.plan(equipment,histories)
+
+
+def history(engine, source, host, now):
+    """Use the same MAC-bound pairing as the live scan. Return numeric graph samples only."""
+    if not host or not host.get('managed'):
+        raise EngineError('host_not_found')
+    state = _read(_folder(engine,source,host['id']))
+    if (not state or state['mac']!=mac_address(host.get('mac')) or
+            host.get('identity_changed') or host.get('video_conflict')):
+        raise EngineError('identity_changed')
+    return {'samples':radio_scan.history(state,now),'now':now,'gap':radio_scan.MAX_GAP,
+            'min_gain':radio_scan.MIN_GAIN,'min_percent':radio_scan.MIN_PERCENT,
+            'required':radio_scan.MIN_READINGS}
 
 
 def _scan(folder, state, identity, ip):
+    past = radio_scan.history(state,int(time.time()))
     state['attempt'] = int(time.time())
     try:
         # The AP's pin is independent of the switch's pin. Never copy the private key.
@@ -92,7 +108,7 @@ def _scan(folder, state, identity, ip):
                 status = 'format'
             else:
                 data = radio_scan.parse(output)
-                state.update(data,stamp=int(time.time()))
+                state.update(data,stamp=int(time.time()),history=past[-(radio_scan.MAX_HISTORY-1):])
                 state.pop('error',None)
                 _save(folder,state)
                 return {'state':'ok', 'radios':len(data['radios'])}

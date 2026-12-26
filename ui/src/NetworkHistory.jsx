@@ -1,7 +1,8 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowUpRight, Check, ChevronLeft, ChevronRight, EthernetPort, History, Signal, Wifi, Zap } from 'lucide-react';
 import { api } from './api';
 import RadioScan from './RadioScan';
+import Trace from './NetworkTrace';
 import { band, clientName, display, radioKey, rate } from './NetworkMap';
 
 const clock = t => new Date(t*1000).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
@@ -20,39 +21,6 @@ function useSamples(host, hours, port, now) {
     return ()=>{live=false;};
   },[path,minute]);
   return entry?.path===path ? entry : null;
-}
-
-// Use timestamps as the x-axis. Missing readings and monitoring gaps split the trace.
-function Trace({samples,read,ceiling,focus,low=0}) {
-  const id=useId();
-  const points=samples.map(read);
-  const max=ceiling??Math.max(1,...points.filter(Number.isFinite))*1.1;
-  const duration=samples.at(-1)?.stamp-samples[0]?.stamp;
-  const segments=[];
-  let run=[];
-  for(let i=0;i<points.length;i++){
-    if(!Number.isFinite(points[i]) || (i && samples[i].stamp-samples[i-1].stamp>180)) run=[];
-    if(!Number.isFinite(points[i])) continue;
-    if(!run.length) segments.push(run);
-    const x=duration?(samples[i].stamp-samples[0].stamp)*600/duration:300;
-    const y=65-60*Math.min(1,Math.max(0,(points[i]-low)/(max-low)));
-    run.push([+x.toFixed(2),+y.toFixed(2)]);
-  }
-  return <svg className="nh-trace" viewBox="0 0 600 72" preserveAspectRatio="none" aria-hidden="true">
-    <defs><linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
-      <stop stopColor="currentColor" stopOpacity=".22"/><stop offset="1" stopColor="currentColor" stopOpacity=".015"/>
-    </linearGradient></defs>
-    <path className="nh-rule" d="M0 5H600 M0 35H600 M0 65H600"/>
-    {segments.map((s,i)=>{
-      const path='M'+s.join('L');
-      return <g key={i}>
-        {s.length>1 && <path d={path+'L'+s.at(-1)[0]+' 70H'+s[0][0]+'Z'} fill={'url(#'+id+')'}/>}
-        <path d={s.length===1?path+'h0.1':path} fill="none" stroke="currentColor"
-          strokeWidth={s.length===1?5:2} vectorEffect="non-scaling-stroke" strokeLinejoin="round" strokeLinecap="round"/>
-      </g>;
-    })}
-    {focus!=null && <path stroke="var(--z-text)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" d={'M'+(focus*600)+' 0V72'}/>}
-  </svg>;
 }
 
 function advice({r,shared,limit,l,threshold}) {
@@ -121,7 +89,7 @@ export function RadioHealth({aps,rows,choose,inspect,l,explore,pick,target,data,
     <div className="nh-row">
       <div className="nh-picker" role="group" aria-label={l('נקודת גישה','Access point')}>
         {aps.map(a=><button key={a.id} onClick={()=>explore('wifi',a.id)} aria-pressed={a.id===ap.id}>
-          <bdi>{a.name}</bdi>{(a.radios.some(r=>r.busy||r.weak>0)) && <i/>}</button>)}
+          <bdi>{a.name}</bdi>{(a.radios.some(r=>r.busy||r.weak>0)||a.rf?.radios?.some(r=>r.decision==='consider')) && <i/>}</button>)}
       </div>
       <button className="nh-text-link" onClick={()=>pick({ap:ap.id},ap.route?.switch)}>
         <Wifi size={16}/>{l('במפה','Show on map')}</button>

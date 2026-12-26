@@ -132,6 +132,7 @@ def capture(db, source, devices, network, walks, profiles, now, observed):
         db.execute('INSERT OR REPLACE INTO network_frames VALUES(?,?,?,?,?,?,?)',
                    (source,host,now//60,now,kind,blob,json.dumps(events) if events else None))
     trim(db)
+    return targets, snapshot['equipment']
 
 
 def trim(db):

@@ -2,13 +2,15 @@
 
 # HOMEII NETWORK MONITOR PRO
 
-**9.1.1** · Local monitoring for Home Assistant with an integrated Zabbix engine and PostgreSQL. Hebrew RTL and English, supported on AMD64 and ARM64.
+**9.2.0** · Local monitoring for Home Assistant with an integrated Zabbix engine and PostgreSQL. Hebrew RTL and English, supported on AMD64 and ARM64.
 
 [מדריך בעברית](DOCS.md) · [Release notes](CHANGELOG.md) · [Install in Home Assistant](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fr11a%2Fhomeii-network-monitor)
 
 ## Network map and replay
 
-On supported Alta APs, **Wi-Fi → Connect RF scan** uses an existing enabled site SSH identity on the HNM server. Verify the AP host fingerprint independently before pairing. A passive scan compares observed Wi-Fi signals across permitted non-DFS channel blocks at the current width. Results are advisory. HNM cannot change the AP channel. Firmware support varies. Cached, missing or stale observations do not trigger a channel recommendation. Optional six-hour scans run locally, one AP at a time. Only the latest aggregate results are kept.
+On supported Alta APs, **Wi-Fi → Connect RF scan** uses an existing enabled site SSH identity on the HNM server. Verify the AP host fingerprint independently before pairing. A passive scan compares observed Wi-Fi signals across permitted non-DFS channel blocks at the current width. Results are advisory. HNM cannot change the AP channel. Optional six-hour scans run locally, one AP at a time.
+
+Choose 24 hours, 7 days or 30 days to compare per-band overlap scores. Lower is better. The local history retains up to 720 aggregate scans per AP from the last 30 days, including the last available scan from 9.1. A recommendation requires the same alternative to score at least 30% and 12 points lower on every scan across at least 24 hours, with at least five readings spaced four or more hours apart. Missing readings, gaps over nine hours or changes in channel or width break the sequence. The graph range does not affect the decision. Sustained recommendations appear in Network alerts and the incident desk with existing notification settings.
 
 Open **Network** as an administrator. Select an AP to inspect its observed switch port and PoE. LLDP identifies a neighbor, while a learned MAC path can include another switch. **Wi-Fi** shows per-band channel use, signal statistics, drops and suggested checks when supported. Three successive radio readings at or above 70% on the same channel trigger a utilization event. Signal warnings follow the device's RSSI threshold. These readings cannot establish physical obstructions. Radio settings remain unchanged.
 

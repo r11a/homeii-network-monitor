@@ -407,6 +407,16 @@ FIELDS = {
         'Compare the reported version with approved maintenance.',
         3,
     ),
+    'rf_channel': field(
+        'יתרון מתמשך לערוץ חלופי',
+        'Sustained Wi-Fi channel advantage',
+        '',
+        'event',
+        1,
+        'פתחו את היסטוריית הסריקות ברשת ← Wi-Fi. ההמלצה דורשת בדיקה ואישור לפני שינוי.',
+        'Review the scan history in Network → Wi-Fi. Channel changes require approval.',
+        2,
+    ),
     'ip_changed': field(
         'שינוי כתובת IP',
         'IP address changed',

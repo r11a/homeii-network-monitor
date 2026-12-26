@@ -72,6 +72,8 @@ class Guard(Sources):
                   case_id INTEGER PRIMARY KEY, old_ip TEXT, new_ip TEXT, mac TEXT);
                 CREATE TABLE IF NOT EXISTS guard_seen(
                   source TEXT, ip TEXT, stamp INTEGER, PRIMARY KEY(source,ip));
+                CREATE TABLE IF NOT EXISTS guard_rf_advice(
+                  source TEXT, host TEXT, band TEXT, choice TEXT, stamp INTEGER, PRIMARY KEY(source,host,band));
             """)
 
     @property
@@ -803,7 +805,7 @@ class Guard(Sources):
                 db.execute('INSERT OR REPLACE INTO guard_seen VALUES(?,?,?)', (source, ip, now))
             for event in db.execute(
                 """SELECT * FROM guard_cases WHERE source=? AND closed IS NULL AND
-                    owner='' AND escalated=0 AND opened<=? AND severity>=?""",
+                    code!='rf_channel' AND owner='' AND escalated=0 AND opened<=? AND severity>=?""",
                 (source, now - rules['minutes'] * 60, rules['severity']),
             ):
                 db.execute('UPDATE guard_cases SET escalated=1 WHERE id=?', (event['id'],))
@@ -951,6 +953,36 @@ class Guard(Sources):
                     db.execute('UPDATE guard_cases SET closed=? WHERE id=?', (now, row['id']))
                     self.desk.record(db, source, 'guard-' + str(row['id']), now, 'closed', detail='SNMP monitoring stopped')
 
+    def _rf_events(self, db, source, rules, equipment, now):
+        # Retain the choice after manual dismissal until the advantage actually ends.
+        previous = {(row['host'],row['band']):row for row in db.execute(
+            'SELECT * FROM guard_rf_advice WHERE source=?',(source,))}
+        for device in equipment:
+            rf = device.get('rf',{})
+            for r in rf.get('radios',[]):
+                host, band = device['id'], str(r['band'])
+                if r['decision']=='stale':
+                    continue
+                old = previous.pop((host,band),None)
+                choice = f"{r['channel']} → {r['suggested']}" if r['decision']=='consider' else ''
+                if not old and not choice:
+                    continue
+                origin = 'RF '+band+' GHz'
+                name = f"{device['name']} · {band} GHz · {choice}"
+                if old and old['choice']!=choice:
+                    self._flag(db,source,rules,host,name,'rf_channel',origin,now,False)
+                    db.execute('DELETE FROM guard_rf_advice WHERE source=? AND host=? AND band=?',(source,host,band))
+                if choice:
+                    if not old or old['choice']!=choice:
+                        self._flag(db,source,rules,host,name,'rf_channel',origin,now,True)
+                    if not old or old['stamp']!=rf['stamp'] or old['choice']!=choice:
+                        db.execute('INSERT OR REPLACE INTO guard_rf_advice VALUES(?,?,?,?,?)',
+                                   (source,host,band,choice,rf['stamp']))
+        for (host,band),old in previous.items():
+            if now-old['stamp']>alta_rf.INTERVAL+600:
+                self._flag(db,source,{**rules,'recovery':False},host,'','rf_channel','RF '+band+' GHz',now,False)
+                db.execute('DELETE FROM guard_rf_advice WHERE source=? AND host=? AND band=?',(source,host,band))
+
     def poll(self, snapshot, now):
         # Only checks provisioned for managed devices. No credential discovery or subnet polling.
         devices = {d['id']:d for d in snapshot['devices'] if d.get('managed')}
@@ -1016,7 +1048,13 @@ class Guard(Sources):
             if walks:
                 observed = neighbors(self.core)
                 with closing(self.core.db()) as db, db:
-                    network_replay.capture(db, source, devices, network, walks, profiles, now, observed)
+                    targets, equipment = network_replay.capture(db, source, devices, network, walks, profiles, now, observed)
+                if (self.engine.directory/'alta-rf').is_dir() and source==self.source:
+                    alta_rf.overview(self.engine,source,targets,equipment,now)
+                    rules = self.desk.rules()
+                    with closing(self.core.db()) as db, db:
+                        db.execute('BEGIN IMMEDIATE')
+                        self._rf_events(db,source,rules,equipment,now)
                 alta_rf.schedule(self.engine, source, devices, observed, now)
 
     def run(self, stop):

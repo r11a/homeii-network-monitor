@@ -1182,8 +1182,25 @@ RESULT 0
 """
     r = radio_scan.parse(sample)['radios'][0]
     assert r['seen']==1 and r['channels'][1]['current']
-    assert radio_scan.recommend(r,[])['suggested']==36
-    assert radio_scan.recommend(r,[dict(r,center=5210)])['decision']=='keep'
+    def history(r,step=21600):
+        return [radio_scan.history({'stamp':i*step,'radios':[r]},i*step)[0] for i in range(1,6)]
+    scans=history(r)
+    assert radio_scan.recommend(r,[],scans)['suggested']==36
+    assert radio_scan.recommend(r,[dict(r,center=5210)],scans)['decision']=='keep'
+    for partial in [scans[1:],history(r,3600),history(r,18000),history(r,36000)]:
+        assert radio_scan.recommend(r,[],partial)['decision']=='collecting'
+    for key,value in [('channel',149),('width',20),('center',5755)]:
+        broken=history(r)
+        broken[2]['bands']['5'][key]=value
+        assert radio_scan.recommend(r,[],broken)['decision']=='collecting'
+    for base,other in [(10,0),(100,80),(50,60)]:
+        mixed=history(r)
+        mixed[1]['bands']['5']['scores']={'5775':base,'5210':other}
+        assert radio_scan.recommend(r,[],mixed)['decision']=='keep'
+    cached=history(r)
+    cached[3]['bands']={}
+    assert radio_scan.recommend(r,[],cached)['votes']==1
+    assert not radio_scan.history({'history':scans},32*86400)
     # Old firmware didn't mark the DFS range. Re-check live and previously stored scans.
     unmarked = sample.replace('RADIO phy1','\n'.join(
         f'ALLOW phy1 * {5000+n*5} MHz [{n}]' for n in (52,56,60,64,100,104,108,112))+'\nRADIO phy1')
@@ -1192,12 +1209,36 @@ RESULT 0
     r['channels'].insert(0,dict(r['channels'][0],channel=52,center=5290))
     peer = dict(r,channels=[dict(c) for c in r['channels']])
     peer['channels'][-1]['penalty']+=18
-    radio_scan.plan([{'id':'a','rf':{'radios':[r]}},{'id':'b','rf':{'radios':[peer]}}])
+    radio_scan.plan([{'id':'a','rf':{'radios':[r]}},{'id':'b','rf':{'radios':[peer]}}],
+                    {'a':history(r),'b':history(peer)})
     assert r['overlap'] and peer['overlap'] and r['decision']=='keep' and peer['suggested']==36
     assert [c['channel'] for c in r['channels']]==[36,153]
     for partial in (sample.replace('[36]','[36] (no IR)'),sample.replace('RESULT 0','RESULT 1'),
                     sample.replace('signal:', 'last seen: 99000 ms ago\nsignal:')):
         assert radio_scan.recommend(radio_scan.parse(partial)['radios'][0],[])['decision']=='insufficient'
+
+
+def test_rf_alert_tracks_each_band_and_rearms_after_advantage_ends(stack):
+    from app.guard_routes import guard_for
+    g=guard_for(core)
+    now=int(time.time())-120
+    rules=g.desk.rules()
+    low={'channel':6,'band':2.4,'decision':'consider','suggested':1}
+    high={'channel':153,'band':5,'decision':'consider','suggested':36}
+    def report(db,ts,decision):
+        equipment=[{'id':'42','name':'Office','rf':{'stamp':ts,'radios':[dict(low,decision=decision),high]}}]
+        g._rf_events(db,g.source,rules,equipment,ts)
+    with core.db() as db:
+        report(db,now,'consider')
+        report(db,now+30,'keep')
+        rows=db.execute("SELECT * FROM guard_cases WHERE code='rf_channel' ORDER BY id").fetchall()
+        assert len(rows)==2 and rows[0]['closed']==now+30 and rows[1]['closed'] is None
+        report(db,now+60,'consider')
+        report(db,now+90,'consider')
+        assert db.execute("SELECT COUNT(*) FROM guard_cases WHERE code='rf_channel'").fetchone()[0]==3
+        assert db.execute("SELECT COUNT(*) FROM engine_log WHERE action='open' AND notify=1").fetchone()[0]==0
+        g._rf_events(db,g.source,rules,[],now+86400)
+        assert not db.execute("SELECT * FROM guard_cases WHERE code='rf_channel' AND closed IS NULL").fetchone()
 
 
 def test_alta_rf_scan_requires_ap_pin_and_site_key(stack,monkeypatch):
@@ -1251,13 +1292,52 @@ RESULT 0
     assert post('schedule').json()['auto']
     data=stack.client.get('/api/engine/network-overview')
     rf=next(d['rf'] for d in data.json()['equipment'] if d['id']=='43')
-    assert rf['radios'][0]['suggested']==1 and rf['auto'] and rf['sources']==['42']
+    assert rf['radios'][0]['decision']=='collecting' and rf['auto'] and rf['sources']==['42']
     assert 'secret-name' not in data.text and 'ssh-rsa' not in data.text
     folder=alta_rf._folder(stack.engine,g.source,'43')
     assert 'secret-name' not in (folder/'state.json').read_text()
+    path='/api/engine/hosts/43/alta-rf/history'
+    stack.actor['role']='user'
+    assert stack.client.get(path).status_code==403
+    stack.actor['role']='admin'
+    first=stack.client.get(path)
+    assert len(first.json()['samples'])==1 and first.headers['cache-control']=='no-store'
+    assert 'ssh-rsa' not in first.text and 'secret-name' not in first.text and '00:11' not in first.text
+    saved=alta_rf._read(folder)
+    saved['stamp']-=86400
+    saved.pop('history',None)  # last scan persisted by 9.1.1
+    for i in range(4):
+        alta_rf._save(folder,saved)
+        ts=saved['stamp']+21600
+        with monkeypatch.context() as m:
+            m.setattr(alta_rf,'time',SimpleNamespace(time=lambda:ts))
+            assert alta_rf._scan(folder,saved,pair,ap['ip'])['state']=='ok'
+        saved=alta_rf._read(folder)
+    assert len(stack.client.get(path).json()['samples'])==5
+    rf=next(d['rf'] for d in stack.client.get('/api/engine/network-overview').json()['equipment'] if d['id']=='43')
+    assert rf['radios'][0]['suggested']==1 and rf['radios'][0]['votes']==5
+    g.desk.rules({'enabled':True,'minutes':10,'severity':0,'recovery':True})
+    # A scan is enough for the background worker. No browser session is necessary.
+    monkeypatch.setattr(alta_poe,'poll',lambda *a:None)
+    g.poll(stack.snap,now+15)
+    g.poll(stack.snap,now+25)
+    with core.db() as db:
+        cases=db.execute("SELECT * FROM guard_cases WHERE code='rf_channel'").fetchall()
+        assert len(cases)==1 and '6 → 1' in cases[0]['name']
+        feed=[e for e in g.desk.feed(db,g.source,True) if '6 → 1' in e['detail']]
+        assert len(feed)==1 and feed[0]['action']=='open'
+    g.review(cases[0]['id'],'test',{'action':'close','note':'Seen'})
+    g.poll(stack.snap,now+40)
+    with core.db() as db:
+        assert not db.execute("SELECT * FROM guard_cases WHERE code='rf_channel' AND closed IS NULL").fetchone()
+    saved['radios'][0]['channels'][0]['penalty']=100
+    alta_rf._save(folder,saved)
+    g.poll(stack.snap,now+50)
+    with core.db() as db:
+        assert db.execute('SELECT COUNT(*) FROM guard_rf_advice').fetchone()[0]==0
     assert not post('pause').json()['auto']
     (pair/'enabled').unlink()
-    assert post('scan').json()['error']=='key' and len(calls)==1
+    assert post('scan').json()['error']=='key' and len(calls)==5
 
 
 def test_alta_pairing_is_admin_only_pinned_and_overlays_power_on_live_snmp(stack,monkeypatch):

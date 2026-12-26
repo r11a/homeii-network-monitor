@@ -235,6 +235,8 @@ export default function NetworkOverview({data,l,onDevice,refresh}) {
     else if(!d.stamp) add(warnings,l('אין מדידה עדכנית','No fresh reading'));
     for (const r of d.radios) if (r.busy) add(warnings,
       l('ניצול ערוץ גבוה','High channel use')+' · '+(r.band?r.band+' GHz':'#'+r.radio)+' · '+r.load+'%');
+    for (const r of d.rf?.radios||[]) if (r.decision==='consider') add(warnings,
+      l('יתרון מתמשך לערוץ','Sustained advantage on channel')+' '+r.suggested+' · '+r.band+' GHz · '+r.percent+'%');
     if(d.temperature!=null && d.limits?.temperature!=null && d.temperature>d.limits.temperature)
       add(warnings,l('טמפרטורה גבוהה','High temperature')+' · '+d.temperature+'°C');
     if(d.capacity>0 && d.poe_w!=null && d.limits?.poe!=null && 100*d.poe_w/d.capacity>d.limits.poe)

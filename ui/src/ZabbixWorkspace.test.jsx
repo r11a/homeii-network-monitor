@@ -960,12 +960,16 @@ it('pins each local Alta radio before scanning and explains individual channels'
   api.mockImplementation(async(path,opts)=>{
     if(path==='/engine/network-overview') return {stamp:340,equipment:[{...ap,rf:{...rf}}],clients:[]};
     if(path.startsWith('/engine/network-replay?')) return {samples:[]};
+    if(path==='/engine/hosts/a/alta-rf/history') return {now:200000,gap:32400,required:5,min_percent:30,min_gain:12,
+      samples:[80000,113600,135200,156800,178400,200000].map((stamp,i)=>({stamp,bands:{
+        '2.4':{channel:6,center:2437,width:20,scores:{2437:38+i,2412:5-i,2462:70+i}}}}))};
     if(path!=='/engine/hosts/a/alta-rf') return initial(path,opts);
     const body=JSON.parse(opts.body);requests.push(body);
     if(body.action==='prepare') return {fingerprint:'SHA256:test'};
     Object.assign(rf,{paired:true,stamp:340,tools:['iw'],radios:[{band:2.4,channel:6,method:'passive',width:20,
-      decision:'consider',suggested:1,seen:3,allowed:2,channels:[{channel:1,count:0,penalty:0},
-        {channel:6,count:3,penalty:43,current:true,strongest:-54}]}]});
+      decision:'consider',suggested:1,percent:89,compare:1,center:2437,seen:3,allowed:3,channels:[
+        {channel:1,count:0,penalty:0,center:2412},{channel:11,count:2,penalty:75,center:2462},
+        {channel:6,count:3,penalty:43,current:true,strongest:-54,center:2437}]}]});
     return {state:'ok'};
   });
   render(<ZabbixWorkspace/>);
@@ -977,6 +981,20 @@ it('pins each local Alta radio before scanning and explains individual channels'
   expect(await screen.findByText('Consider channel 1')).toBeTruthy();
   fireEvent.click(screen.getByRole('button',{name:'Channel 1'}));
   expect(screen.getByText(/0 overlapping signals/)).toBeTruthy();
+  const chart=within(await screen.findByRole('group',{name:'RF history 2.4 GHz'}));
+  expect(chart.getByText('43')).toBeTruthy();
+  const slider=chart.getByRole('slider');
+  fireEvent.keyDown(slider,{key:'ArrowLeft'});
+  expect(chart.getByText('42')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Channel 11'}));
+  expect(chart.getByText('74')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'24h'}));
+  expect(screen.getByRole('slider').min).toBe('113600');
+  fireEvent.click(screen.getByRole('button',{name:'30d'}));
+  expect(screen.getByRole('slider').min).toBe('80000');
+  fireEvent.click(screen.getByRole('button',{name:'Alerts 1'}));
+  fireEvent.click(screen.getByText(/Sustained advantage on channel 1/));
+  expect(await screen.findByText('Consider channel 1')).toBeTruthy();
   expect(requests).toHaveLength(2);
   expect(requests[1]).toEqual({action:'scan',expected_ip:ap.ip,switch:'s',fingerprint:'SHA256:test'});
 });
