@@ -6,6 +6,7 @@ export default function SwitchControl({main,port,l}) {
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState('');
   const labels={
+    poe_test:l('בדיקת PoE בפורט פנוי','Test idle PoE port'),
     poe_cycle:l('אתחול PoE','Restart PoE'),poe_off:l('כיבוי PoE','Disable PoE'),poe_on:l('הפעלת PoE','Enable PoE'),
     port_off:l('השבתת פורט','Disable port'),port_on:l('הפעלת פורט','Enable port')
   };
@@ -20,7 +21,8 @@ export default function SwitchControl({main,port,l}) {
       if (!ticket && result.ticket) setPreview({...result,action});
       else if (ticket && result.verified) {
         setPreview(null);
-        setMessage(result.recovery==='online'?l('ההזנה חזרה וההתקן מגיב','Power restored · Device online'):
+        setMessage(result.off_observed && result.enabled?l('הכיבוי אומת · ההזנה חזרה אחרי '+result.seconds+' שניות','Off verified · Power restored after '+result.seconds+' s'):
+          result.recovery==='online'?l('ההזנה חזרה וההתקן מגיב','Power restored · Device online'):
           result.recovery==='unknown'?l('ההזנה הופעלה מחדש. חזרת ההתקן לא אומתה','PoE enabled again · Device recovery unverified'):
           labels[action]+' · '+l('אומת במתג','Verified on switch'));
       } else throw new Error();
@@ -40,7 +42,8 @@ export default function SwitchControl({main,port,l}) {
       onClick={()=>send(a)}>{labels[a]}</button>)}</div> : <>
       <strong>{labels[preview.action]} · <bdi>{main.name} / {port.port}</bdi></strong>
       <small>{preview.enabled?l('פעיל כעת','Currently enabled'):l('כבוי כעת','Currently disabled')}
-        {preview.action==='poe_cycle' && l(' · החשמל ינותק ל־5 שניות',' · Power off for 5 seconds')}</small>
+        {['poe_cycle','poe_test'].includes(preview.action) && l(' · החשמל ינותק ל־5 שניות',' · Power off for 5 seconds')}</small>
+      {preview.action==='poe_test' && <small>{l('לא זוהו קישור, תעבורה או צריכה. יש לאשר רק אם השקע פנוי.','No link, traffic or power draw detected. Confirm only if the socket is empty.')}</small>}
       <small>{l('חיבורים שנצפו ועשויים להיות מושפעים','Observed connections that may be affected')} ({preview.impact.length})</small>
       <ul>{preview.impact.map(d=><li key={d.mac}><bdi>{d.name || d.mac}</bdi> <small>{d.ip || (d.name && d.mac)}</small></li>)}</ul>
       <small>{l('ייתכנו התקנים נוספים שלא זוהו','Other devices may be affected')}</small>

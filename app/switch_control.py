@@ -63,21 +63,27 @@ def targets(engine, source, devices, host, rules, now):
     ip = host['ip']
     mac = mac_address(host.get('registered_mac'))
     rule = rules.get(mac)
+    report = engine.network.report(host,now)
+    model = report.get('poe_model')
+    # Explicit site policies (even empty or invalid ones) always take precedence.
+    diagnostic = not rules and not os.path.lexists(engine.directory/'switch-control.json')
+    if diagnostic:
+        if not alta_poe.eligible(host,model) or not 0<=now-(report.get('poe_stamp') or 0)<=90:
+            return {}
+        rule = dict(ip=ip,model=model)
     if (not mac or not isinstance(rule,dict) or rule.get('ip')!=ip or not local_address(ip)
             or host.get('status')!='online' or not host.get('managed') or host.get('mac')!=mac
             or any(host.get(k) for k in ('identity_changed','video_conflict','local_host'))
             or sum(d['ip']==ip or mac_address(d.get('registered_mac'))==mac for d in devices)!=1):
         return {}
-    report = engine.network.report(host,now)
     if not 0 <= now-(report.get('port_stamp') or 0) <= 90:
         return {}
     ports = report.get('ports',[])
     names = [p['port'] for p in ports]
     protected, allowed = rule.get('protected'), rule.get('ports')
-    if (not isinstance(protected,list) or not protected or not isinstance(allowed,dict)
+    if not diagnostic and (not isinstance(protected,list) or not protected or not isinstance(allowed,dict)
             or not all(isinstance(n,str) and names.count(n)==1 and n not in allowed for n in protected)):
         return {}
-    model = report.get('poe_model')
     folder = None
     pin = ''
     if alta_poe.eligible(host,model):
@@ -99,16 +105,23 @@ def targets(engine, source, devices, host, rules, now):
     result = {}
     for p in ports:
         name = p['port']
-        modes = allowed.get(name)
+        modes = [] if diagnostic else allowed.get(name)
         if (not isinstance(modes,list) or names.count(name)!=1 or p.get('required')
                 or re.search(r'uplink|trunk|management|mgmt|router|gateway|hnm|core|\bswitch\b',name+' '+(p.get('alias') or ''),re.I)):
             continue
         actions = []
         slot = p.get('poe_slot')
         if folder:
-            if (type(slot)==int and f'poe:{slot}' in modes and 1<=slot<=alta_poe.MODELS[model][0]
+            if (type(slot)==int and 1<=slot<=alta_poe.MODELS[model][0]
                     and sum(q.get('poe_slot')==slot for q in ports)==1):
-                actions = ['poe_cycle','poe_off','poe_on']
+                if diagnostic:
+                    if (name==f'Port {slot}' and p.get('slot')==slot and p.get('up')==0
+                            and p.get('in_bps')==p.get('out_bps')==p.get('watts')==0
+                            and p.get('ssh_poe_enabled') is True and not p.get('alias')
+                            and p.get('poe_state') not in (3,4,5,6)):
+                        actions = ['poe_test']
+                elif f'poe:{slot}' in modes:
+                    actions = ['poe_cycle','poe_off','poe_on']
         elif re.fullmatch(r'[1-9]\d?/[1-9]\d?/[1-9]\d?',name):
             if 'port' in modes and p.get('admin_state') in (1,2):
                 actions.extend(['port_off','port_on'])
@@ -116,7 +129,7 @@ def targets(engine, source, devices, host, rules, now):
                 actions.extend(['poe_off','poe_on'])
         if actions:
             impact = _impact(report,name,devices,engine.network,now)
-            if impact is not None:
+            if impact is not None and not (diagnostic and impact):
                 result[name] = dict(actions=actions,impact=impact,folder=folder,slot=slot,pin=pin,rule=rule)
     return result
 
@@ -129,8 +142,6 @@ def registered(devices, snapshot):
 
 def annotate(engine, source, devices, items, now, snapshot):
     rules = policy(engine)
-    if not rules:
-        return
     devices = registered(devices, snapshot)
     hosts = {d['id']:d for d in devices}
     for item in items:
@@ -149,6 +160,7 @@ class Alta:
         self.folder = target['folder']
         self.ip = target['rule']['ip']
         self.index = target['slot']-1
+        self.test = action=='poe_test'
 
     def call(self, command):
         state, output = alta_poe._ssh(self.folder,self.folder/'known_hosts',self.ip,command,15)
@@ -157,14 +169,28 @@ class Alta:
         return output
 
     def read(self):
-        state = alta_poe.enabled(self.call(f'poe -p {self.index}'))
+        output = self.call(f'poe -p {self.index}')
+        if self.test and alta_poe.watts(output)!=0:
+            raise EngineError('control_protected')
+        state = alta_poe.enabled(output)
         if state is None:
             raise EngineError('control_unavailable')
         return state
 
     def write(self, action):
         on, off = f'poe -e {self.index}', f'poe -d {self.index}'
-        if action=='poe_cycle':
+        if action=='poe_test':
+            # Time and restore on the switch. The intermediate read cannot delay restoration.
+            output = self.call(
+                f"trap '{on} >/dev/null' EXIT; trap 'exit 1' HUP INT TERM; "
+                f"{off} >/dev/null || exit 1; read start rest </proc/uptime; "
+                f"poe -p {self.index} & probe=$!; sleep 5; read end rest </proc/uptime; "
+                f"{on} >/dev/null || exit 1; trap - EXIT; wait $probe; "
+                'echo; echo "HNM_TIME $start $end"')
+            timing = re.search(r'(?m)^HNM_TIME (\d+\.\d+) (\d+\.\d+)$',output)
+            if timing and alta_poe.enabled(output) is False:
+                return round(float(timing[2])-float(timing[1]),2)
+        elif action=='poe_cycle':
             # Restore on the switch even if SSH hangs up while power is off.
             self.call(f"trap '{on}' EXIT; trap 'exit 1' HUP INT TERM; {off} && sleep 5 && {on} && trap - EXIT")
         else:
@@ -275,7 +301,8 @@ def execute(core, engine, source, enrich, actor, client, hostid, data):
         driver = (Alta if target['folder'] else CX)(target,port,action)
         enabled = driver.read()
         desired = not action.endswith('_off')
-        if (action=='poe_cycle' and not enabled) or (action!='poe_cycle' and enabled==desired):
+        cycle = action in ('poe_cycle','poe_test')
+        if (cycle and not enabled) or (not cycle and enabled==desired):
             raise EngineError('control_state')
         signature = hashlib.sha256(json.dumps([actor['username'],client,source,hostid,host['mac'],
             port,action,target,enabled,getattr(driver,'config',None)],default=str,sort_keys=True).encode()).digest()
@@ -292,8 +319,8 @@ def execute(core, engine, source, enrich, actor, client, hostid, data):
         # A completed or uncertain write invalidates earlier topology previews.
         _pending.clear()
         sent = True
-        driver.write(action)
-        if driver.read()!=desired:
+        elapsed = driver.write(action)
+        if driver.read()!=desired or (action=='poe_test' and (elapsed is None or not 4.95<=elapsed<=5.5)):
             raise EngineError('control_unconfirmed')
     except Exception as exc:
         audit('unconfirmed' if sent else 'rejected')
@@ -314,5 +341,8 @@ def execute(core, engine, source, enrich, actor, client, hostid, data):
             recovered = recovery(core,impact)
         except Exception:
             recovered = 'unknown'
+    if action=='poe_test':
+        audit('verified',mac=host['mac'],enabled=True,off_observed=True,seconds=elapsed)
+        return dict(verified=True,enabled=True,off_observed=True,seconds=elapsed)
     audit('verified',mac=host['mac'],enabled=desired,recovery=recovered)
     return dict(verified=True,enabled=desired,recovery=recovered)

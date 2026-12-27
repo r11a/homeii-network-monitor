@@ -1541,6 +1541,52 @@ def test_switch_control(stack,monkeypatch):
     assert post().status_code==400
 
 
+def test_idle_port_diagnostic(stack,monkeypatch):
+    from app import switch_control as sc
+    ip,mac='10.0.1.2','02:00:00:00:00:02'
+    stack.host.update(ip=ip,registered_mac=mac,name='Main',groups=['HOMEii'],device_type='switch')
+    monkeypatch.setattr(core,'read_proc_arp',lambda:[dict(ip=ip,mac=mac)])
+    monkeypatch.setattr(sc.alta_poe,'_status',lambda folder:dict(state='enabled',fingerprint='pin'))
+    now=int(time.time())
+    p=dict(port='Port 4',slot=4,poe_slot=4,up=0,watts=0,in_bps=0,out_bps=0,ssh_poe_enabled=True)
+    report=dict(stamp=now,expires=now+180,port_stamp=now,poe_stamp=now,poe_model='S8-POE',
+                description='Alta S8-POE',ports=[p],direct={},forwarding={})
+    stack.engine.network.reports[('42',ip)]=report
+    commands=[]
+    live='Enabled=1\nPower: 0 W'
+    off='Enabled=0\nHNM_TIME 115.20 120.21'
+    def ssh(folder,hosts,address,command,timeout):
+        commands.append(command)
+        return 'ok',live if command=='poe -p 3' else off
+    monkeypatch.setattr(sc.alta_poe,'_ssh',ssh)
+    def post(**args):
+        return stack.client.post('/api/engine/hosts/42/switch-control',headers={'X-HNM-Control':'1'},
+            json={'expected_ip':ip,'action':'poe_test','port':'Port 4',**args})
+    assert post(action='poe_off').status_code==400
+    assert post(action='poe_cycle').status_code==400
+    for field,value in [('up',1),('watts',1),('in_bps',1),('out_bps',None),('slot',3),('required',True)]:
+        report['ports']=[dict(p,**{field:value})]
+        assert post().status_code==400
+    report['ports']=[p]
+    token=post().json()['ticket']
+    report['forwarding']={'Port 4':['02:00:00:00:00:03']}
+    assert post(ticket=token).status_code==400
+    report['forwarding']={}
+    token=post().json()['ticket']
+    live='Enabled=1\nPower: 0.1 W'
+    assert post(ticket=token).status_code==400
+    assert set(commands)=={'poe -p 3'}
+    live='Enabled=1\nPower: 0 W'
+    token=post().json()['ticket']
+    assert post(ticket=token).json()==dict(verified=True,off_observed=True,enabled=True,seconds=5.01)
+    assert post(ticket=token).status_code==400
+    assert 'poe -d 3' in commands[-2] and 'sleep 5' in commands[-2] and 'poe -e 3' in commands[-2]
+    off='Enabled=1\nHNM_TIME 100.00 105.00'
+    assert post(ticket=post().json()['ticket']).json()['error']=='control_unconfirmed'
+    (stack.engine.directory/'switch-control.json').write_text('{}')
+    assert post().status_code==400
+
+
 def test_cycle_recovery_requires_same_neighbor(monkeypatch):
     from app import switch_control as sc
     monkeypatch.setattr(sc,'time',SimpleNamespace(sleep=lambda _:None))
