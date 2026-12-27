@@ -16,6 +16,7 @@ import { api } from './api';
 import { Pager, Switcher, serviceTitle, moveLabel } from './NetworkViews';
 import Connections from './GuardConnections';
 import NetworkOverview from './NetworkOverview';
+import { poeLabel } from './NetworkMap';
 import './guard.css';
 
 const kinds = {
@@ -461,8 +462,6 @@ function SwitchPorts({ports, l, capacity, measured}) {
   const [issues, filter] = useState(false);
   const problem = p => (p.required && !p.up) || p.errors>0 || [4,6].includes(p.poe_state);
   const total = measured ?? (ports.every(p=>p.watts!=null) ? ports.reduce((s,p)=>s+p.watts,0) : null);
-  const power = [null, l('כבוי','Disabled'), l('מחפש','Searching'), l('מספק מתח','Delivering power'),
-    l('תקלה','Fault'), l('מצב בדיקה','Test'), l('תקלה אחרת','Other fault')];
   const rows = issues ? ports.filter(problem) : ports;
   const current = Math.min(page, Math.max(1, Math.ceil(rows.length/16)));
   const visible = rows.slice((current-1)*16,current*16);
@@ -487,7 +486,7 @@ function SwitchPorts({ports, l, capacity, measured}) {
         {port.required && l(' · נדרש',' · Required')}</small>
       <small>{port.speed_bps!=null && <><bdi>{fmt(port.speed_bps)} bps</bdi> · </>}
         {l('שגיאות לדקה','Errors/min')} {fmt(port.errors)}
-        {port.poe_state && <> · PoE {power[port.poe_state]}</>}
+        {port.poe_state && <> · PoE {poeLabel(port.poe_state,l)}</>}
         {port.watts!=null && <> · <bdi>{fmt(port.watts)} W</bdi></>}</small>
       {port.in_bps!=null && <small dir="ltr">↓ {fmt(port.in_bps)} bps · ↑ {fmt(port.out_bps)} bps {port.load!=null && '· '+port.load+'%'}</small>}
     </div>}

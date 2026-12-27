@@ -48,6 +48,7 @@ function RadioPanel({ap,r,aps,history,l,choose,threshold,explore,stations,inspec
     .sort((a,b)=>b.w.drops_ps-a.w.drops_ps)[0];
   const stats=[[l('לקוחות','Clients'),r.clients??'—'],[l('חציון קליטה','Median signal'),unit(r.median,' dBm')],
     [l('אות חלש','Weak signal'),r.weak==null?'—':r.weak+' / '+r.measured],[l('השמטות לשנייה','Drops per second'),unit(r.drops_ps)]];
+  if(r.noise_dbm!=null)stats.push([l('רעש רקע','Noise floor'),unit(r.noise_dbm,' dBm')]);
   return <article className="nh-radio" data-band={r.band}>
     <div className="nh-row">
       <div><h2 dir="ltr">{title(r)}</h2>

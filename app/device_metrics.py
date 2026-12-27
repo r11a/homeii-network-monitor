@@ -91,10 +91,32 @@ def interface_details(payload):
     return {'version':2,'community':community}
 
 
-def network_items(client, hostid):
+def network_items(client, hostid, *, check_profile=False):
+    extra = {'selectPreprocessing':['type','params','error_handler','error_handler_params']} if check_profile else {}
     return client.call('item.get', {'hostids':[hostid], 'filter':{'key_':list(KEYS)},
-        'output':['key_', 'itemid', 'status', 'interfaceid', 'type', 'templateid', 'state', 'lastclock'],
+        'output':['key_', 'itemid', 'status', 'interfaceid', 'type', 'templateid', 'state', 'lastclock']+
+                 (['snmp_oid'] if check_profile else []), **extra,
         'selectTags':['tag','value']})
+
+
+def profile_changes(hostid, entries, enable):
+    """Upgrade only exact stock 9.4 walks during an explicit re-enable."""
+    def steps(item):
+        return [{k:str(v) for k,v in step.items()} for step in item.get('preprocessing',[])]
+    changes = []
+    status = '0' if enable else '1'
+    old = {r['key_']:r for r in profile_items(hostid, legacy=True)} if enable else {}
+    new = {r['key_']:r for r in profile_items(hostid)} if enable else {}
+    for row in entries:
+        if row['status'] == status:
+            continue
+        change = {'itemid':row['itemid'], 'status':status}
+        key = row['key_']
+        if (enable and key in old and old[key]!=new[key] and row.get('snmp_oid')==old[key]['snmp_oid']
+                and steps(row)==steps(old[key])):
+            change.update(snmp_oid=new[key]['snmp_oid'], preprocessing=new[key]['preprocessing'])
+        changes.append(change)
+    return changes
 
 
 def owns_interface(entries):
@@ -162,7 +184,7 @@ def setup_network(engine, host, payload):
     if enable and (not local_address(ip) or host.get('local_host')):
         raise EngineError('network_local_only')
     client = engine.client()
-    existing = network_items(client, hostid)
+    existing = network_items(client, hostid, check_profile=enable)
     replace = payload.get('replace_credentials') is True
     if replace and (not enable or not owns_interface(existing)):
         raise EngineError('network_interface_shared')
@@ -182,8 +204,7 @@ def setup_network(engine, host, payload):
             client.call('hostinterface.update', {'interfaceid':interfaces[0]['interfaceid'],
                                                 'details':interface_details(payload)})
             engine.network.forget(hostid, ip)
-        status = '0' if enable else '1'
-        changes = [{'itemid': row['itemid'], 'status': status} for row in existing if row['status'] != status]
+        changes = profile_changes(hostid, existing, enable)
         if changes:
             client.call('item.update', changes)
     elif enable:

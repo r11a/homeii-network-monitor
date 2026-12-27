@@ -4,6 +4,29 @@ import re
 from .device_identity import TYPES, clean
 
 
+# HPE ordering codes from chassis inventory or LLDP, including regional AP variants.
+INSTANT_SKUS = {
+    '1840': ('S5E26A','S5E27A','S5E28A','S5E29A','S5E30A','S5E31A'),
+    '1940': ('S4A30A','S4A31A','S4A32A','S4A33A','S4A34A','S4A35A','S4A36A'),
+    'AP22': ('R4W01A','R4W02A','R4W03A','R4W04A','R4W05A','S0G23A'),
+    'AP22D': ('S1U75A','S1U76A','S1U79A'),
+    'AP25': ('R9B27A','R9B28A','R9B31A'),
+    'AP27': ('S1T36A','S1T37A'),
+    'AP32': ('S1T22A','S1T23A','S1T26A'),
+}
+INSTANT_MODELS = {sku:model for model, skus in INSTANT_SKUS.items() for sku in skus}
+INSTANT_SWITCHES = ('1830','1840','1930','1940','1960')
+INSTANT_AP = ('AP11','AP11D','AP12','AP15','AP17','AP21','AP22','AP22D','AP25','AP27','AP32')
+
+
+def aruba_family(model):
+    if model in INSTANT_SWITCHES or model in INSTANT_AP:
+        return 'Instant On'
+    if model.startswith('CX '):
+        return 'CX'
+    return 'Aruba'
+
+
 def brand(text):
     if re.search(r'\baruba(?:networks|os)?\b|\binstant[ -]?on\b|\baos[- ]cx\b', text, re.I):
         return 'Aruba'
@@ -16,6 +39,11 @@ def identify(text, vendor=''):
     """Model tokens need context. AP6, S8 and 1930 alone are ambiguous."""
     text = text.replace('_', ' ')
     maker = brand(text) or brand(vendor)
+    models = {INSTANT_MODELS[token] for token in re.findall(r'\b[A-Z0-9]{6}\b', text.upper())
+              if token in INSTANT_MODELS}
+    if len(models)==1 and maker != 'Alta Labs':
+        model = models.pop()
+        return 'Aruba', model, 'wifi' if model.startswith('AP') else 'switch'
     sku = re.search(r'\bJL(68[0-6]|80[5-9]|81[0-5])[AB]\b', text, re.I)
     if sku and maker != 'Alta Labs':
         return 'Aruba', {'68':'1930','80':'1960','81':'1830'}[sku[1][:2]], 'switch'
@@ -25,7 +53,7 @@ def identify(text, vendor=''):
     if not maker and re.search(r'\balta\b', text, re.I) and re.search(r'\b(?:AP[- ]?6|S(?:8|12|16|24|48))\b', text, re.I):
         maker = 'Alta Labs'
     if not maker and re.search(r'\b(?:HPE|Hewlett[ -]Packard(?: Enterprise)?)\b', vendor + ' ' + text, re.I):
-        if re.search(r'\b(?:18[34]0|19[346]0|CX[- ]?\d{4}|AP[- ]?(?:11D?|22D?|25|32))\b', text, re.I):
+        if re.search(r'\b(?:18[34]0|19[346]0|CX[- ]?\d{4}|AP[- ]?(?:11D?|12|15|17|21|22D?|25|27|32))\b', text, re.I):
             maker = 'Aruba'
     if maker == 'Alta Labs':
         # DHCP often removes spaces from Alta device names (e.g. OfficeAP, CoreSwitch-2).
@@ -80,6 +108,10 @@ def enrich_network(device, reading=None, link=None, *, hotspot=False):
     if not kind and hotspot and maker == 'Alta Labs' and not d.get('device_type') and not d.get('model'):
         kind, source = 'wifi', 'network_hint'
     d['network_vendor'] = maker
+    if maker == 'Aruba':
+        d['aruba_family'] = aruba_family(model or d.get('model') or '')
+        if report.get('instant_ap'):
+            d['aruba_family'] = 'Instant'
     if not kind:
         if not d.get('suggested_group'):
             d['review_group'] = TYPES['network'][0]

@@ -1206,6 +1206,10 @@ export function Telemetry({ device, l, admin, stale, post, explain }) {
           {l('אם נקודת הגישה אינה תומכת ב־SNMP, בדקו זמינות וקשרו אותה לפורט של המתג.',
             'For an AP without SNMP, monitor availability and link it to its switch port.')}
         </small>}
+        {!enabled && device.aruba_family==='Instant On' && device.device_type==='switch' && <small>
+          {l('הניטור קורא מהמתג ברשת המקומית. בניהול ענן בדקו תמיכת SNMP לקריאה בלבד בדגם ובקושחה, בלי להחליף מצב ניהול.',
+             'Polling stays on the LAN. For cloud management, verify read-only SNMP support on this model and firmware without changing management mode.')}
+        </small>}
         {setup && <form onSubmit={async e=>{
           e.preventDefault();
           const form = new FormData(e.currentTarget);

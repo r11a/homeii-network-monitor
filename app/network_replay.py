@@ -9,7 +9,7 @@ from .network_monitor import TTL, network_overview
 
 DAY = 86400
 MAX_BYTES = 32 * 1024 * 1024
-PORT_FIELDS = ('up', 'speed_bps', 'errors', 'watts', 'load', 'in_bps', 'out_bps', 'poe_state')
+PORT_FIELDS = ('up', 'speed_bps', 'errors', 'watts', 'load', 'in_bps', 'out_bps', 'poe_state', 'admin_state', 'poe_enabled')
 
 
 def init(db):

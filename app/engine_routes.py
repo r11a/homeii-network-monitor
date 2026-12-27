@@ -21,7 +21,7 @@ from .device_identity import discovery_identity, display_identity, mac_address, 
 from .device_metrics import metrics, setup_metrics
 from .network_identity import brand
 from .network_monitor import local_address, network_overview
-from . import alta_rf, network_replay
+from . import alta_rf, network_replay, switch_control
 from .incident_desk import IncidentDesk
 from .video_inventory import compare_inventory, complete_video, enrich_video, inventory, load, reference_rows
 from .zabbix import Engine, EngineError
@@ -331,6 +331,7 @@ def register_engine_routes(app, core, require_role):
                                       guard.network_limits())
             result['changes'] = network_replay.events(db, source, {d['id'] for d in result['equipment']}, now)
         alta_rf.overview(engine,source,devices,result['equipment'],now)
+        switch_control.annotate(engine,source,devices,result['equipment'],now,snapshot)
         return JSONResponse(result, headers={'Cache-Control':'no-store'})
 
     @app.get('/api/engine/network-replay')
@@ -528,6 +529,16 @@ def register_engine_routes(app, core, require_role):
             result = alta_rf.configure(target,desk_for(core).source,devices,hostid,data)
             return JSONResponse(result,headers={'Cache-Control':'no-store'})
         return await run_in_threadpool(setup)
+
+    @app.post('/api/engine/hosts/{hostid}/switch-control')
+    async def control_port(hostid: str, request: Request):
+        from .guard_routes import guard_for
+        actor = require_role(request,'admin')
+        if request.headers.get('x-hnm-control')!='1':
+            raise EngineError('invalid_request')
+        result = await run_in_threadpool(switch_control.execute,core,current(),guard_for(core).source,
+            enrich,actor,request.client.host if request.client else '',hostid,await body(request))
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
 
     @app.post('/api/engine/hosts/{hostid}/alta-poe')
     async def alta_power(hostid: str, request: Request):

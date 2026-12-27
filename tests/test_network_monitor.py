@@ -11,6 +11,13 @@ from app.zabbix import Engine, EngineError
 
 
 @pytest.mark.parametrize('text,maker,model,kind', [
+    ('S5E29A#AC3','Aruba','1840','switch'),
+    ('S4A35A','Aruba','1940','switch'),
+    ('R4W05A','Aruba','AP22','wifi'),
+    ('S1U79A','Aruba','AP22D','wifi'),
+    ('R9B31A','Aruba','AP25','wifi'),
+    ('S1T37A','Aruba','AP27','wifi'),
+    ('S1T26A','Aruba','AP32','wifi'),
     *[('HPE Networking Instant On '+m, 'Aruba', m, 'switch') for m in ('1830','1840','1930','1940','1960')],
     *[('Aruba Instant On '+m, 'Aruba', m, 'wifi') for m in ('AP11','AP22','AP25','AP32')],
     *[('Alta '+m, 'Alta Labs', m, 'switch') for m in ('S8-POE','S16-POE','S24-POE','S48-POE','S48-APOE')],
@@ -88,6 +95,67 @@ def walk(name, rows, stamp=900):
                                     for index,data in rows.items()])}
 
 
+def test_reenable_upgrades_only_unmodified_local_walks():
+    from app.device_metrics import profile_changes
+    items = [dict(r,itemid=str(i),status='1') for i,r in enumerate(profile_items('42',legacy=True))]
+    new = {r['key_']:r for r in profile_items('42')}
+    for item in items:
+        item['preprocessing'][0]['type']='29'
+    changes = profile_changes('42',items,True)
+    upgraded = [items[int(c['itemid'])]['key_'] for c in changes if 'snmp_oid' in c]
+    assert set(upgraded)=={PREFIX+k for k in ('interfaces','poe','radios')}
+    for c in changes:
+        item = items[int(c['itemid'])]
+        if 'snmp_oid' in c:
+            assert c['snmp_oid']==new[item['key_']]['snmp_oid']
+            item['preprocessing'][0]['params']='custom'
+    assert all(set(c)=={'status','itemid'} for c in profile_changes('42',items,True))
+    assert not profile_changes('42',items,False)
+
+
+def test_local_instant_on_switch_and_uplink_evidence_expires():
+    from app.network_monitor import NetworkMonitor, network_overview
+    from app.network_identity import enrich_network
+    monitor=NetworkMonitor()
+    mac='00:11:22:33:44:55'
+    switch=dict(id='s',ip='10.0.0.2',name='Main',status='online',field_sources={},identity_sources=[])
+    ap=dict(id='a',ip='10.0.0.3',name='Room',status='online',mac=mac,field_sources={},identity_sources=[])
+    report,_,links,_=decode(switch,[
+        walk('system',{'0':{'description':'S4A35A'}}),
+        walk('interfaces',{'7':{'label':'7','type':6,'admin':1,'up':1,'speed':1000000000}}),
+        walk('poe',{'1.7':{'state':3,'enabled':1}}),
+        walk('local',{'7':{'id':'7'}}),
+        walk('neighbors',{'2.7.1':{'subtype':4,'mac':mac,'description':'R4W05A'}})
+    ],900,{},[])
+    monitor.reports['s',switch['ip']]=report
+    enrich_network(switch,report)
+    enrich_network(ap,link={**dict(links)[mac],'switch':switch['ip']})
+    def snapshot(now):
+        return network_overview([switch,ap],monitor,now,{},lambda _: '')['equipment']
+    s,a=snapshot(900)
+    assert s['aruba']['cloud_snmp'] and s['aruba']['read_only']
+    assert s['aruba']['features']==dict(ports='SNMP',admin='SNMP',poe='SNMP',poeAdmin='SNMP',neighbors='LLDP')
+    assert s['ports'][0]['poe_enabled'] is True
+    assert a['model']=='AP22' and a['name']=='Room' and a['aruba']['identity']=='LLDP'
+    assert a['aruba']['uplink']==dict(speed_bps=1000000000,poe_state=3)
+    assert a['aruba']['features']=={'poe':'LLDP'} and not a['radios'] and not a['aruba']['snmp']
+    report['forwarding']={'7':[mac]}
+    report['direct']={}
+    assert 'uplink' not in snapshot(900)[1]['aruba']
+    assert all(not item['aruba']['features'] for item in snapshot(1081))
+
+
+def test_instant_radio_noise_is_scoped_to_the_confirmed_ap():
+    host={'ip':'10.0.0.3'}
+    rows=[walk('aps',{'1':{'ip':'10.0.0.3','model':'515'},'2':{'ip':'10.0.0.4'}}),
+          walk('radios',{'1.1':{'channel':'36','noise':-92,'clients':0},'1.2':{'channel':'5','noise':0},
+                         '2.1':{'channel':'11','noise':-62}})]
+    r=decode(host,rows,900,{},[])[0]
+    assert r['instant_ap'] and len(r['radios'])==2 and r['radios'][0]['noise_dbm']==-92
+    assert 'noise_dbm' not in r['radios'][1] and 'band' not in r['radios'][1]
+    assert not decode({'ip':'10.0.0.9'},rows,900,{},[])[0]['radios']
+
+
 def test_alta_explicit_single_password_uses_authenticated_encryption():
     data = {'version':3, 'username':'monitor', 'auth':'test-only-password'}
     with pytest.raises(EngineError):
@@ -154,6 +222,9 @@ def test_alta_ssh_fixed_slot_reads_and_pinned_identity(tmp_path, monkeypatch):
     assert 'PreferredAuthentications=publickey' in args and args[-2]=='root@10.0.0.1'
     assert [line for line in args[-1].splitlines() if line.startswith('poe ')]==[f'poe -p {i}' for i in range(4)]
     assert alta_poe.parse('HOMEII_POE_PORT_1\nPower: 1W',4)==[None]*4
+    assert alta_poe.parse('HOMEII_POE_PORT_0\nEnabled: 1\nHOMEII_POE_PORT_1\n{"Enabled":0}',2,alta_poe.enabled)==[True,False]
+    assert alta_poe.enabled('Enabled=1\nEnabled=0') is None
+    assert alta_poe.enabled('Enabled=10') is None
     report={'poe_model':'S8-POE','poe_w':None,'ports':[{'port':'Desk','poe_slot':2,'watts':None}]}
     assert alta_poe.merge(report,result)=={'poe_w':17,'poe':28.33}
     assert report['ports'][0]['watts']==2

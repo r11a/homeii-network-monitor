@@ -1,5 +1,5 @@
 """Read-only switch and access point profiles for the local Zabbix 7 SNMP poller."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 import http.client
 import ipaddress
 import json
@@ -9,7 +9,7 @@ import time
 
 from .device_identity import clean, local_lookups, mac_address, reverse_name
 from .guard_catalog import FIELDS
-from .network_identity import brand, enrich_network, identify
+from .network_identity import aruba_family, brand, enrich_network, identify
 from . import alta_poe
 
 
@@ -27,11 +27,11 @@ TABLES = {
     'chassis': {k: MIB+'47.1.1.1.1.'+v for k, v in {
         'description':'2', 'class':'5', 'firmware':'9', 'software':'10', 'maker':'12', 'model':'13'}.items()},
     'interfaces': {k: MIB+'2.2.1.'+v for k, v in {
-        'label':'2', 'type':'3', 'speed':'5', 'up':'8', 'in':'10', 'rxerr':'14', 'out':'16', 'txerr':'20'}.items()},
+        'label':'2', 'type':'3', 'speed':'5', 'admin':'7', 'up':'8', 'in':'10', 'rxerr':'14', 'out':'16', 'txerr':'20'}.items()},
     'extended': {k: MIB+'31.1.1.1.'+v for k, v in {
         'name':'1', 'in':'6', 'out':'10', 'mbps':'15', 'alias':'18', 'reset':'19'}.items()},
     'power': {'capacity': MIB+'105.1.3.1.2', 'watts': MIB+'105.1.3.1.4'},
-    'poe': {'state': MIB+'105.1.1.1.6'},
+    'poe': {'state': MIB+'105.1.1.1.6', 'enabled': MIB+'105.1.1.1.3'},
     'cx': {'mw': '.1.3.6.1.4.1.47196.4.1.1.3.8.1.1.1.7'},
     'local': {'id': LLDP+'3.7.1.3', 'description': LLDP+'3.7.1.4'},
     'neighbors': {'subtype': LLDP+'4.1.1.4', 'mac': LLDP+'4.1.1.5',
@@ -41,7 +41,7 @@ TABLES = {
     'vlans': {'port': MIB+'17.7.1.2.2.1.2', 'status': MIB+'17.7.1.2.2.1.3'},
     'aps': {'name': INSTANT+'1.1.2', 'ip': INSTANT+'1.1.3', 'model': INSTANT+'1.1.6',
             'cpu': INSTANT+'1.1.7'},
-    'radios': {'channel': INSTANT+'2.1.4', 'load': INSTANT+'2.1.8', 'clients': INSTANT+'2.1.21'},
+    'radios': {'channel': INSTANT+'2.1.4', 'noise': INSTANT+'2.1.6', 'load': INSTANT+'2.1.8', 'clients': INSTANT+'2.1.21'},
     'alta_radio': {'band': ALTA+'1.1.1.1.3', 'channel': ALTA+'1.1.1.1.4', 'load': ALTA+'1.1.1.1.5'},
     'alta_vap': {'band': ALTA+'1.1.2.1.6', 'clients': ALTA+'1.1.2.1.9'},
     'alta_stations': {name: ALTA+'1.1.3.1.'+str(column) for name,column in {
@@ -80,7 +80,7 @@ def alta_hotspot(ip):
         connection.close()
 
 
-def profile_items(host, kind='', maker=''):
+def profile_items(host, kind='', maker='', *, legacy=False):
     items = []
     for table, columns in TABLES.items():
         if table in ('aps', 'radios') and (kind == 'switch' or maker == 'Alta Labs'):
@@ -92,6 +92,9 @@ def profile_items(host, kind='', maker=''):
             continue
         if table == 'cx' and maker == 'Alta Labs':
             continue
+        if legacy:
+            added = {'interfaces':'admin', 'poe':'enabled', 'radios':'noise'}
+            columns = {k:v for k,v in columns.items() if k!=added.get(table)}
         params = '\n'.join('{#' + name.upper() + '}\n' + oid + '\n' + ('2' if name == 'mac' else '0')
                            for name, oid in columns.items())
         items.append({'hostid': host, 'type': 20, 'value_type': 4,
@@ -180,6 +183,9 @@ def interfaces(tables, stamps, previous, required, alta_ap, alta_switch=False):
         p = {'port': name, 'alias': clean(ext.get('alias')), 'up': int(state == 1), 'required': name in required,
              'errors': round(sum(errors), 2) if None not in errors else None, 'watts': None,
              'speed_bps': speed or None}
+        admin = number(base.get('admin'), 3)
+        if admin:
+            p['admin_state'] = admin
         if alta_switch and 10001 <= int(idx) <= 10048:
             p['slot'] = int(idx) - 10000
         if None not in rates and (not speed or max(rates) <= speed):
@@ -195,6 +201,9 @@ def interfaces(tables, stamps, previous, required, alta_ap, alta_switch=False):
         if not key or indexes.count(key) != 1:
             continue
         state = number(tables.get('poe', {}).get(key, {}).get('state'), 6)
+        enabled = number(tables.get('poe', {}).get(key, {}).get('enabled'), 2)
+        if enabled:
+            p['poe_enabled'] = enabled == 1
         mw = number(tables.get('cx', {}).get(key, {}).get('mw'), 200000)
         if state:
             p['poe_state'] = state
@@ -319,8 +328,18 @@ def decode(device, items, now, previous, required):
             samples[stamps['aps']]['cpu'] = cpu
         for key, row in tables.get('radios', {}).items():
             if key.rpartition('.')[0] == index:
-                radios.append({'radio': key.split('.')[-1], 'channel': clean(row.get('channel')),
-                               'load': number(row.get('load'), 100), 'clients': number(row.get('clients'), 65535)})
+                channel = clean(row.get('channel'))
+                radio = {'radio': key.split('.')[-1], 'channel': channel,
+                         'load': number(row.get('load'), 100), 'clients': number(row.get('clients'), 65535)}
+                noise = str(row.get('noise',''))
+                if re.fullmatch(r'-[1-9]\d{0,2}',noise) and int(noise) >= -130:
+                    radio['noise_dbm'] = int(noise)
+                # Channel numbers overlap across 2.4/5/6 GHz. Only accept explicit bands.
+                band = re.search(r'\b(2\.4|5|6)\s*GHz\b',channel,re.I)
+                if band:
+                    radio['band'] = float(band[1])
+                if channel or any(radio.get(k) is not None for k in ('load','clients','noise_dbm')):
+                    radios.append(radio)
         if radios and all(r['clients'] is not None for r in radios):
             samples[stamps['radios']]['clients'] = sum(r['clients'] for r in radios)
     power = list(tables.get('power', {}).values())
@@ -370,6 +389,8 @@ def decode(device, items, now, previous, required):
               'poe_w':samples.get(stamps.get('power'),{}).get('poe_w'),
               'ports': ports, 'port_stamp': stamps.get('interfaces'), 'radios': radios, 'capacity': capacity,
               'stamp': max(stamps.values(), default=0), 'expires': min(stamps.values(), default=now) + TTL}
+    if len(aps)==1:
+        report['instant_ap'] = True
     # A product label entered by a user must never enable SSH. Require a live sysDescr.
     if alta_radios and re.match(r'(?i)^Alta(?: Labs)?\s+AP\d+\b', clean(system.get('description'))):
         report['alta_rf'] = True
@@ -404,6 +425,31 @@ def radio_quality(radios, stations, minimum):
                'measured':len(signals), 'median':median(signals) if signals else None,
                'weak':sum(v < minimum for v in signals) if signals and minimum is not None else None,
                'drops_ps':round(sum(drops), 2) if drops and len(drops)==len(group) else None}
+
+
+def aruba_capabilities(device, item, report):
+    """Describe fresh local evidence. Product family does not imply a management mode."""
+    ports, radios = item['ports'], item['radios']
+    family = device.get('aruba_family') or aruba_family(item['model'] or '')
+    if report.get('instant_ap'):
+        family = 'Instant'
+    features = {}
+    for key, column in [('ports','up'), ('admin','admin_state'), ('traffic','in_bps'),
+                        ('poe','poe_state'), ('poeAdmin','poe_enabled'), ('watts','watts')]:
+        if any(p.get(column) is not None for p in ports):
+            features[key] = 'SNMP'
+    for key, column in [('channels','channel'), ('utilization','load'), ('clients','clients'), ('noise','noise_dbm')]:
+        if any(r.get(column) not in (None,'') for r in radios):
+            features[key] = 'SNMP'
+    if item['poe_w'] is not None:
+        features['total'] = 'SNMP'
+    if report.get('direct'):
+        features['neighbors'] = 'LLDP'
+    if report.get('forwarding'):
+        features['forwarding'] = 'FDB'
+    return {'family':family, 'features':features, 'read_only':True,
+            'snmp':bool(report.get('stamp')), 'identity':device.get('field_sources',{}).get('model',''),
+            'cloud_snmp':family=='Instant On' and item['model'] in ('1840','1940','1960')}
 
 
 def network_overview(devices, monitor, now, labels, vendor, limits=None):
@@ -441,6 +487,8 @@ def network_overview(devices, monitor, now, labels, vendor, limits=None):
                     ports=r.get('ports',[]), temperature=r.get('temperature'),
                     capacity=r.get('capacity'), poe_w=r.get('poe_w'))
         item['radios'] = list(radio_quality(r.get('radios',[]), r.get('stations',[]), item['limits']['rssi']))
+        if d.get('network_vendor')=='Aruba' or brand(d.get('manufacturer') or d.get('vendor') or '')=='Aruba':
+            item['aruba'] = aruba_capabilities(d,item,r)
         if alta_poe.eligible(d, r.get('poe_model')):
             item.update({k:r.get(k) for k in ('poe_model','poe_count','poe_status','poe_stamp')})
         equipment.append(item)
@@ -464,6 +512,10 @@ def network_overview(devices, monitor, now, labels, vendor, limits=None):
             weak = minimum is not None and station['signal'] is not None and station['signal'] < minimum
             target['wifi'].append({'ap':d['id'], 'weak':weak,
                                    **{k:v for k,v in station.items() if k not in ('ip','mac')}})
+    switches = {s['id']:s for s in equipment if s['kind']=='switch'}
+    mac_counts = Counter(d['mac'] for d in equipment)
+    direct_counts = Counter((path['switch'],path['port']) for c in clients.values()
+                            for path in c['paths'] if path['via']=='LLDP')
     for ap in equipment:
         if ap['kind'] != 'wifi' or not ap.get('mac'):
             continue
@@ -471,6 +523,21 @@ def network_overview(devices, monitor, now, labels, vendor, limits=None):
         direct = [p for p in paths if p['via']=='LLDP']
         if len(direct or paths) == 1:
             ap['route'] = (direct or paths)[0]
+        if len(direct)==1 and 'aruba' in ap:
+            route = direct[0]
+            switch = switches.get(route['switch'])
+            if not switch or mac_counts[ap['mac']]!=1:
+                continue
+            matches = [p for p in switch['ports'] if p['port']==route['port'] and p['up']]
+            if len(matches)!=1 or direct_counts[route['switch'],route['port']]!=1:
+                continue
+            port = matches[0]
+            # Keep switch counters separate from AP radio and interface measurements.
+            ap['aruba']['uplink'] = {key:port[key] for key in
+                ('speed_bps','in_bps','out_bps','poe_state','watts') if port.get(key) is not None}
+            for key, column in [('traffic','in_bps'),('poe','poe_state'),('watts','watts')]:
+                if port.get(column) is not None:
+                    ap['aruba']['features'].setdefault(key,'LLDP')
     return {'equipment':equipment, 'clients':list(clients.values()), 'stamp':now, 'busy_channel':BUSY_CHANNEL}
 
 

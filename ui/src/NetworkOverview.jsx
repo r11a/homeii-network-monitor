@@ -4,7 +4,7 @@ import {
   EthernetPort, Info, Search, Signal, Thermometer, Wifi, X
 } from 'lucide-react';
 import { Pager } from './NetworkViews';
-import NetworkMap, { band, countRadio, display, keyOf, radioKey, rate, sumPorts, clientName } from './NetworkMap';
+import NetworkMap, { band, countRadio, display, keyOf, radioKey, rate, sumPorts, clientName, hasPower } from './NetworkMap';
 import NetworkPower from './NetworkPower';
 import { RadioHealth, Replay } from './NetworkHistory';
 import './network-overview.css';
@@ -176,7 +176,7 @@ export default function NetworkOverview({data,l,onDevice,refresh}) {
   const switches=devices.filter(d=>d.kind==='switch');
   const aps=devices.filter(d=>d.kind==='wifi');
   const main=switches.find(d=>d.id===switchId)||switches[0];
-  const power=main?.poe_model || main?.poe_w!=null || main?.ports.some(p=>p.watts!=null);
+  const power=hasPower(main);
   const visibleView=(view==='poe' && !power)||(view==='wifi' && !aps.length)?'map':view;
   const names=new Map(devices.map(d=>[d.id,d.name]));
   const known=new Map(devices.filter(d=>d.mac).map(d=>[d.mac,d]));
@@ -244,7 +244,7 @@ export default function NetworkOverview({data,l,onDevice,refresh}) {
     if(d.poe_status && d.poe_status!=='ok')
       add(warnings,d.poe_status==='partial'?l('מדידת PoE חלקית','Partial PoE reading'):l('בדיקת PoE נכשלה','PoE check failed'));
     for (const p of d.ports) {
-      if(p.required && !p.up) add(faults,l('קישור נדרש מנותק','Required link down'),p);
+      if(p.required && !p.up) add(faults,p.admin_state===2?l('פורט נדרש מושבת','Required port disabled'):l('קישור נדרש מנותק','Required link down'),p);
       if([4,6].includes(p.poe_state)) add(faults,l('תקלת PoE','PoE fault'),p);
       if(p.errors>0) add(warnings,display(p.errors)+' '+l('שגיאות בדקה','errors/min'),p);
       if(p.load!=null && d.limits?.load!=null && p.load>d.limits.load)

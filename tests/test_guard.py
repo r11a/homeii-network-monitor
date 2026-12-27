@@ -1477,6 +1477,106 @@ RESULT 0
     assert post('scan').json()['error']=='key' and len(calls)==5
 
 
+def test_switch_control(stack,monkeypatch):
+    from app import switch_control as sc
+    ip, mac, peer = '10.0.1.2','02:00:00:00:00:02','02:00:00:00:00:03'
+    stack.host.update(ip=ip,registered_mac=mac,name='Main',groups=['HOMEii'],device_type='switch')
+    monkeypatch.setattr(core,'read_proc_arp',lambda:[dict(ip=ip,mac=mac)])
+    monkeypatch.setattr(sc.alta_poe,'_status',lambda folder:dict(state='enabled',fingerprint='pin'))
+    commands, audits = [], []
+    monkeypatch.setattr(core,'log_audit',lambda *args:audits.append(args[5]))
+    def ssh(folder,hosts,ip,command,timeout):
+        commands.append(command)
+        return 'ok','Enabled=1'
+    monkeypatch.setattr(sc.alta_poe,'_ssh',ssh)
+    now = int(time.time())
+    report = dict(stamp=now,expires=now+300,port_stamp=now,description='Alta S8-POE',poe_model='S8-POE',
+        ports=[dict(port='Desk',poe_slot=2,up=1,watts=7),dict(port='Uplink',up=1,watts=None)],
+        forwarding={'Desk':[peer]},direct={})
+    stack.engine.network.reports[('42',ip)]=report
+    path='/api/engine/hosts/42/switch-control'
+    def post(**extra):
+        return stack.client.post(path,headers={'X-HNM-Control':'1'},
+            json=dict({'expected_ip':ip,'action':'poe_cycle','port':'Desk'},**extra))
+    assert post().status_code==400
+    cfg = stack.engine.directory/'switch-control.json'
+    cfg.write_text(json.dumps({mac:dict(model='S8-POE',ip=ip,ports={'Desk':['poe:2']},protected=['Uplink'])}))
+    cfg.chmod(0o600)
+    stack.actor['role']='viewer'
+    assert post().status_code==403
+    stack.actor['role']='admin'
+    assert post(port='Uplink').status_code==400
+    assert post(action='port_off').status_code==400
+    report['ports'][0]['poe_slot']=1
+    assert post().status_code==400
+    report['ports'][0]['poe_slot']=2
+    monkeypatch.setattr(sc,'local_host',lambda:dict(mac=peer))
+    assert post().status_code==400
+    monkeypatch.setattr(sc,'local_host',lambda:{})
+    assert not commands
+    view=stack.client.get('/api/engine/network-overview').json()
+    assert view['equipment'][0]['ports'][0]['control'][0]=='poe_cycle'
+    assert 'control' not in report['ports'][0]
+    preview=post().json()
+    assert preview['impact'][0]['mac']==peer
+    assert commands==['poe -p 1']
+    report['forwarding']['Desk']=[]
+    assert post(ticket=preview['ticket']).status_code==400
+    assert post(ticket=preview['ticket']).status_code==400
+    other=post().json()
+    stack.actor['username']='admin2'
+    assert post(ticket=other['ticket']).status_code==400
+    assert all(c=='poe -p 1' for c in commands)
+    token=post().json()['ticket']
+    assert post(ticket=token).json()==dict(enabled=True,verified=True,recovery='unknown')
+    assert audits[-2:]==['requested','verified']
+    assert post(ticket=token).status_code==400
+    assert sum('poe -d 1 && sleep 5 && poe -e 1' in c for c in commands)==1
+    assert post(ticket=post(action='poe_off').json()['ticket'],action='poe_off').json()['error']=='control_unconfirmed'
+    assert audits[-1]=='unconfirmed'
+    expired=post().json()['ticket']
+    sc._pending[expired]=(0,sc._pending[expired][1])
+    assert post(ticket=expired).status_code==400
+    report['port_stamp']=now-120
+    assert post().status_code==400
+
+
+def test_cycle_recovery_requires_same_neighbor(monkeypatch):
+    from app import switch_control as sc
+    monkeypatch.setattr(sc,'time',SimpleNamespace(sleep=lambda _:None))
+    peer=dict(direct=True,ip='10.0.1.2',mac='02:00:00:00:00:03')
+    monkeypatch.setattr(core,'ping',lambda _:True)
+    monkeypatch.setattr(sc,'neighbors',lambda _:{peer['ip']:{'mac':'02:00:00:00:00:04'}})
+    assert sc.recovery(core,[peer])=='unknown'
+    monkeypatch.setattr(sc,'neighbors',lambda _:{peer['ip']:peer})
+    assert sc.recovery(core,[peer])=='online'
+
+
+@pytest.mark.parametrize('action,key,initial,expected',[
+    ('port_off','admin','up','down'),
+    ('poe_off','config',{'admin_disable':False,'priority':'high'},{'admin_disable':True,'priority':'high'})])
+def test_cx_control(monkeypatch,action,key,initial,expected):
+    from app import switch_control as sc
+    calls=[]
+    class Fake:
+        status=200
+        def request(self,method,path,body,headers):
+            calls.append((method,path,body,headers.copy()))
+        def getresponse(self): return self
+        def getheader(self,key): return 'id=test; Secure' if key=='Set-Cookie' else 'csrf'
+        def read(self,size): return json.dumps({key:initial}).encode()
+        def close(self): pass
+    monkeypatch.setattr(sc.http.client,'HTTPSConnection',lambda *args,**kwargs:Fake())
+    driver=sc.CX(dict(rule=dict(ip='10.0.1.2',user='local',password='test')),'1/1/2',action)
+    assert driver.read()
+    driver.write(action)
+    driver.close()
+    assert [c[0] for c in calls]==['POST','GET','PATCH','POST']
+    assert calls[2][1].endswith('/1%2F1%2F2'+('/poe_interface' if key=='config' else ''))
+    assert json.loads(calls[2][2])=={key:expected}
+    assert calls[2][3]['X-CSRF-Token']=='csrf'
+
+
 def test_alta_pairing_is_admin_only_pinned_and_overlays_power_on_live_snmp(stack,monkeypatch):
     from app import alta_poe
     from app.guard_routes import guard_for

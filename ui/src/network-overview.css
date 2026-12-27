@@ -281,6 +281,9 @@
   & .nm-inspect .nm-heading { position:relative; padding-inline-end:25px; }
   & .nm-inspect h2 { font-size:clamp(24px,2.2vw,31px); font-weight:560; letter-spacing:-.85px; margin-block:4px 1px; }
   & .nm-inspect .nm-heading small { font-size:14px; }
+  & .nm-aruba { border-block:1px solid var(--z-line); font-size:13px; }
+  & .nm-aruba summary { padding:10px 0; cursor:pointer; color:var(--z-detail); }
+  & .nm-aruba small { display:block; color:var(--z-muted); margin-block:5px; }
   & .nm-inspect .nm-heading small:first-child { font-weight:490; }
   & button.nm-close { position:absolute; top:-6px; inset-inline-end:-7px; width:34px; height:34px; border-radius:50%; color:var(--z-muted); }
   & button.nm-close:hover { background:var(--z-soft); color:var(--z-text); }
@@ -304,6 +307,12 @@
   & .nm-histogram i+i { background:var(--hnm-send); }
   & .nm-histogram button:is(:hover,[data-highlight=true]) { background:var(--z-soft); border-radius:6px; }
   & .nm-lines { display:grid; }
+  & .nm-control { display:grid; gap:8px; padding:14px 0; border-top:var(--hnm-edge); font-size:14px; }
+  & .nm-control > div { display:flex; gap:6px; flex-wrap:wrap; }
+  & .nm-control button { background:var(--hnm-soft); border-radius:10px; padding:10px 12px; min-height:42px; font-size:14px; }
+  & .nm-control button.nm-confirm { background:var(--z-text); color:var(--z-top); }
+  & .nm-control ul { margin:0; padding:0; max-height:145px; overflow:auto; list-style:none; overflow-wrap:anywhere; }
+  & .nm-control :is(output,ul):empty { display:none; }
   & .nm-metric { gap:10px; border-top:var(--hnm-edge); padding:10px 0; justify-content:space-between; font-size:14px; }
   & .nm-metric small { font-size:14px; }
   & .nm-metric bdi { font-weight:510; text-align:end; }

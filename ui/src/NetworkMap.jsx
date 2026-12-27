@@ -1,7 +1,11 @@
 import { useState } from 'react';
+import SwitchControl from './SwitchControl';
 import { ArrowDownLeft, ArrowUpRight, ArrowLeft, ArrowRight, X, History, Wifi, EthernetPort } from 'lucide-react';
 
 export const display = n => n == null ? '—' : String(Number(n.toFixed(2)));
+export const poeLabel = (state,l) => [null,l('כבוי','Disabled'),l('מחפש','Searching'),l('מספק מתח','Delivering power'),
+  l('תקלה','Fault'),l('מצב בדיקה','Test'),l('תקלה אחרת','Other fault')][state];
+export const hasPower = d => d?.poe_model || d?.poe_w!=null || d?.ports.some(p=>p.watts!=null || p.poe_state || p.poe_enabled!=null);
 export const rate = n => n == null ? '—' : n >= 1e9 ? display(n/1e9)+' Gbps' :
   n >= 1e6 ? display(n/1e6)+' Mbps' : n >= 1000 ? display(n/1000)+' Kbps' : display(n)+' bps';
 export const band = mhz => mhz >= 5925 && mhz <= 7125 ? 6 : mhz >= 4900 && mhz < 5925 ? 5 : mhz >= 2400 && mhz < 2500 ? 2.4 : null;
@@ -22,7 +26,7 @@ function RadioNode({ap, clients, pick, current, l, choose, explore}) {
   return <div className="nm-node">
     <div className="nm-orbit" dir="ltr">
       <button className="nm-disk" aria-label={ap.name} aria-pressed={focus && !current.mac}
-        onClick={open} data-online={!!ap.stamp && ap.status!=='offline'}><i/></button>
+        onClick={open} data-online={ap.aruba?ap.status==='online':!!ap.stamp && ap.status!=='offline'}><i/></button>
       {dots.map(({w,c},i)=>{
         const a=2*Math.PI*i/dots.length-Math.PI/2;
         const label=clientName(c)+' · '+(w.signal==null?'—':w.signal+' dBm');
@@ -34,7 +38,8 @@ function RadioNode({ap, clients, pick, current, l, choose, explore}) {
       })}
     </div>
     <button className="nm-node-name" onClick={open}>
-      <bdi>{ap.name}</bdi><small dir={l('rtl','ltr')}>{ap.status==='offline'?l('מנותק','Offline'):total==null?l('ללא מדידה','No reading'):total+' '+l('חיבורים','connections')}</small>
+      <bdi>{ap.name}</bdi><small dir={l('rtl','ltr')}>{ap.status==='offline'?l('מנותק','Offline'):total==null?
+        ap.aruba && ap.status==='online'?l('זמין','Online'):l('ללא מדידה','No reading'):total+' '+l('חיבורים','connections')}</small>
     </button>
     {explore && ap.radios.length>0 && <button className="nh-bands" dir="ltr"
       aria-label={'Wi-Fi · '+ap.name} onClick={()=>explore('wifi',ap.id)}>
@@ -64,6 +69,27 @@ function Metric({label,value}) {
   return <div className="nm-metric"><small>{label}</small><bdi>{value}</bdi></div>;
 }
 
+function ArubaDetails({device,l}) {
+  const {family,features,identity,snmp,cloud_snmp}=device.aruba;
+  const labels={
+    ports:l('מצב קישור','Link status'), admin:l('מצב מנהלי','Admin state'), traffic:l('תעבורה','Traffic'),
+    poe:l('מצב הזנה','PoE status'), poeAdmin:l('הגדרת הזנה','PoE admin state'), watts:l('הספק לפורט','Port watts'), total:l('הספק כולל','Total power'),
+    neighbors:l('שכנים','Neighbors'), forwarding:l('כתובות שנלמדו','Learned addresses'),
+    channels:l('ערוצים','Channels'), utilization:l('עומס רדיו','Radio use'), clients:l('לקוחות','Clients'), noise:l('רעש','Noise floor')
+  };
+  return <details className="nm-aruba" key={device.id}>
+    <summary><bdi>{family==='Aruba'?'Aruba':'Aruba '+family}</bdi> · {l('יכולות מקומיות','Local capabilities')}</summary>
+    <div className="nm-lines">
+      {identity && <Metric label={l('מקור הדגם','Model source')} value={identity==='network_hint'?l('זיהוי משוער','Inferred'):identity}/>}
+      <Metric label={l('חיבור מקומי','Local connection')} value={snmp?'SNMP':device.status==='online'?'ICMP':l('אין מדידה','No reading')}/>
+      {Object.entries(features).map(([id,via])=><Metric key={id} label={labels[id]} value={via==='LLDP' && id!=='neighbors'?l('דרך המתג','Via switch'):via}/>)}
+      <Metric label={l('הרשאות HNM','HNM access')} value={device.aruba.read_only===false?l('שליטה בפורטים מאושרים','Approved ports only'):l('קריאה בלבד','Read only')}/>
+    </div>
+    {cloud_snmp && !snmp && <small>{l('בניהול Instant On ניתן להפעיל SNMPv2 לקריאה מקומית בקושחה נתמכת.','With Instant On management, enable local read-only SNMPv2 on supported firmware.')}</small>}
+    {device.kind==='wifi' && !device.radios.length && <small>{l('אין דיווח רדיו ישיר. מדידות הפורט אינן מעידות על איכות הקליטה.','No direct radio data. Port measurements do not indicate Wi-Fi quality.')}</small>}
+  </details>;
+}
+
 function RadioUsage({ap,r,show,l}) {
   const title=r.band?r.band+' GHz':'#'+r.radio;
   const details=<>
@@ -80,8 +106,10 @@ function Inspector({main,ap,port,client,connections,select,show,l,onDevice,clear
   const wireless=client?.wifi.find(w=>w.ap===ap?.id);
   const preview=!client && !ap && !port && main.ports[hover];
   const selected=port||preview||(ap && (ap.ports.find(p=>p.up)||ap.ports[0]));
-  const incoming=client?wireless?.received_bps:selected?selected.in_bps:sumPorts(source,'in_bps');
-  const outgoing=client?wireless?.sent_bps:selected?selected.out_bps:sumPorts(source,'out_bps');
+  const uplink=ap?.aruba?.uplink;
+  const viaSwitch=!client && !port && uplink?.in_bps!=null && uplink.out_bps!=null && selected?.in_bps==null;
+  const incoming=client?wireless?.received_bps:viaSwitch?uplink.out_bps:selected?selected.in_bps:sumPorts(source,'in_bps');
+  const outgoing=client?wireless?.sent_bps:viaSwitch?uplink.in_bps:selected?selected.out_bps:sumPorts(source,'out_bps');
   const volume=port && incoming!=null && outgoing!=null?incoming+outgoing:0;
   const summary=!client && !port && !ap && source.ports.length>0;
   const title=client?clientName(client):port?port.port:preview?preview.port:summary?l('תעבורת המתג','Switch traffic'):source.name;
@@ -91,7 +119,8 @@ function Inspector({main,ap,port,client,connections,select,show,l,onDevice,clear
     l('פורט','Port')+' '+(main.ports.indexOf(port)+1):ap?l('נקודת גישה','Access point'):l('מתג','Switch');
   const parts=client?[category,client.vendor!==title && client.vendor]:port?
     [category,port.up?rate(port.speed_bps):l('אין קישור','Link down')]:[summary?null:category,source.model,
-      source.temperature!=null && source.temperature+'°C',source.status==='offline'?l('מנותק','Offline'):!source.stamp?l('ללא מדידה','No reading'):''];
+      source.temperature!=null && source.temperature+'°C',source.status==='offline'?l('מנותק','Offline'):!source.stamp?
+        source.aruba && source.status==='online'?l('זמין','Online'):l('ללא מדידה','No reading'):''];
   const scope=ap?.id||(port?keyOf(main.id,port.port):keyOf(main.id,null));
   const count=connections.length;
   const cta=l('הצגת חיבורים','See connections');
@@ -106,14 +135,16 @@ function Inspector({main,ap,port,client,connections,select,show,l,onDevice,clear
       <h2><bdi>{title}</bdi></h2>
       <small><bdi>{caption}</bdi></small>
     </div>
+    {!client && !port && source.aruba && <ArubaDetails device={source} l={l}/>}
     {explore && <div className="nh-actions">
       {upstream && link && <button onClick={()=>select({port:link.port},upstream.id)}>
         <EthernetPort size={15}/><bdi>{upstream.name} · {link.port}</bdi>
-        <small dir="ltr">{route.via}{link.watts!=null?' · '+display(link.watts)+' W':''}</small>
+        <small dir="ltr">{route.via}{link.watts!=null && route.via==='LLDP' && (!ap.aruba || uplink)?' · '+display(link.watts)+' W':''}</small>
       </button>}
       {ap && <button onClick={()=>explore('wifi',ap.id)}><Wifi size={15}/>{l('איכות Wi-Fi','Wi-Fi quality')}</button>}
       <button onClick={()=>explore('replay',source.id,port?.port)}><History size={15}/>{l('שחזור','Replay')} · {ap?'AP':port?port.port:l('מתג','Switch')}</button>
     </div>}
+    {viaSwitch && <small>{l('תעבורת הפורט מנקודת המבט של נקודת הגישה','Switch port traffic from the AP perspective')}</small>}
     {(!client || wireless) && <div className="nm-rates">
       <div><small><ArrowDownLeft size={16}/>{wireless?'RX':l('נכנס','Inbound')}</small><bdi dir="ltr">{rate(incoming)}</bdi></div>
       <div><small><ArrowUpRight size={16}/>{wireless?'TX':l('יוצא','Outbound')}</small><bdi dir="ltr">{rate(outgoing)}</bdi></div>
@@ -143,9 +174,13 @@ function Inspector({main,ap,port,client,connections,select,show,l,onDevice,clear
       <div className="nm-lines">
         <Metric label={l('ניצול קישור','Link utilization')} value={port.load==null?'—':port.load+'%'}/>
         <Metric label={l('שגיאות בדקה','Errors per minute')} value={display(port.errors)}/>
-        <Metric label="PoE" value={port.watts!=null?port.watts+' W':main.poe_count && port.slot>main.poe_count?l('ללא PoE','No PoE'):l('ללא מדידה','No reading')}/>
+        {port.admin_state && <Metric label={l('מצב מנהלי','Admin state')} value={[null,l('מופעל','Enabled'),l('מושבת','Disabled'),l('בבדיקה','Testing')][port.admin_state]}/>}
+        {port.poe_enabled!=null && <Metric label={l('הגדרת הזנה','PoE admin state')} value={port.poe_enabled?l('מופעלת','Enabled'):l('מושבתת','Disabled')}/>}
+        <Metric label="PoE" value={port.watts!=null?port.watts+' W':poeLabel(port.poe_state,l) || (main.poe_count && port.slot>main.poe_count?l('ללא PoE','No PoE'):l('ללא מדידה','No reading'))}/>
+        {main.aruba && !port.control && <Metric label={l('שליטה בפורט','Port control')} value={l('בממשק המתג','In switch management')}/>}
         <Metric label={l('כתובות שנצפו','Observed addresses')} value={count}/>
       </div>
+      {port.control?.length>0 && <SwitchControl key={JSON.stringify([main.id,main.ip,port.port])} {...{main,port,l}}/>}
       <div className="nm-peers">{[...connections].sort((a,b)=>Number(!!b.equipment)-Number(!!a.equipment)).slice(0,3).map(c=>
         <button key={c.mac} onClick={()=>select(c.equipment?.kind==='wifi'?{ap:c.equipment.id}:{mac:c.mac,ap:c.wifi[0]?.ap,port:port.port})}>
           <bdi>{clientName(c)}</bdi><Arrow size={15}/>
@@ -153,15 +188,16 @@ function Inspector({main,ap,port,client,connections,select,show,l,onDevice,clear
     </>:ap ? <>
       <div className="nm-lines">{[...ap.radios].sort((a,b)=>a.band-b.band).map(r=>
         <RadioUsage key={r.radio} {...{ap,r,show,l}}/>)}</div>
-      <small>{l('ניצול ערוץ','Channel use')} · {l('קישור קווי','Ethernet')} <bdi dir="ltr">{selected?.up?rate(selected.speed_bps):'—'}</bdi></small>
+      <small>{ap.radios.length>0 && l('ניצול ערוץ · ','Channel use · ')}{l('קישור קווי','Ethernet')} <bdi dir="ltr">{selected?.up?rate(selected.speed_bps):rate(uplink?.speed_bps)}</bdi></small>
+      {uplink?.poe_state && <Metric label="PoE" value={poeLabel(uplink.poe_state,l)}/>}
     </>:<>
       {source.ports.length>0 && source.ports.length<=24 && <Traffic ports={source.ports} onPick={name=>{over(-1);select({port:name});}} {...{l,hover,over}}/>}
       <div className="nm-lines">
         <Metric label={l('פורטים פעילים','Active ports')} value={source.ports.length?source.ports.filter(p=>p.up).length+' / '+source.ports.length:'—'}/>
         <Metric label={l('כתובות דרך המתג','Addresses via switch')} value={count||'—'}/>
         <Metric label={l('גרסת קושחה','Firmware')} value={source.firmware}/>
-        {source.poe_model ? <button className="nm-metric nm-power-link" onClick={()=>navigate('poe')}>
-          <small>PoE</small><bdi dir="ltr">{source.poe_w!=null?source.poe_w+' / '+source.capacity+' W':l('פרטי הספק','Power details')} <Arrow size={14}/></bdi>
+        {hasPower(source) ? <button className="nm-metric nm-power-link" onClick={()=>navigate('poe')}>
+          <small>PoE</small><bdi dir="ltr">{source.poe_w!=null?source.poe_w+(source.capacity?' / '+source.capacity:'')+' W':l('פרטי הספק','Power details')} <Arrow size={14}/></bdi>
         </button>:<Metric label="PoE" value={source.poe_w==null?l('לא דווח','Unavailable'):source.poe_w+' W'}/>}
       </div>
     </>}

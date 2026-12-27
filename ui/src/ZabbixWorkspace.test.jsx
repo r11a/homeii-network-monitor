@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api } from './api';
 import ZabbixWorkspace from './ZabbixWorkspace';
+import SwitchControl from './SwitchControl';
 import { Hardware, CategoryPicker } from './EquipmentArt';
 import { Incidents } from './NetworkViews';
 import { BulkEditor, IdentityReview, Telemetry } from './DeviceAdmin';
@@ -19,6 +20,22 @@ beforeEach(() => {
     if (path.endsWith('/history')) return { samples: 0, availability: null, coverage: 0, series: [] };
     return { ok: true };
   });
+});
+
+it('previews affected connections, cancels safely and distinguishes PoE from device recovery',async()=>{
+  api.mockResolvedValueOnce({ticket:'first',enabled:true,impact:[{name:'Roof',mac:'00:11:22:33:44:55'}]})
+    .mockResolvedValueOnce({ticket:'second',enabled:true,impact:[]})
+    .mockResolvedValueOnce({verified:true,enabled:true,recovery:'unknown'});
+  render(<SwitchControl main={{id:'42',ip:'10.0.1.2',name:'Main'}} port={{port:'Desk',control:['poe_cycle']}} l={(_,en)=>en}/>);
+  fireEvent.click(screen.getByText('Restart PoE'));
+  expect(await screen.findByText('Roof')).toBeTruthy();
+  fireEvent.click(screen.getByText('Cancel'));
+  expect(api).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(api.mock.calls[0][1].body)).toEqual({expected_ip:'10.0.1.2',port:'Desk',action:'poe_cycle'});
+  fireEvent.click(screen.getByText('Restart PoE'));
+  fireEvent.click(await screen.findByText('Confirm action'));
+  expect(await screen.findByText(/Device recovery unverified/)).toBeTruthy();
+  expect(JSON.parse(api.mock.calls[2][1].body).ticket).toBe('second');
 });
 
 it('surfaces a changed address and requires confirmation before updating monitoring',async()=>{
@@ -1073,6 +1090,30 @@ it('opens radio health and replays a port loss without assuming that PoE stopped
   expect(scrub.value).toBe('280');
   fireEvent.click(screen.getByLabelText('Next sample'));
   expect(scrub.value).toBe('340');
+});
+
+it('shows Instant On capabilities and switch-side AP traffic without inventing watts or radio measurements',async()=>{
+  const initial=api.getMockImplementation();
+  const aruba={family:'Instant On',features:{poe:'SNMP'},snmp:true,read_only:true};
+  const route={switch:'s',port:'7',via:'LLDP'};
+  const equipment=[
+    {id:'s',name:'Office switch',kind:'switch',ip:'10.0.0.2',model:'1960',aruba,stamp:1,radios:[],
+      ports:[{port:'7',admin_state:1,up:1,poe_state:3,speed_bps:1e9}]},
+    {id:'a',name:'Lobby AP',kind:'wifi',status:'online',model:'AP22',ip:'10.0.0.3',route,ports:[],radios:[],
+      aruba:{...aruba,snmp:false,features:{traffic:'LLDP'},uplink:{in_bps:12000,out_bps:65000,poe_state:3}}}
+  ];
+  api.mockImplementation(async(path,opts)=>path==='/engine/network-overview'?{equipment,clients:[]}:initial(path,opts));
+  render(<ZabbixWorkspace/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Network'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Lobby AP'}));
+  fireEvent.click(screen.getByText(/Local capabilities/));
+  expect(screen.getByText('Via switch')).toBeTruthy();
+  expect(screen.getByText('Read only')).toBeTruthy();
+  expect(screen.getByText(/No direct radio data/)).toBeTruthy();
+  expect(screen.getByText('Inbound').parentElement.textContent).toContain('65 Kbps');
+  fireEvent.click(screen.getByRole('button',{name:'PoE'}));
+  expect(screen.getByText('Delivering power')).toBeTruthy();
+  expect(screen.queryByText('0 W')).toBeNull();
 });
 
 it('filters observed paths and weak stations without treating unused ports as faults',async()=>{

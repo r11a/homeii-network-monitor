@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ChevronDown, Copy, Zap } from 'lucide-react';
 import { api } from './api';
 import { copyText } from './NetworkTools';
-import { display, keyOf } from './NetworkMap';
+import { display, keyOf, poeLabel } from './NetworkMap';
 
 const messages={
   denied:['המפתח עדיין לא התקבל במתג. בדקו שהמפתח הציבורי נוסף באתר הנכון.', 'Key not accepted yet. Check the public key on the correct Alta site.'],
@@ -79,7 +79,7 @@ export default function NetworkPower({device:d,l,byPort,pick,refresh}) {
   const total=d.poe_w;
   const percent=total!=null && d.capacity>0 ? total*100/d.capacity : null;
   const ports=d.poe_count ? Array.from({length:d.poe_count},(_,i)=>d.ports.find(p=>p.poe_slot===i+1)) :
-    d.ports.filter(p=>p.watts!=null || p.poe_state);
+    d.ports.filter(p=>p.watts!=null || p.poe_state || p.poe_enabled!=null);
   const peak=d.poe_model?30:Math.max(1,...ports.map(p=>p?.watts||0));
   return <div className="hnm-power">
     <section className="hnm-box">
@@ -98,14 +98,15 @@ export default function NetworkPower({device:d,l,byPort,pick,refresh}) {
     </section>
     <section className="hnm-box">
       <div className="z-between"><strong>{l('הספק לפי פורט','Power by port')}</strong>
-        <small>{d.poe_stamp?new Date(d.poe_stamp*1000).toLocaleTimeString('en-GB'):total==null?l('אין מדידה','No reading'):''}</small></div>
+        <small>{d.poe_stamp?new Date(d.poe_stamp*1000).toLocaleTimeString('en-GB'):total==null?l('אין מדידת הספק כולל','No total wattage'):''}</small></div>
       {ports.map((p,i)=>{
         const name=p?.port||'Port '+(i+1);
         const peer=byPort.get(keyOf(d.id,name))?.find(c=>c.equipment)?.equipment.name;
         return <button key={i} className="hnm-power-port" disabled={!p} onClick={()=>pick({port:name},d.id)}>
-          <span><bdi>{name}</bdi>{peer && <small><bdi>{peer}</bdi></small>}</span>
+          <span><bdi>{name}</bdi>{peer && <small><bdi>{peer}</bdi></small>}
+            {p?.ssh_poe_enabled!=null && <small>{p.ssh_poe_enabled?l('הזנה מופעלת','PoE enabled'):l('הזנה מושבתת','PoE disabled')} · SSH</small>}</span>
           <span className="hnm-power-load" aria-hidden="true"><span><i style={{width:Math.min(100,(p?.watts||0)*100/peak)+'%'}}/></span></span>
-          <bdi dir="ltr">{p?.watts!=null?display(p.watts)+' W':'—'}</bdi>
+          <bdi>{p?.watts!=null?display(p.watts)+' W':poeLabel(p?.poe_state,l)||(p?.poe_enabled===false?l('מושבת','Disabled'):'—')}</bdi>
         </button>;
       })}
       {d.poe_count>0 && <small>{l('פורטים','Ports')} <bdi dir="ltr">1–{d.poe_count}</bdi> · PoE+ · {l('עד 30 ואט לפורט','Up to 30 W per port')}</small>}

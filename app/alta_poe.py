@@ -45,11 +45,16 @@ def watts(text):
     return round(power, 3) if power is not None and 0 <= power <= 35 else None
 
 
-def parse(output, count):
+def enabled(output):
+    values = re.findall(r'''(?im)(?:^|[\s,{;])["']?enabled["']?\s*[:=]\s*["']?([01])["']?(?=$|[\s,};])''',output)
+    return values[0]=='1' if len(values)==1 else None
+
+
+def parse(output, count, field=watts):
     blocks = re.split(r'(?m)^' + _separator + r'([0-9]+)\r?$', output)
     if blocks[1::2] != [str(i) for i in range(count)]:
         return [None] * count
-    return [watts(block) for block in blocks[2::2]]
+    return [field(block) for block in blocks[2::2]]
 
 
 def _run(args, timeout):
@@ -171,6 +176,7 @@ def _read(folder, ip, model, diagnostic=False):
     values = parse(output, count)
     state = 'ok' if None not in values else 'partial' if any(v is not None for v in values) else 'format'
     reading = {'state':state, 'watts':values, 'stamp':int(time.time()), 'model':model}
+    reading['enabled'] = parse(output,count,enabled)
     if diagnostic and state in ('partial','format'):
         # Show only electrical labels and numbers to the admin. Never return raw SSH output.
         reading['fields'] = re.findall(
@@ -233,6 +239,7 @@ def merge(report, reading):
         report['poe_w'] = report.pop('_snmp_total', None)
         for p in report['ports']:
             if p.get('poe_slot'):
+                p.pop('ssh_poe_enabled',None)
                 p['watts'] = None
     if not reading or not report.get('poe_model'):
         return {}
@@ -245,6 +252,8 @@ def merge(report, reading):
     report['poe_stamp'] = reading['stamp']
     for p in report['ports']:
         slot = p.get('poe_slot')
+        if slot and slot<=count and len(reading.get('enabled',[]))==count:
+            p['ssh_poe_enabled'] = reading['enabled'][slot-1]
         if slot and slot <= count and p['watts'] is None:
             p['watts'] = reading['watts'][slot - 1]
     if None in reading['watts'] or report['poe_w'] is not None:
